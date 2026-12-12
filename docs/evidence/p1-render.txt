@@ -1,0 +1,44 @@
+ID-52E 1.27 P1 固件字形绘制验证
+================================
+
+复现命令：`bash tools/p1_render.sh`
+
+环境与输入
+----------
+
+- Ghidra 12.0 headless；每次创建独立临时工程，加载原厂 `component1.elf`。
+- 七条实际修改文本直接从修改后 component1 的各自槽位读取，并逐条核对
+  `slot_offset/slot_size` 字节与 patch 清单 `after_hex` 一致。
+- Font 4（27 px）用于标题，Font 3（21 px）用于六条列表文字。
+- 用修改后 component1 字库目录、修改后 component4 描述符定位字模；复用
+  `id52_zh_proto.run_text` 按双字节模式解码并测宽，再按描述符 advance 排字。
+- 23 个非空字形实际调用固件 `0xFFF11063` pixel_writer；空格按字宽前进，
+  不调用绘制函数。
+
+全帧像素核对
+------------
+
+`tools/p1_render.py --verify <frame.bin> --ramp N` 从修改后 component4 的
+每个实际字形点阵逐 nibble 重建整张帧缓冲。nibble 15 跳过；其余 nibble 查
+修改后 component1 的调色板 `0x41790 + 0x6a + ramp*32`，按 RGB565 小端写入，
+再与固件 PCode 输出的完整 320×280 帧逐字节断言相等。
+
+- ramp 0：全帧相等，17.92 万字节；墨点 2,296；SHA-256
+  `69ae72461ae33af3758891f850f989489cf6f209034615baec325234eceac417`
+- ramp 3：全帧相等，17.92 万字节；墨点 2,296；SHA-256
+  `7c233d41282bbee8c0fb50ae16571332320d498f787fff8a1bf43d3a0f40000d`
+- 两个 ramp 的非零像素掩码逐点相同；2,296 个墨点的 RGB565 颜色不同。
+  ramp 0、1、2 在当前调色板内容下输出相同，ramp 3 不同。这里只记录 ramp
+  编号，没有把任何 ramp 推断为设备普通态或选中态。
+- 负例测试将结果帧一个墨点改动 1 bit，整帧比较按预期失败。
+
+测试：`python3 -m unittest tests/test_p1_render.py`，2 项通过。
+
+范围与限制
+----------
+
+本证据脚本范围是固件 `pixel_writer` 的字形绘制及整帧比较。七条实际标签的
+固件解码与测宽另见[测宽实验](p1-measure-summary.txt)：该实验直接执行 RX PCode
+并与 Python 查表结果逐项比较。普通态/选中态对应的 ramp 尚未从菜单调用点
+确认，因而不能声称两种菜单状态已验收。帧图、二进制和日志位于忽略的
+`build/p1_render/`。

@@ -1,0 +1,16 @@
+# P1 固件测宽对比
+
+七行顺序为：标题、六条列表项。首行标题均用 font4；后六行列表均用 font0。
+
+| 字库 | 七行宽度（标题后接六项列表） |
+|---|---|
+| 旧库 | 104 / 25 / 50 / 75 / 50 / 50 / 50 |
+| 新库 | 104 / 50 / 50 / 75 / 75 / 100 / 100 |
+
+新库结果由 Ghidra PCode 在 `0xfff122a3` 执行至 `0xfff122ee`，并与 `id52_dat.read_fonts`、`id52_zh_proto.run_text` 的宽度预期逐项相等。复现：
+
+```sh
+python3 tools/measure_p1.py --row-font 0 --c4 build/p1_font0/component4.patched.bin
+```
+
+“显示”列表项由 25 增至 50 px，“显示语言”由 50 增至 100 px。此对比固定使用 Font 0，只改变字库是否含本次补入字形；它证明字形和宽度可用，不代表已复现设备的语言设置或列表状态切换。原库输出见 `build/p1_font0/before.txt`，新库输出见 `build/zh/p1-measure-run-font0.txt`。
