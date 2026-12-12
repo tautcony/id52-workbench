@@ -146,8 +146,9 @@ def read_cstr(data: bytes, offset: int, limit: int = 64) -> bytes:
 
 
 def page_items(page: dict) -> list[dict]:
-    """页面上实际出现的条目：标题 + 真实行 + 合成行。"""
-    return [page["title"], *page["rows"], *page["synthetic"]]
+    """收集标题、列表入口、实际条目与混排测试行。"""
+    return [page["title"], *([page["list_item"]] if page.get("list_item") else []),
+            *page["rows"], *page.get("synthetic", [])]
 
 
 def load_spec(path: Path) -> dict:
@@ -209,6 +210,17 @@ def resolve_spec(spec: dict, c1: bytes) -> dict:
 
 
 # ------------------------------------------------------------------ 编码
+def is_hanzi(char: str) -> bool:
+    """中文词表里的汉字；标点、拉丁字母与数字仍走原有编码。"""
+    codepoint = ord(char)
+    return (0x3400 <= codepoint <= 0x4DBF or 0x4E00 <= codepoint <= 0x9FFF
+            or 0xF900 <= codepoint <= 0xFAFF or 0x20000 <= codepoint <= 0x2FA1F)
+
+
+def wordlist_hanzi(page: dict) -> list[str]:
+    return sorted({ch for entry in page_items(page) for ch in entry["zh"] if is_hanzi(ch)})
+
+
 def encode_zh(text: str, mapping: dict[str, int]) -> tuple[bytes, list[str]]:
     """按映射把中文编码成固件可解码的字节流；返回 (字节, 无法编码的字符)。"""
     out, missing = bytearray(), []
@@ -216,6 +228,9 @@ def encode_zh(text: str, mapping: dict[str, int]) -> tuple[bytes, list[str]]:
         if char in mapping:
             code = mapping[char]
             out += bytes((code >> 8, code & 0xFF))
+            continue
+        if is_hanzi(char):
+            missing.append(char)
             continue
         try:
             out += char.encode("shift_jis")
@@ -451,19 +466,21 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
     patched = bytearray(c4)
     candidates = [set(free_slots(font, c4, limit=None)) for font in fonts]
     shared = sorted(set.intersection(*candidates))
-    if len(shared) < len(chars):
-        raise ValueError(f"所选字体没有足够的共用空槽：需要 {len(chars)} 个，可用 {len(shared)} 个")
-    if existing_mapping is None:
-        mapping = dict(zip(chars, shared[:len(chars)]))
-    else:
-        mapping = {char: int(existing_mapping[char]) for char in chars
-                   if char in existing_mapping}
-        if len(mapping) != len(chars) or len(set(mapping.values())) != len(chars):
-            raise ValueError("已有映射未覆盖全部新增字或含重复码位")
-        unavailable = sorted(set(mapping.values()) - set.intersection(*candidates))
-        if unavailable:
-            raise ValueError("已有码位不在所有目标字体的空槽交集中: " +
-                             ", ".join(f"0x{code:04x}" for code in unavailable))
+    # 复用已分配的码位。新增码位避开控制字节，也不复用旧词表暂时未用的码。
+    previous = existing_mapping or {}
+    reserved = set(previous.values())
+    if len(reserved) != len(previous):
+        raise ValueError("已有映射含重复码位")
+    unavailable = sorted(reserved.difference(shared))
+    if unavailable:
+        raise ValueError("已有码位不在所有目标字体的空槽交集中: " +
+                         ", ".join(f"0x{code:04x}" for code in unavailable))
+    available = [code for code in shared if (code & 0xff) >= 0x20 and code not in reserved]
+    new_chars = [char for char in chars if char not in previous]
+    if len(available) < len(new_chars):
+        raise ValueError(f"共用空槽不足：需新增 {len(new_chars)} 字，可用 {len(available)} 个")
+    mapping = {char: previous[char] for char in chars if char in previous}
+    mapping.update(zip(new_chars, available))
 
     if patched[GLYPH_ALLOC:GLYPH_ALLOC + 4096] != b"\xff" * 4096:
         raise ValueError(f"注入区 0x{GLYPH_ALLOC:x} 不是已擦除的 0xFF 空间")
@@ -523,8 +540,9 @@ def cmd_analyze(args) -> int:
     spec = load_spec(Path(args.spec))
     page = resolve_spec(spec, c1)
     fonts = core.read_fonts(c1, c4)
-    chars = sorted({ch for entry in page_items(page) for ch in entry["zh"] if ord(ch) > 0x7F})
-    report = {"page": page["page"], "characters": []}
+    chars = wordlist_hanzi(page)
+    report = {"page": page["page"], "glyph_policy": "NotoSansSC for every Hanzi",
+              "characters": []}
     for char in chars:
         item = {"char": char, "codepoint": f"U+{ord(char):04X}"}
         try:
@@ -545,12 +563,7 @@ def cmd_analyze(args) -> int:
             found = code is not None and core.glyph_of(fonts[index], c4, code) is not None \
                 and not core.glyph_of(fonts[index], c4, code)["empty"]
             item["glyphs"][str(index)] = bool(found)
-        if not item["shift_jis_encodable"]:
-            item["status"] = "needs-injection"
-        elif not item["glyphs"]["3"]:
-            item["status"] = "encodable-but-empty-slot"
-        else:
-            item["status"] = "native"
+        item["status"] = "unified-font-required"
         report["characters"].append(item)
     counts = {}
     for item in report["characters"]:
@@ -695,8 +708,10 @@ def cmd_inject(args) -> int:
     if args.mapping:
         mapping = {char: int(code, 0) for char, code in
                    json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
-    chars = sorted({ch for entry in page_items(page) for ch in entry["zh"]
-                    if ord(ch) > 0x7F and core.encode_sjis(ch) is None})
+    all_chars = wordlist_hanzi(page)
+    # 先处理原来无法编码的字，再按相同规则为其他汉字生成中文专用字形。
+    chars = sorted(ch for ch in all_chars if core.encode_sjis(ch) is None)
+    chars += sorted(ch for ch in all_chars if core.encode_sjis(ch) is not None)
     patched, record = inject(chars, [fonts[i] for i in args.fonts], c4, args.font,
                              existing_mapping=mapping)
     out = Path(args.out)
@@ -877,8 +892,8 @@ def cmd_regress(args) -> int:
                      + "試".encode("shift_jis"), fonts_patched[3], patched)
     invisible = [e for e in blank["events"] if not e["has_glyph"]]
 
-    # 长文本裁切：全部用词表内已可编码的字，24 字 * 16 px = 384 px > 240 px 预算
-    long_text = "显示语言的设置与背景色对比度系统语言频率背光"
+    # 长文本裁切：全部用词表内已可编码的字，20 字 * 16 px = 320 px > 240 px 预算
+    long_text = "显示语言设置背景色对比度系统语言频率背光"
     long_bytes, long_missing = encode_zh(long_text, mapping)
     long_run = run_text(long_bytes, fonts_patched[3], patched)
     long_codes = [int(e["code"], 16) for e in long_run["events"] if e["code"]]

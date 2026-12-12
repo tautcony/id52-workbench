@@ -42,8 +42,12 @@ run "$PY" tools/id52_zh_proto.py analyze
 say "4. 原厂英文 / 原厂日文基线"
 run "$PY" tools/id52_zh_proto.py baseline
 
-say "5. 字形注入（component4，6 字）"
+say "5. 字形注入（component4）"
 run "$PY" tools/id52_zh_proto.py inject
+
+say "5a. P1 字库入口注入（字体 3、4、0）"
+run "$PY" tools/id52_zh_proto.py inject --fonts 3 4 0 \
+    --mapping build/zh/glyphs.json --out build/p1_font0
 
 say "6. 未注入字形时的效果（缺字对照）"
 run "$PY" tools/id52_zh_proto.py render --variant zh_stock

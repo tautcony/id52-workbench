@@ -21,6 +21,8 @@ COMPONENTS = ROOT / "build" / "127"
 SPEC = ROOT / "wordlists" / "zh_cn_display.json"
 PATCHED = ROOT / "build" / "zh" / "component4.patched.bin"
 MAPPING = ROOT / "build" / "zh" / "glyphs.json"
+PATCH_C1 = ROOT / "build" / "zh" / "component1.patched.bin"
+PATCH_META = ROOT / "build" / "zh" / "patch.json"
 HAVE_FIRMWARE = (COMPONENTS / "component1.bin").exists()
 
 
@@ -108,6 +110,9 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(buffer, b"A")
         self.assertEqual(missing, ["设"])
 
+    def test_native_hanzi_cannot_fall_back_to_japanese_glyphs(self):
+        self.assertEqual(zh.encode_zh("背光 145.5 MHz", {}), (b" 145.5 MHz", ["背", "光"]))
+
     def test_stock_encoder_drops_simplified_characters(self):
         buffer, dropped = zh.encode_stock("对比度")
         self.assertEqual(buffer, "比度".encode("shift_jis"))
@@ -188,6 +193,25 @@ class InjectionTests(unittest.TestCase):
             start = entry["offset"]
             self.assertEqual(self.c4[start:start + size], self.patched[start:start + size],
                              f"{char} 的原厂点阵被改写")
+
+    def test_real_menu_slots_encode_every_chinese_character_through_mapping(self):
+        if not PATCH_C1.exists() or not PATCH_META.exists():
+            self.skipTest("缺少补丁菜单槽位")
+        c1 = PATCH_C1.read_bytes()
+        entries = json.loads(PATCH_META.read_text(encoding="utf-8"))["entries"]
+        for item in entries:
+            if item.get("synthetic"):
+                continue
+            text = item.get("zh", "")
+            start, size = item["slot_offset"], item["slot_size"]
+            slot = c1[start:start + size]
+            self.assertEqual(slot[-1:], b"\0")
+            encoded, missing = zh.encode_zh(text, self.mapping)
+            self.assertEqual(missing, [], text)
+            self.assertEqual(slot, encoded.ljust(size, b"\0"), text)
+            self.assertEqual(encoded, b"".join(
+                self.mapping[ch].to_bytes(2, "big") if zh.is_hanzi(ch) else ch.encode("ascii")
+                for ch in text), text)
 
     def test_english_measurement_is_identical(self):
         stock = core.read_fonts(self.c1, self.c4)[3]
