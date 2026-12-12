@@ -36,6 +36,20 @@ def main():
     if not 0 <= args.font < len(fonts):
         raise SystemExit(f"font index out of range: {args.font}")
 
+    glyph_map_path = ROOT / "build/zh/glyphs.json"
+    glyph_data = json.loads(glyph_map_path.read_text(encoding="utf-8"))
+    mapping = {char: int(code, 0) for char, code in glyph_data["mapping"].items()}
+    all_hanzi = {ch for entry in entries for ch in entry["zh"]
+                 if id52_zh_proto.is_hanzi(ch)}
+    absent = sorted(all_hanzi - mapping.keys())
+    if absent:
+        raise SystemExit(f"glyph mapping is missing Chinese characters: {''.join(absent)}")
+    for char in sorted(all_hanzi):
+        glyph = id52_dat.glyph_of(fonts[args.font], c4, mapping[char])
+        if glyph is None or glyph.get("empty") or glyph.get("advance", 0) <= 0:
+            raise SystemExit(f"font {args.font} has no nonempty glyph for {char!r} "
+                             f"at 0x{mapping[char]:04x}")
+
     label_data = bytearray()
     expected = []
     for entry in entries:
@@ -44,6 +58,12 @@ def main():
         if raw != patched:
             raise ValueError(f"{entry['key']}: C1 slot does not match patch.json after_hex")
         text = raw.split(b"\0", 1)[0]
+        expected_text, missing = id52_zh_proto.encode_zh(entry["zh"], mapping)
+        if missing:
+            raise SystemExit(f"{entry['key']}: unmapped Chinese characters: {''.join(missing)}")
+        if text != expected_text:
+            raise SystemExit(f"{entry['key']}: patched string does not match the current "
+                             "Chinese text and glyph mapping")
         if len(text) > 64:
             raise ValueError(f"{entry['key']}: string exceeds 64-byte staging buffer")
         label_data.extend(text.ljust(64, b"\0"))
