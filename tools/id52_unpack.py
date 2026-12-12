@@ -159,31 +159,35 @@ def section_component2(image: bytes, ctx: dict) -> tuple[bytes, bytes, dict]:
 
 
 def parse_c55x(image: bytes) -> dict:
-    """TI C55x 引导镜像以 0x09AA 魔数开头：entry(4B) + 段数(2B) + 段表。
-
-    段数是启发式过滤的依据——真实引导镜像段数很小，误检常落在数据区，
-    会给出离谱的入口地址与段数。
-    """
+    """按魔数、入口和初始化计数字段筛选候选引导头。"""
     boot = []
     for i in range(0, len(image) - 8, 2):
         if image[i:i + 2] != b"\x09\xaa":
             continue
-        entry, nsec = struct.unpack_from(">IH", image, i + 2)
-        if entry > 0x1000000 or nsec > 64:
+        entry, init_count = struct.unpack_from(">IH", image, i + 2)
+        if entry > 0x1000000 or init_count > 64:
             continue
-        boot.append({"offset": i, "entry": f"0x{entry:06x}", "sections": nsec})
+        boot.append({"offset": i, "entry": f"0x{entry:06x}", "init_count": init_count})
     return {"magic": "0x09AA (TI C55x boot image)", "total_size": len(image),
             "boot_images": boot,
-            "note": "按 0x09AA + 合理入口/段数过滤，仍属启发式；两段通常位于 0x0000 与 0x10000"}
+            "note": "按 0x09AA + 合理入口/初始化计数过滤，仍属启发式；两段通常位于 0x0000 与 0x10000"}
 
 
 def component4_map(image: bytes) -> dict:
     """四个 bank 尾部 16 字节是 DX3867 V<ver> 标记，用于定位与校验。"""
     banks = []
-    for start, end in ((0x000000, 0x020000), (0x020000, 0xF00000),
-                       (0xF00000, 0xFA0000), (0xFA0000, 0xFC0000)):
+    layout = (
+        (0x000000, 0x020000, "界面图像、频率字形"),
+        (0x020000, 0xF00000, "界面图像、数字掩码、菜单字库与点阵"),
+        (0xF00000, 0xFA0000, "索引资源，推测为语音数据"),
+        (0xFA0000, 0xFC0000, "用途未确认，1.27 原包仅含版本标记"),
+    )
+    for index, (start, end, purpose) in enumerate(layout):
         marker = image[end - 16:end]
         banks.append({
+            "bank": index,
+            "header_field": index + 4,
+            "purpose": purpose,
             "file_start": f"0x{start:06x}",
             "file_end": f"0x{end:06x}",
             "mapped": f"0x{0x05000000 + start:08x}-0x{0x05000000 + end - 1:08x}",
@@ -192,7 +196,10 @@ def component4_map(image: bytes) -> dict:
             "marker": marker.decode("ascii", "replace").rstrip("\x00"),
             "non_ff_bytes": sum(1 for b in image[start:end] if b != 0xFF),
         })
-    return {"total_size": len(image), "mapped_base": "0x05000000", "banks": banks}
+    tail = layout[-1][1]
+    return {"total_size": len(image), "mapped_base": "0x05000000", "banks": banks,
+            "unassigned_tail": {"file_start": hex(tail), "file_end": hex(len(image)),
+                                "non_ff_bytes": sum(b != 0xff for b in image[tail:])}}
 
 
 # ---------------------------------------------------------------------- main
@@ -262,7 +269,7 @@ def main() -> int:
     print(f"版本字段 : {report['header_versions']}")
     print()
     for comp in report["components"]:
-        print(f"{comp['file']:<16} 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"
+        print(f"{comp['file']:<16} {comp['role']} ({', '.join(comp['versions'])}) 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"
               f"  feedback={comp['autokey_feedback']:>3}  sha256={comp['decoded_sha256'][:12]}…")
     print()
     print(f"component1.elf   : base=0xffe00000 entry=0x{struct.unpack_from('>I', img1, len(img1) - 4)[0]:08x}"

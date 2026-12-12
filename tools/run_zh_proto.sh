@@ -42,42 +42,32 @@ run "$PY" tools/id52_zh_proto.py analyze
 say "4. 原厂英文 / 原厂日文基线"
 run "$PY" tools/id52_zh_proto.py baseline
 
-say "5. 参考项目俄文基线（ID52Mod menu-proof）"
-if [ -d /tmp/ID52Mod ]; then
-  rm -rf "$OUT/ref_id52mod"
-  run "$PY" /tmp/ID52Mod/tools/id52_research.py menu-proof \
-      build/127/component1.bin build/127/component4.bin \
-      /tmp/ID52Mod/examples/night-amber/menu.json "$OUT/ref_id52mod"
-else
-  echo "跳过：/tmp/ID52Mod 不存在" | tee -a "$LOG"
-fi
-
-say "6. 字形注入（component4，6 字）"
+say "5. 字形注入（component4，6 字）"
 run "$PY" tools/id52_zh_proto.py inject
 
-say "7. 未注入字形时的效果（缺字对照）"
+say "6. 未注入字形时的效果（缺字对照）"
 run "$PY" tools/id52_zh_proto.py render --variant zh_stock
 
-say "8. 注入字形后的单页效果"
+say "7. 注入字形后的单页效果"
 run "$PY" tools/id52_zh_proto.py render --variant zh --injected \
     --patched "$OUT/component4.patched.bin" --mapping "$OUT/glyphs.json"
 
-say "9. 字形对照图"
+say "8. 字形对照图"
 run "$PY" tools/id52_zh_proto.py glyphsheet --chars 设 显 频 对 语 统
 
-say "10. 把中文写回 component1 的真实槽位"
+say "9. 把中文写回 component1 的真实槽位"
 run "$PY" tools/id52_zh_proto.py patch
 
-say "11. 直接用改后固件的字节渲染该页"
+say "10. 直接用改后固件的字节渲染该页"
 run "$PY" tools/id52_zh_proto.py render-real
 
-say "12. 回归：缺字、长文本裁切、英文页"
+say "11. 回归：缺字、长文本裁切、英文页"
 run "$PY" tools/id52_zh_proto.py regress --patched-dir "$OUT/pack_input"
 
-say "13. 重新封装并回读校验"
+say "12. 重新封装并回读校验"
 run "$PY" tools/id52_pack.py --base 52E127.dat --src "$OUT/pack_input" --out "$OUT/52E127-zh-proto-verify-only.dat"
 
-say "14. 单元测试"
+say "13. 单元测试"
 run "$PY" -m unittest discover -s tests -p "test_*.py"
 
 say "完成。产物目录 $OUT"
