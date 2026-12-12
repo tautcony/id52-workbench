@@ -418,15 +418,7 @@ def reference_metrics(font: dict, c4: bytes) -> tuple[int, int, int]:
 
 
 def free_slots(font: dict, c4: bytes, limit: int = 64) -> list[int]:
-    """0xE040 外字区里字段全 0 的空槽。
-
-    实测：该区 1980 个非空槽的几何全部合法（top+height+bottom == 行高），说明它们是
-    厂商预置的真实字形，不能覆盖。可用的空槽只剩“尾字节非 SJIS 常规值”的位置
-    （0xFD..0xFF 与 0x00..0x3F）。固件解码器只校验前导字节（0xffe98051：0x81-0x9F /
-    0xE0-0xEF），尾字节不校验（0xfff10f9e 直接 (lead<<8)|trail），因此这些码可用；
-    又因任何合法 SJIS 编码器都产不出它们，绝不会与固件既有字符串或用户输入撞码。
-    这里排除尾字节 0x00（会截断字符串）、0xFF（等于已擦除值）、0x0A / 0x0D（换行约定）。
-    """
+    """筛选非标准尾字节的候选空槽。仍需逐条验证菜单控制码和输入冲突。"""
     for lo, hi, start in font["groups"]:
         if lo == USER_AREA:
             slots = []
@@ -434,7 +426,7 @@ def free_slots(font: dict, c4: bytes, limit: int = 64) -> list[int]:
                 code = lo + index
                 trail = code & 0xFF
                 if 0x40 <= trail <= 0xFC:
-                    continue                      # 常规 SJIS 位置：厂商已用满
+                    continue
                 if trail in (0x00, 0x0A, 0x0D, 0xFF):
                     continue
                 width, top, bottom, height, pointer = GLYPH_RECORD.unpack_from(

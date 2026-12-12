@@ -36,6 +36,12 @@ TRAILER = bytes.fromhex("3867")
 HEADER_SIZE = 0x5C
 FIELD_COUNT = 7
 FIELD_SIZE = 8
+COMPONENT_ROLES = (
+    ("Renesas RX 主控", "菜单、语言选择、文本与字库目录", (1,)),
+    ("ARM Cortex-M 副控", "设备辅助控制，菜单汉化保留原块", (2,)),
+    ("TI C55x DSP", "数字信号处理，菜单汉化保留原块", (3,)),
+    ("外部 NOR 资源", "界面图像、字形描述符与点阵等，补字位于 Bank 1", (4, 5, 6, 7)),
+)
 RESOURCE_BASE = 0x05000000          # component4 映射基址
 FONT_DIRECTORY = 0x4D010            # component1 内 9 条字库记录
 FONT_RECORD = struct.Struct(">BBBBHHHHIII")
@@ -205,7 +211,12 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
         image = lzss_decompress(compressed, decoded_size)
         name = f"component{index + 1}.bin"
         images.append((name, image))
+        role, purpose, fields = COMPONENT_ROLES[index]
         report["components"].append({
+            "role": role,
+            "purpose": purpose,
+            "header_fields": list(fields),
+            "versions": [header["versions"][i - 1] for i in fields],
             "file": name,
             "offset": pos,
             "stored_size": stored_size,
@@ -436,7 +447,7 @@ def cmd_info(args) -> int:
     print(f"trailer   : {raw[-2:].hex()}")
     print(f"{'组件':<6}{'偏移':>10}{'存储':>12}{'解码':>12}{'feedback':>10}")
     for i, (stored, decoded) in enumerate(header["sizes"]):
-        print(f"{i + 1:<6}{pos:#10x}{stored:>12}{decoded:>12}{header['feedbacks'][i]:>10}")
+        print(f"{i + 1:<6}{pos:#10x}{stored:>12}{decoded:>12}{header['feedbacks'][i]:>10}  {COMPONENT_ROLES[i][0]} · {COMPONENT_ROLES[i][1]}")
         pos += stored + 16
     print(f"尾部剩余  : {len(raw) - pos} 字节 (trailer)")
     return 0
@@ -449,9 +460,9 @@ def cmd_unpack(args) -> int:
     outdir.mkdir(parents=True, exist_ok=True)
     for name, data in images:
         (outdir / name).write_bytes(data)
-    (outdir / "manifest.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    (outdir / "manifest.json").write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     for comp in report["components"]:
-        print(f"{comp['file']}: {comp['stored_size']} -> {comp['decoded_size']} 字节  "
+        print(f"{comp['file']} {comp['role']}: {comp['stored_size']} -> {comp['decoded_size']} 字节  "
               f"sha256={comp['decoded_sha256'][:16]}…")
     print(f"已写出到 {outdir}/  (含 manifest.json)")
     return 0
