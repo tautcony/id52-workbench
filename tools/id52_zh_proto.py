@@ -303,7 +303,6 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
             cursor += width
             continue
         rows = core.glyph_raster(font, c4, code)
-        rows = core.glyph_raster(font, c4, code)
         painted = 0
         for row_index, values in enumerate(rows):
             py = y + top + row_index
@@ -314,7 +313,8 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
                 if px - x >= budget:
                     clipped_px += 1
                     continue
-                canvas.blend(px, py, ink, base, 15 - level)
+                level4 = level * 5 if font["pixel_format"] == "gray2" else level
+                canvas.blend(px, py, ink, base, 15 - level4)
                 painted += 1
         drawn.append({"code": f"0x{code:04x}", "width_px": width, "painted": bool(painted)})
         cursor += width
@@ -351,8 +351,9 @@ def render_page(c4: bytes, fonts: list[dict], title_font: int, row_font: int,
 
 # ------------------------------------------------------------------ 字形注入
 def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
-              fill: float = 0.98, contrast: tuple[float, float] = (0.30, 0.52)) -> dict:
-    """把字符栅格化成固件 4bpp 点阵：0=墨，15=底。
+              fill: float = 0.98, contrast: tuple[float, float] = (0.30, 0.52),
+              pixel_format: str = "gray4") -> dict:
+    """把字符栅格化成固件 2bpp 或 4bpp 点阵，高位优先，0=墨、满量程=底。
 
     以“国”的墨迹框作为对齐基准：Noto CJK 的 ascent+descent 远大于表意字面框，
     直接按行高度裁会整体缩小约 25%。先把“国”缩放到恰好等于单元格，再用同一
@@ -382,22 +383,29 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     image = canvas.crop((left, top, left + crop_w, top + crop_h)).resize(
         (width, height), Image.LANCZOS)
 
+    if pixel_format not in ("gray2", "gray4"):
+        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
+    bits = 2 if pixel_format == "gray2" else 4
+    levels = (1 << bits) - 1
     low, span = contrast
     values = []
     for y in range(height):
         for x in range(width):
             alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
-            values.append(15 - min(15, max(0, round(alpha * 15))))
+            values.append(levels - min(levels, max(0, round(alpha * levels))))
     rows = [values[y * width:(y + 1) * width] for y in range(height)]
     packed = bytearray()
+    per_byte = 8 // bits
     for row in rows:
-        for x in range(0, width, 2):
-            high = row[x]
-            low_nibble = row[x + 1] if x + 1 < width else 15
-            packed.append((high << 4) | low_nibble)
+        for x in range(0, width, per_byte):
+            byte = 0
+            for slot in range(per_byte):
+                pixel = row[x + slot] if x + slot < width else levels
+                byte |= pixel << (8 - bits * (slot + 1))
+            packed.append(byte)
     ink = sum(1 for level in values if level < 8)
     return {"bitmap": bytes(packed), "ink_px": ink, "source_size_px": chosen,
-            "rows": rows}
+            "rows": rows, "pixel_format": pixel_format}
 
 
 def reference_metrics(font: dict, c4: bytes) -> tuple[int, int, int]:
@@ -417,7 +425,7 @@ def reference_metrics(font: dict, c4: bytes) -> tuple[int, int, int]:
     return max(heights.items(), key=lambda kv: kv[1])[0]
 
 
-def free_slots(font: dict, c4: bytes, limit: int = 64) -> list[int]:
+def free_slots(font: dict, c4: bytes, limit: int | None = 64) -> list[int]:
     """筛选非标准尾字节的候选空槽。仍需逐条验证菜单控制码和输入冲突。"""
     for lo, hi, start in font["groups"]:
         if lo == USER_AREA:
@@ -433,50 +441,80 @@ def free_slots(font: dict, c4: bytes, limit: int = 64) -> list[int]:
                     c4, start + index * 8)
                 if pointer == 0 and width == 0 and height == 0:
                     slots.append(code)
-            return slots[:limit]
+            return slots if limit is None else slots[:limit]
     raise ValueError("字体中找不到 0xE040 外字区")
 
 
-def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str) -> tuple[bytes, dict]:
+def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
+           existing_mapping: dict[str, int] | None = None) -> tuple[bytes, dict]:
     """把字符写入各字体的空槽与空闲像素区。返回 (patched c4, 记录)。"""
     patched = bytearray(c4)
-    candidates = [set(free_slots(font, c4)) for font in fonts]
-    shared = sorted(set.intersection(*candidates))[:len(chars)]
+    candidates = [set(free_slots(font, c4, limit=None)) for font in fonts]
+    shared = sorted(set.intersection(*candidates))
     if len(shared) < len(chars):
-        raise ValueError(f"空槽不足：需要 {len(chars)} 个，可用 {len(shared)} 个")
-    mapping = dict(zip(chars, shared))
+        raise ValueError(f"所选字体没有足够的共用空槽：需要 {len(chars)} 个，可用 {len(shared)} 个")
+    if existing_mapping is None:
+        mapping = dict(zip(chars, shared[:len(chars)]))
+    else:
+        mapping = {char: int(existing_mapping[char]) for char in chars
+                   if char in existing_mapping}
+        if len(mapping) != len(chars) or len(set(mapping.values())) != len(chars):
+            raise ValueError("已有映射未覆盖全部新增字或含重复码位")
+        unavailable = sorted(set(mapping.values()) - set.intersection(*candidates))
+        if unavailable:
+            raise ValueError("已有码位不在所有目标字体的空槽交集中: " +
+                             ", ".join(f"0x{code:04x}" for code in unavailable))
 
     if patched[GLYPH_ALLOC:GLYPH_ALLOC + 4096] != b"\xff" * 4096:
         raise ValueError(f"注入区 0x{GLYPH_ALLOC:x} 不是已擦除的 0xFF 空间")
 
     cursor = GLYPH_ALLOC
+    allocation_end = 0xEFFFF0  # Bank 1 marker sector is reserved.
     records, total = {}, 0
     for font in fonts:
         width, top, height = reference_metrics(font, c4)
         for char in chars:
-            raster = rasterize(char, font_path, width, height)
+            pixel_format = font["pixel_format"]
+            raster = rasterize(char, font_path, width, height, pixel_format=pixel_format)
             start = cursor + (4 - cursor % 4) % 4          # 4 字节对齐
+            expected_bytes = ((width * (2 if pixel_format == "gray2" else 4) + 7) // 8) * height
+            if len(raster["bitmap"]) != expected_bytes:
+                raise ValueError(f"{char} font {font['index']}: 点阵长度不符")
+            if start < GLYPH_ALLOC or start + len(raster["bitmap"]) > allocation_end:
+                raise ValueError(f"{char} font {font['index']}: 点阵超出 Bank 1 分配区")
             patched[start:start + len(raster["bitmap"])] = raster["bitmap"]
-            desc = raster["bitmap"] and GLYPH_RECORD.pack(
+            desc = GLYPH_RECORD.pack(
                 width, top, font["line_height"] - top - height, height,
                 RESOURCE_BASE + start)
             slot = mapping[char]
+            descriptor_offset = None
             for lo, hi, group_start in font["groups"]:
                 if lo <= slot <= hi:
                     offset = group_start + (slot - lo) * GLYPH_RECORD.size
+                    if offset < 0 or offset + GLYPH_RECORD.size > GLYPH_ALLOC:
+                        raise ValueError(f"{char} font {font['index']}: 描述符超出字库目录")
+                    if bytes(patched[offset:offset + GLYPH_RECORD.size]) != b"\0" * GLYPH_RECORD.size:
+                        raise ValueError(f"{char} font {font['index']}: 空描述符槽已被占用")
                     patched[offset:offset + GLYPH_RECORD.size] = desc
+                    descriptor_offset = offset
                     break
+            if descriptor_offset is None:
+                raise ValueError(f"{char} font {font['index']}: 共用码位不在字体目录内")
             records.setdefault(char, {})[font["index"]] = {
-                "slot": f"0x{slot:04x}", "descriptor_offset": offset,
+                "slot": f"0x{slot:04x}", "descriptor_offset": descriptor_offset,
                 "bitmap_offset": start, "bitmap_bytes": len(raster["bitmap"]),
                 "width": width, "top": top, "height": height,
                 "source_size_px": raster["source_size_px"], "ink_px": raster["ink_px"],
             }
+            if pixel_format != "gray4":
+                records[char][font["index"]]["pixel_format"] = pixel_format
             total += len(raster["bitmap"])
             cursor = start + len(raster["bitmap"])
-    return bytes(patched), {"mapping": {c: f"0x{v:04x}" for c, v in mapping.items()},
-                            "bytes_added": total, "alloc_base": GLYPH_ALLOC,
-                            "records": records}
+    result = {"mapping": {c: f"0x{v:04x}" for c, v in mapping.items()},
+              "bytes_added": total, "alloc_base": GLYPH_ALLOC, "records": records}
+    if any(font["pixel_format"] == "gray2" for font in fonts):
+        result.update({"alloc_end": cursor, "slot_intersection_count": len(shared)})
+    return bytes(patched), result
 
 
 # ------------------------------------------------------------------ 命令
@@ -653,12 +691,14 @@ def cmd_inject(args) -> int:
     spec = load_spec(Path(args.spec))
     page = resolve_spec(spec, c1)
     fonts = core.read_fonts(c1, c4)
-    mapping = {}
+    mapping = None
     if args.mapping:
-        mapping = json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"]
+        mapping = {char: int(code, 0) for char, code in
+                   json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
     chars = sorted({ch for entry in page_items(page) for ch in entry["zh"]
                     if ord(ch) > 0x7F and core.encode_sjis(ch) is None})
-    patched, record = inject(chars, [fonts[i] for i in args.fonts], c4, args.font)
+    patched, record = inject(chars, [fonts[i] for i in args.fonts], c4, args.font,
+                             existing_mapping=mapping)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "component4.patched.bin").write_bytes(patched)

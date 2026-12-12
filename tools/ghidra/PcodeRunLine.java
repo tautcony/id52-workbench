@@ -1,5 +1,5 @@
 // 批量调用固件 pixel_writer 画一行字，输出帧缓冲。
-// 用法: -postScript PcodeRunLine.java <ramp> <out.bin> <off,w,h,stride,top,x;off,w,...>
+// 用法: -postScript PcodeRunLine.java <ramp> <out.bin> <off,w,h,stride,top,x;...> [component4.bin]
 import ghidra.app.script.GhidraScript;
 import ghidra.app.emulator.EmulatorHelper;
 import java.nio.file.Files;
@@ -37,7 +37,8 @@ public class PcodeRunLine extends GhidraScript {
         String outPath = a[1];
         String spec = a[2];
 
-        Path c4Path = Paths.get(System.getProperty("user.dir"), "build", "127", "component4.bin");
+        Path c4Path = a.length > 3 ? Paths.get(a[3])
+            : Paths.get(System.getProperty("user.dir"), "build", "127", "component4.bin");
         byte[] c4 = Files.readAllBytes(c4Path);
 
         EmulatorHelper emu = new EmulatorHelper(currentProgram);
@@ -93,8 +94,7 @@ public class PcodeRunLine extends GhidraScript {
 
                 boolean ok = emu.run(monitor);
                 if (!ok) {
-                    println("FAIL at item " + drawn + ": " + emu.getLastError());
-                    break;
+                    throw new Exception("pixel_writer failed at item " + drawn + ": " + emu.getLastError());
                 }
                 if (drawn == 0) {
                     println(String.format("after #0: R2=0x%x R6=0x%x R7=0x%x R1=0x%x",

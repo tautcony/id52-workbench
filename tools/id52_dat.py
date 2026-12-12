@@ -28,6 +28,7 @@ import hashlib
 import json
 import struct
 import sys
+import unicodedata
 import zlib
 from pathlib import Path
 
@@ -441,16 +442,47 @@ def cmd_info(args) -> int:
     raw = Path(args.dat).read_bytes()
     header = parse_header(raw)
     pos = HEADER_SIZE
-    print(f"文件      : {args.dat}  ({len(raw)} 字节)")
-    print(f"SHA-256   : {hashlib.sha256(raw).hexdigest()}")
-    print(f"版本字段  : {header['versions']}")
-    print(f"trailer   : {raw[-2:].hex()}")
-    print(f"{'组件':<6}{'偏移':>10}{'存储':>12}{'解码':>12}{'feedback':>10}")
+    details = (("文件", f"{args.dat}  ({len(raw)} 字节)"),
+               ("SHA-256", hashlib.sha256(raw).hexdigest()),
+               ("版本字段", str(header["versions"])),
+               ("trailer", raw[-2:].hex()))
+    label_width = max(_display_width(label) for label, _ in details)
+    for label, value in details:
+        print(f"{label}{' ' * (label_width - _display_width(label))} : {value}")
+    rows = []
     for i, (stored, decoded) in enumerate(header["sizes"]):
-        print(f"{i + 1:<6}{pos:#10x}{stored:>12}{decoded:>12}{header['feedbacks'][i]:>10}  {COMPONENT_ROLES[i][0]} · {COMPONENT_ROLES[i][1]}")
+        role, purpose, _ = COMPONENT_ROLES[i]
+        rows.append((str(i + 1), f"{pos:#x}", str(stored), str(decoded),
+                     str(header["feedbacks"][i]), role, purpose))
         pos += stored + 16
-    print(f"尾部剩余  : {len(raw) - pos} 字节 (trailer)")
+    headers = ("组件", "偏移", "存储字节", "解码字节", "Feedback", "硬件", "用途")
+    for line in _format_info_table(headers, rows):
+        print(line)
+    print(f"尾部剩余{' ' * (label_width - _display_width('尾部剩余'))} : {len(raw) - pos} 字节 (trailer)")
     return 0
+
+
+def _display_width(value: str) -> int:
+    """Return terminal cell width for ordinary Unicode text."""
+    return sum(0 if unicodedata.combining(char) else
+               2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+               for char in value)
+
+
+def _format_info_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) -> list[str]:
+    widths = [max(_display_width(headers[i]), *(_display_width(row[i]) for row in rows))
+              for i in range(len(headers))]
+    right_aligned = {0, 1, 2, 3, 4}
+
+    def render(cells: tuple[str, ...]) -> str:
+        parts = []
+        for index, cell in enumerate(cells):
+            pad = widths[index] - _display_width(cell)
+            parts.append((" " * pad + cell) if index in right_aligned
+                         else (cell + " " * pad))
+        return "  ".join(parts).rstrip()
+
+    return [render(headers), *(render(row) for row in rows)]
 
 
 def cmd_unpack(args) -> int:
