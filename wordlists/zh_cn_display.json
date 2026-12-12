@@ -1,0 +1,52 @@
+{
+  "page": "set.display",
+  "description": "ID-52A/E 1.27 SET > Display 单页简体中文词表。前 5 行为固件真实菜单项（日文指针字位置来自 ID52Mod ui_labels.LABEL_POINTERS，英文指针为 JP 指针 - 0x0c），第 6 行为排版/预算测试用的合成行，不对应原厂字符串。",
+  "title": {
+    "jp_ptr_word": "0x27580",
+    "en": "DISPLAY",
+    "zh": "设置 > 显示"
+  },
+  "list_item": {
+    "key": "set.display.item",
+    "jp_ptr_word": "0x27584",
+    "en": "Display",
+    "zh": "显示"
+  },
+  "rows": [
+    {
+      "key": "display.backlight",
+      "jp_ptr_word": "0x2dfa4",
+      "en": "Backlight",
+      "zh": "背光"
+    },
+    {
+      "key": "display.background",
+      "jp_ptr_word": "0x2e13c",
+      "en": "Background Color",
+      "zh": "背景色"
+    },
+    {
+      "key": "display.contrast",
+      "jp_ptr_word": "0x2e180",
+      "en": "Contrast",
+      "zh": "对比度"
+    },
+    {
+      "key": "display.language",
+      "jp_ptr_word": "0x2e714",
+      "en": "Display Language",
+      "zh": "显示语言"
+    },
+    {
+      "key": "system.language",
+      "jp_ptr_word": "0x2e758",
+      "en": "System Language",
+      "zh": "系统语言"
+    },
+    {
+      "key": "synthetic.mixed",
+      "synthetic": true,
+      "zh": "频率 145.500 MHz"
+    }
+  ]
+}

@@ -1,0 +1,168 @@
+# ID-52A/E 1.27 文本绘制链路反汇编证据
+# 生成: 2026-12-12T06:42:43Z
+# 工具: Ghidra 12.0 + rx-proc-ghidra 0.2.1, 镜像 build/127/component1.elf (4 字节翻转)
+# 输入 52E127.dat SHA-256: e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
+# component1 SHA-256: 75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad
+
+language = RX:LE:32:RXv3
+image base = 00000000
+
+=== lead-byte test (0x81-0x9F | 0xE0-0xEF) @ ffe98051 - ffe9806e ===
+ffe98051  581e           MOVU.B [R1],R14
+ffe98053  755e81         CMP #0x81,R14
+ffe98056  290a           BLT.B 0xffe98060
+ffe98058  755e9f         CMP #0x9f,R14
+ffe9805b  2a05           BGT.B 0xffe98060
+ffe9805d  6611           MOV.L #0x1,R1
+ffe9805f  02             RTS
+ffe98060  755ee0         CMP #0xe0,R14
+ffe98063  2909           BLT.B 0xffe9806c
+ffe98065  755ef0         CMP #0xf0,R14
+ffe98068  fcdb19         SCLT.L R1
+ffe9806b  02             RTS
+ffe9806c  6601           MOV.L #0x0,R1
+ffe9806e  02             RTS
+
+=== character decoder (double-byte passthrough) @ fff10f3a - fff10ffe ===
+fff10f3a  6e6a           PUSHM R6-R10
+fff10f3c  ef16           MOV.L R1,R6
+fff10f3e  ef27           MOV.L R2,R7
+fff10f40  ef38           MOV.L R3,R8
+fff10f42  ef49           MOV.L R4,R9
+fff10f44  ff2a68         ADD R6,R8,R10
+fff10f47  efa1           MOV.L R10,R1
+fff10f49  050871f8       BSR.A 0xffe98051
+fff10f4d  6101           CMP #0x0,R1
+fff10f4f  a982           MOV.L 0x18[SP],R2
+fff10f51  2134           BNE.B 0xfff10f85
+fff10f53  fec86e         MOVU.B [R8, R6],R14
+fff10f56  755e15         CMP #0x15,R14
+fff10f59  fd7cee768100   STZ #0x8176,R14
+fff10f5f  201f           BEQ.B 0xfff10f7e
+fff10f61  5b9f           MOVU.B R9,R15
+fff10f63  610f           CMP #0x0,R15
+fff10f65  2119           BNE.B 0xfff10f7e
+fff10f67  5bef           MOVU.B R14,R15
+fff10f69  755fa1         CMP #0xa1,R15
+fff10f6c  290b           BLT.B 0xfff10f77
+fff10f6e  755fdf         CMP #0xdf,R15
+fff10f71  2a06           BGT.B 0xfff10f77
+fff10f73  754e5f         MOV.L #0x5f,R14
+fff10f76  08             BRA.S 0xfff10f7e
+fff10f77  755f5c         CMP #0x5c,R15
+fff10f7a  1c             BNE.S 0xfff10f7e
+fff10f7b  754ea0         MOV.L #0xa0,R14
+fff10f7e  5fe1           MOVU.W R14,R1
+fff10f80  f82401         MOV.B #0x1,[R2]
+fff10f83  2e0f           BRA.B 0xfff10f92
+fff10f85  718e01         ADD #0x1,R8,R14
+fff10f88  5b7f           MOVU.B R7,R15
+fff10f8a  47fe           CMP R15,R14
+fff10f8c  18             BNE.S 0xfff10f94
+fff10f8d  6601           MOV.L #0x0,R1
+fff10f8f  f82400         MOV.B #0x0,[R2]
+fff10f92  2e19           BRA.B 0xfff10fab
+fff10f94  5b9e           MOVU.B R9,R14
+fff10f96  610e           CMP #0x0,R14
+fff10f98  fbeeac8100     MOV.L #0x81ac,R14
+fff10f9d  11             BEQ.S 0xfff10fa6
+fff10f9e  fec86e         MOVU.B [R8, R6],R14
+fff10fa1  6c8e           SHLL #0x8,R14
+fff10fa3  55ae01         OR 0x1[R10].UB,R14
+fff10fa6  5fe1           MOVU.W R14,R1
+fff10fa8  f82402         MOV.B #0x2,[R2]
+fff10fab  3f6a05         RTSD #0x14,R6-R10
+
+=== glyph descriptor lookup @ fff120a8 - fff12128 ===
+fff120a8  6182           CMP #0x8,R2
+fff120aa  247c           BGTU.B 0xfff12126
+fff120ac  ef23           MOV.L R2,R3
+fff120ae  fbe210d0e4ff   MOV.L #0xffe4d010,R14
+fff120b4  751318         MUL #0x18,R3
+fff120b7  5f1f           MOVU.W R1,R15
+fff120b9  4be3           ADD R14,R3
+fff120bb  b0b3           MOVU.B 0x2[R3],R3
+fff120bd  47f3           CMP R15,R3
+fff120bf  2421           BGTU.B 0xfff120e0
+fff120c1  ef21           MOV.L R2,R1
+fff120c3  751118         MUL #0x18,R1
+fff120c6  4be1           ADD R14,R1
+fff120c8  b099           MOVU.B 0x3[R1],R1
+fff120ca  47f1           CMP R15,R1
+fff120cc  2314           BLTU.B 0xfff120e0
+fff120ce  751218         MUL #0x18,R2
+fff120d1  5b35           MOVU.B R3,R5
+fff120d3  4b2e           ADD R2,R14
+fff120d5  435f           SUB R5,R15
+fff120d7  5bf1           MOVU.B R15,R1
+fff120d9  6c31           SHLL #0x3,R1
+fff120db  0689e103       ADD 0xc[R14].L,R1
+fff120df  02             RTS
+fff120e0  ef21           MOV.L R2,R1
+fff120e2  751118         MUL #0x18,R1
+fff120e5  4be1           ADD R14,R1
+fff120e7  711404         ADD #0x4,R1,R4
+fff120ea  b893           MOVU.W 0x4[R1],R3
+fff120ec  47f3           CMP R15,R3
+fff120ee  241a           BGTU.B 0xfff12108
+fff120f0  06c51f04       CMP 0x8[R1].UW,R15
+fff120f4  2414           BGTU.B 0xfff12108
+fff120f6  751218         MUL #0x18,R2
+fff120f9  5f35           MOVU.W R3,R5
+fff120fb  4b2e           ADD R2,R14
+fff120fd  435f           SUB R5,R15
+fff120ff  5ff1           MOVU.W R15,R1
+fff12101  6c31           SHLL #0x3,R1
+fff12103  0689e104       ADD 0x10[R14].L,R1
+fff12107  02             RTS
+fff12108  b84b           MOVU.W 0x2[R4],R3
+fff1210a  47f3           CMP R15,R3
+fff1210c  241a           BGTU.B 0xfff12126
+fff1210e  06c51f05       CMP 0xa[R1].UW,R15
+fff12112  2414           BGTU.B 0xfff12126
+fff12114  751218         MUL #0x18,R2
+fff12117  5f35           MOVU.W R3,R5
+fff12119  4b2e           ADD R2,R14
+fff1211b  435f           SUB R5,R15
+fff1211d  5ff1           MOVU.W R15,R1
+fff1211f  6c31           SHLL #0x3,R1
+fff12121  0689e105       ADD 0x14[R14].L,R1
+fff12125  02             RTS
+fff12126  6601           MOV.L #0x0,R1
+fff12128  02             RTS
+
+=== encoded string measurement (advance) @ fff122a3 - fff122ec ===
+fff122a3  5b63           MOVU.B R6,R3
+fff122a5  5ba2           MOVU.B R10,R2
+fff122a7  4723           CMP R2,R3
+fff122a9  2245           BGEU.B 0xfff122ee
+fff122ab  6040           SUB #0x4,SP
+fff122ad  710e07         ADD #0x7,SP,R14
+fff122b0  59012c         MOVU.B 0x2c[SP],R1
+fff122b3  e30e           MOV.L R14,[SP]
+fff122b5  5b14           MOVU.B R1,R4
+fff122b7  ef91           MOV.L R9,R1
+fff122b9  3981ec         BSR.W 0xfff10f3a
+fff122bc  6240           ADD #0x4,SP
+fff122be  b08a           MOVU.B 0x3[SP],R2
+fff122c0  6102           CMP #0x0,R2
+fff122c2  202c           BEQ.B 0xfff122ee
+fff122c4  5f11           MOVU.W R1,R1
+fff122c6  efb2           MOV.L R11,R2
+fff122c8  39e0fd         BSR.W 0xfff120a8
+fff122cb  6101           CMP #0x0,R1
+fff122cd  201c           BEQ.B 0xfff122e9
+fff122cf  590229         MOVU.B 0x29[SP],R2
+fff122d2  621d           ADD #0x1,R13
+fff122d4  5bde           MOVU.B R13,R14
+fff122d6  5b2f           MOVU.B R2,R15
+fff122d8  47fe           CMP R15,R14
+fff122da  250f           BLEU.B 0xfff122e9
+fff122dc  4818           ADD [R1].UB,R8
+fff122de  5b7e           MOVU.B R7,R14
+fff122e0  610e           CMP #0x0,R14
+fff122e2  fd74e701       STZ #0x1,R7
+fff122e6  13             BEQ.S 0xfff122e9
+fff122e7  4bc8           ADD R12,R8
+fff122e9  490603         ADD 0x3[SP].UB,R6
+fff122ec  2eb7           BRA.B 0xfff122a3
