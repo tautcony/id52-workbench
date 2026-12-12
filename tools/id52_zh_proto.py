@@ -40,12 +40,13 @@ TEXT_BUDGET = PAGE_W - TEXT_X - CHEVRON_W - MARGIN   # 240 px（与 ui04 文档�
 ROW_TOP, ROW_PITCH, ROW_H = 48, 34, 30
 HEADER_H = 40
 
-COLORS = {                             # 与 ID52Mod 俄文 proof 同一套配色，便于前后对照
-    "background": "#17120d",
-    "row": "#241c13",
-    "selected": "#49331c",
-    "text": "#ffebc5",
-    "accent": "#ffba55",
+COLORS = {                             # 原厂 UI 配色（来自 component1 0x41790 调色板，White 背景默认态）
+    "background": "#ffffff",           # 0xFFFF (theme 0 ramp 0[15])
+    "row": "#ffffff",                  # 0xFFFF
+    "selected": "#0059cd",             # 0x02D9 (theme 1 ramp 1[15])
+    "text": "#000000",                 # 0x0000 (theme 0 ramp 0[0])
+    "selected_text": "#ffffff",        # 0xFFFF (theme 1 ramp 1[0])
+    "divider": "#a4a5a4",              # 0xA534 (theme 0 ramp 3[15])
 }
 
 # Ghidra 反汇编锚点（1.27，component1 映射地址）
@@ -340,8 +341,7 @@ def render_page(c4: bytes, fonts: list[dict], title_font: int, row_font: int,
                 title_codes: list[int], rows: list[tuple[str, list[int]]],
                 selected: int = 0) -> tuple[bytes, dict]:
     canvas = Canvas(PAGE_W, PAGE_H, COLORS["background"])
-    canvas.fill(0, 0, PAGE_W, HEADER_H, "#0f0b08")
-    canvas.fill(0, HEADER_H - 2, PAGE_W, 2, COLORS["accent"])
+    canvas.fill(0, HEADER_H - 1, PAGE_W, 1, COLORS["divider"])
     title = draw_run(canvas, c4, fonts[title_font], title_codes, 12,
                      (HEADER_H - fonts[title_font]["line_height"]) // 2 - 2,
                      PAGE_W - 24, HEADER_H, COLORS["text"], COLORS["background"])
@@ -349,18 +349,14 @@ def render_page(c4: bytes, fonts: list[dict], title_font: int, row_font: int,
     report_rows = []
     for index, (_, codes) in enumerate(rows):
         top = ROW_TOP + index * ROW_PITCH
-        background = COLORS["selected"] if index == selected else COLORS["row"]
-        canvas.fill(8, top, PAGE_W - 16, ROW_H, background)
-        if index == selected:
-            canvas.fill(8, top, 3, ROW_H, COLORS["accent"])
-        canvas.fill(8 + ICON_GUTTER - 6, top + 6, 2, ROW_H - 12, "#3a2c1c")  # 图标位示意
-        cy, half = top + ROW_H // 2, 4                                        # 右侧 chevron 示意
-        for step in range(half):
-            canvas.blend(PAGE_W - 20 + step, cy - half + step, COLORS["text"], background, 8)
-            canvas.blend(PAGE_W - 20 + step, cy + half - step, COLORS["text"], background, 8)
+        is_selected = index == selected
+        background = COLORS["selected"] if is_selected else COLORS["row"]
+        ink = COLORS["selected_text"] if is_selected else COLORS["text"]
+        if is_selected:
+            canvas.fill(0, top, PAGE_W, ROW_H, background)
         y = top + max(0, (ROW_H - fonts[row_font]["line_height"]) // 2)
         report_rows.append(draw_run(canvas, c4, fonts[row_font], codes, TEXT_X, y,
-                                    TEXT_BUDGET, top + ROW_H, COLORS["text"], background))
+                                    TEXT_BUDGET, top + ROW_H, ink, background))
     return canvas.png(), {"title": title, "rows": report_rows}
 
 
