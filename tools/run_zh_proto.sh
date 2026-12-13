@@ -42,12 +42,12 @@ run "$PY" tools/id52_zh_proto.py analyze
 say "4. 原厂英文 / 原厂日文基线"
 run "$PY" tools/id52_zh_proto.py baseline
 
-say "5. 字形注入（component4）"
+say "5. 字形注入（字体 0、3、4）"
 run "$PY" tools/id52_zh_proto.py inject
 
-say "5a. P1 字库入口注入（字体 3、4、0）"
-run "$PY" tools/id52_zh_proto.py inject --fonts 3 4 0 \
-    --mapping build/zh/glyphs.json --out build/p1_font0
+say "5a. P1 字库兼容产物（从主产物派生）"
+mkdir -p build/p1_font0
+cp "$OUT/component4.patched.bin" "$OUT/glyphs.json" build/p1_font0/
 
 say "6. 未注入字形时的效果（缺字对照）"
 run "$PY" tools/id52_zh_proto.py render --variant zh_stock
@@ -57,7 +57,7 @@ run "$PY" tools/id52_zh_proto.py render --variant zh --injected \
     --patched "$OUT/component4.patched.bin" --mapping "$OUT/glyphs.json"
 
 say "8. 字形对照图"
-run "$PY" tools/id52_zh_proto.py glyphsheet --chars 设 显 频 对 语 统
+run "$PY" tools/id52_zh_proto.py glyphsheet --chars 显 示 设 置 背 光 定 时 器 亮 度 暗 屏
 
 say "9. 把中文写回 component1 的真实槽位"
 run "$PY" tools/id52_zh_proto.py patch
@@ -65,7 +65,38 @@ run "$PY" tools/id52_zh_proto.py patch
 say "10. 直接用改后固件的字节渲染该页"
 run "$PY" tools/id52_zh_proto.py render-real
 
-say "11. 回归：缺字、长文本裁切、英文页"
+say "10a. P1 原厂渲染对照（丢弃旧帧、旧字形计数后重建）"
+rm -f build/p1_render/spec.txt build/p1_render/text.bin build/p1_render/text.png \
+    build/p1_render/text.log build/p1_render/normal.bin build/p1_render/ramp3.bin \
+    build/p1_render/normal.log build/p1_render/ramp3.log
+run bash tools/p1_render.sh
+
+say "10b. 官方TIME SET基线、跨语言原厂图层与多页滚动条验证"
+if [ -f build/inventory/basic-ui-001.png ]; then
+    run "$PY" tools/check_menu_screen.py --report "$OUT/menu-screen-validation.json" \
+        --comparison-image "$OUT/time_set_reference_vs_render.png"
+else
+    "$PY" - "$OUT/menu-screen-validation.json" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+report = {
+    "status": "unverified",
+    "reason": "official TIME SET screenshot missing; no screenshot comparison was run",
+    "missing_reference": "build/inventory/basic-ui-001.png",
+    "preview_generated_from_firmware": ["build/zh/page_en.png", "build/zh/page_jp.png",
+                                         "build/zh/page_zh_real.png"],
+    "reproducible_command": "python tools/check_menu_screen.py --screenshot build/inventory/basic-ui-001.png --reference wordlists/time_set_reference.json --components build/127 --report build/zh/menu-screen-validation.json --comparison-image build/zh/time_set_reference_vs_render.png",
+    "official_source": "https://www.icomeurope.com/wp-content/uploads/2024/07/ID-52PLUS_A_E_ENG_BM_0.pdf"
+}
+path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+print(json.dumps(report, ensure_ascii=False, indent=2))
+PY
+fi
+
+say "10c. 横向拼接主流程生成的三语整屏"
+run "$PY" tools/splice_main_outputs.py --build-dir "$OUT"
+
+say "11. 回归：缺字与英文页"
 run "$PY" tools/id52_zh_proto.py regress --patched-dir "$OUT/pack_input"
 
 say "12. 重新封装并回读校验"

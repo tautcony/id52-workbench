@@ -31,12 +31,14 @@ public class P1Loop extends GhidraScript {
         int selectedRamp = Integer.decode(a[3]);
         int normalRamp = Integer.decode(a[4]);
         String[] expected = a[5].split(",");
-        int font = Integer.parseInt(a[6]);
-        int count = Integer.parseInt(a[8]);
+        String[] positions = a[6].split(";");
+        int font = Integer.parseInt(a[7]);
+        int count = Integer.parseInt(a[9]);
         EmulatorHelper e = new EmulatorHelper(currentProgram);
         try {
-            // Restore the selected font's directory fields to RX little-endian representation.
-            int fo = 0x4D010 + 24 * font;
+            // Restore the selected font directory to RX little-endian representation.
+            for (int fontIndex : new int[] {font}) {
+            int fo = 0x4D010 + 24 * fontIndex;
             byte[] f = java.util.Arrays.copyOfRange(c1, fo, fo + 24);
             byte[] fl = new byte[24];
             System.arraycopy(f, 0, fl, 0, 4);
@@ -44,7 +46,7 @@ public class P1Loop extends GhidraScript {
             for (int i = 12; i < 24; i += 4) {
                 fl[i] = f[i + 3]; fl[i + 1] = f[i + 2]; fl[i + 2] = f[i + 1]; fl[i + 3] = f[i];
             }
-            e.writeMemory(toAddr(0xFFE4D010L + 24 * font), fl);
+            e.writeMemory(toAddr(0xFFE4D010L + 24 * fontIndex), fl);
 
             // Convert descriptor pointers in this font's three glyph tables before loading C4.
             for (int group = 0; group < 3; group++) {
@@ -60,6 +62,7 @@ public class P1Loop extends GhidraScript {
                     byte t = c4[p]; c4[p] = c4[p + 3]; c4[p + 3] = t;
                     t = c4[p + 1]; c4[p + 1] = c4[p + 2]; c4[p + 2] = t;
                 }
+            }
             }
 
             // Load the already converted external glyph resource and prepare palette/CPU RAM.
@@ -84,23 +87,17 @@ public class P1Loop extends GhidraScript {
                 while (length < text.length && text[length] != 0) length++;
                 text = java.util.Arrays.copyOf(text, length);
                 e.writeMemory(toAddr(TEXT), text);
-                int top = item * 38;
                 int ramp = item == 1 ? selectedRamp : normalRamp;
-                int paletteOffset = 0x41790 + 0x6A + ramp * 32 + 30;
-                byte[] bgPixel = le16(be16(c1, paletteOffset));
-                byte[] rowBackground = new byte[0x280 * 34];
-                for (int p = 0; p < rowBackground.length; p += 2) {
-                    rowBackground[p] = bgPixel[0];
-                    rowBackground[p + 1] = bgPixel[1];
-                }
-                e.writeMemory(toAddr(FB + top * 0x280L), rowBackground);
+                String[] xy = positions[item].split(",");
+                int x = Integer.parseInt(xy[0]);
+                int top = Integer.parseInt(xy[1]);
                 e.writeMemory(toAddr(SP), le32(SENTINEL));
                 e.writeMemory(toAddr(SP + 4), le32(ramp));
                 e.writeMemory(toAddr(SP + 8), new byte[] {1, 1, 0});
                 e.writeMemory(toAddr(SP + 12), le32(SP + 0x40));
                 e.writeMemory(toAddr(SP + 16), le32(0));
                 byte[] rect = new byte[8];
-                System.arraycopy(le16(0), 0, rect, 0, 2);
+                System.arraycopy(le16(x), 0, rect, 0, 2);
                 System.arraycopy(le16(top), 0, rect, 2, 2);
                 System.arraycopy(le16(319), 0, rect, 4, 2);
                 System.arraycopy(le16(279), 0, rect, 6, 2);
@@ -113,7 +110,8 @@ public class P1Loop extends GhidraScript {
                 e.writeRegister(e.getPCRegister(), 0xFFF10FAEL);
                 boolean ok = e.run(monitor);
                 long pc = e.getExecutionAddress().getOffset();
-                long width = e.readRegister("R1").longValue();
+                // Text renderer returns the final cursor, including its initial x.
+                long width = e.readRegister("R1").longValue() - x;
                 long expectedWidth = Long.parseLong(expected[item]);
                 println("item=" + item + " bytes=" + length + " ok=" + ok + " pc=" +
                         Long.toHexString(pc) + " width=" + width + " expected=" + expectedWidth);
@@ -121,7 +119,7 @@ public class P1Loop extends GhidraScript {
                     throw new IllegalStateException("P1 loop validation failed at item " + item);
             }
             byte[] fb = e.readMemory(toAddr(FB), FB_SIZE);
-            Files.write(Paths.get(a[7]), fb);
+            Files.write(Paths.get(a[8]), fb);
             println("framebuffer bytes=" + fb.length);
         } finally { e.dispose(); }
     }

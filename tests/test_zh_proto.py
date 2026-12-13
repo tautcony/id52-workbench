@@ -54,6 +54,15 @@ class DecoderModelTests(unittest.TestCase):
 
 
 class SpecTests(unittest.TestCase):
+    EXPECTED_ROWS = [
+        ("0x57a79", "Backlight", "バックライト", "0x2dfa4"),
+        ("0x57a90", "Backlight Timer", "バックライトタイマー", "0x2dfe8"),
+        ("0x57ab5", "Brightness", "明るさ", "0x2e02c"),
+        ("0x57ac7", "Dim Screen", "ディマー", "0x2e070"),
+        ("0x57adb", "Dim Timer", "ディマータイマー", "0x2e0b4"),
+        ("0x57af6", "Brightness (Dim)", "明るさ (ディマー)", "0x2e0f8"),
+    ]
+
     def test_spec_rows_are_resolved_against_firmware(self):
         if not HAVE_FIRMWARE:
             self.skipTest("缺少 build/127")
@@ -61,13 +70,34 @@ class SpecTests(unittest.TestCase):
         page = zh.resolve_spec(zh.load_spec(SPEC), c1)
         self.assertEqual(page["title"]["en_bytes"], b"DISPLAY")
         self.assertEqual(page["title"]["jp_text"], "ディスプレイ設定")
-        self.assertEqual([r["en_text"] for r in page["rows"][:5]],
-                         ["Backlight", "Background Color", "Contrast",
-                          "Display Language", "System Language"])
-        # 中文词表（含标题）覆盖要求的三个字
-        text = "".join(r["zh"] for r in zh.page_items(page))
-        for char in ("设", "显", "频"):
-            self.assertIn(char, text)
+        self.assertFalse(any("synthetic" in entry for entry in zh.page_items(page)))
+        rows = page["rows"]
+        self.assertEqual([(f"0x{r['en_offset']:x}", r["en_text"], r["jp_text"],
+                           f"0x{r['jp_ptr_word']:x}") for r in rows], self.EXPECTED_ROWS)
+        # 独立于 spec resolver，从原始 component1 文件偏移核验原文和顺序。
+        c1, _ = core.load_components(COMPONENTS)
+        spec = zh.load_spec(SPEC)
+        for row, (offset, english, japanese, pointer_word) in zip(spec["rows"], self.EXPECTED_ROWS):
+            source = int(offset, 0)
+            end = c1.index(b"\0", source)
+            self.assertEqual(c1[source:end].decode("ascii"), english)
+            jp_start = end + 1
+            jp_end = c1.index(b"\0", jp_start)
+            self.assertEqual(c1[jp_start:jp_end].decode("cp932"), japanese)
+            self.assertEqual(row["firmware_file_offset"], offset)
+            self.assertEqual(row["jp_ptr_word"], int(pointer_word, 0))
+            self.assertEqual(struct.unpack_from(">I", c1, int(pointer_word, 0))[0] - zh.BASE,
+                             jp_start)
+        # 中文每个汉字都有独立映射，且映射码位一一对应。
+        glyph_mapping = ROOT / "build/zh/glyphs.json"
+        if not glyph_mapping.exists():
+            self.skipTest("缺少注入映射，无法验证汉字码位的一一映射")
+        mapping = json.loads(glyph_mapping.read_text(encoding="utf-8"))["mapping"]
+        text = "".join(item["zh"] for item in zh.page_items(page))
+        required = {char for char in text if zh.is_hanzi(char)}
+        self.assertTrue(required.issubset(mapping))
+        codes = [int(mapping[ch], 0) for ch in required]
+        self.assertEqual(len(codes), len(set(codes)))
 
 
 class MeasurementTests(unittest.TestCase):
@@ -94,8 +124,8 @@ class MeasurementTests(unittest.TestCase):
 
 class EncodingTests(unittest.TestCase):
     def test_mapping_roundtrip(self):
-        mapping = {"设": 0xE102, "显": 0xE0FE, "频": 0xE104}
-        buffer, missing = zh.encode_zh("设显频", mapping)
+        mapping = {"背": 0xE102, "光": 0xE0FE, "定": 0xE104}
+        buffer, missing = zh.encode_zh("背光定", mapping)
         self.assertEqual(missing, [])
         self.assertEqual(buffer, bytes.fromhex("e102e0fee104"))
         codes, index = [], 0
@@ -114,9 +144,9 @@ class EncodingTests(unittest.TestCase):
         self.assertEqual(zh.encode_zh("背光 145.5 MHz", {}), (b" 145.5 MHz", ["背", "光"]))
 
     def test_stock_encoder_drops_simplified_characters(self):
-        buffer, dropped = zh.encode_stock("对比度")
-        self.assertEqual(buffer, "比度".encode("shift_jis"))
-        self.assertEqual(dropped, ["对"])
+        buffer, dropped = zh.encode_stock("显示设置")
+        self.assertEqual(buffer, bytes.fromhex("8ea69275"))
+        self.assertEqual(dropped, ["显", "设"])
 
 
 class CanvasTests(unittest.TestCase):
@@ -126,10 +156,36 @@ class CanvasTests(unittest.TestCase):
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack_from(">II", image, 16), (zh.PAGE_W, zh.PAGE_H))
 
-    def test_documented_text_budget(self):
-        # ui04-localization.md：36 px 图标 + 12 px chevron + 左右 16 px 边距 -> 240 px
-        self.assertEqual(zh.TEXT_BUDGET, 240)
-        self.assertEqual(zh.TEXT_X, 52)
+    def test_row_text_rect_helper_applies_parent_origin_to_factory_local_rect(self):
+        if not HAVE_FIRMWARE:
+            self.skipTest("缺少 build/127")
+        c1, _ = core.load_components(COMPONENTS)
+        self.assertEqual(zh.row_text_rect_local(c1), (4, 2, 296, 34))
+        self.assertEqual(zh.row_text_rect(c1, 13, 29), (17, 31, 296, 34))
+        self.assertEqual(zh.DEFAULT_MENU_FONT, 0)
+        self.assertEqual((zh.TITLE_FONT, zh.ROW_FONT), (0, 0))
+        self.assertEqual((zh.TITLE_X, zh.TITLE_Y), (5, 3))
+        self.assertEqual((zh.ROW_PARENT_X, zh.ROW_TOP, zh.ROW_PITCH), (1, 40, 40))
+        self.assertEqual(zh.row_text_rect(c1, zh.ROW_PARENT_X, zh.ROW_TOP)[:2], (5, 42))
+
+    def test_row_text_rect_and_stock_palette_match_firmware_bytes(self):
+        if not HAVE_FIRMWARE:
+            self.skipTest("缺少 build/127")
+        c1, _ = core.load_components(COMPONENTS)
+        rect = struct.unpack_from(">4h", c1, 0x159A8 + 0x579 * 8)
+        self.assertEqual(rect, (4, 2, 299, 35))
+        self.assertEqual(rect[2] - rect[0] + 1, 296)
+        self.assertEqual(zh.row_text_rect_local(c1), (4, 2, 296, 34))
+        expected = {
+            0x03: "0000 0841 10a2 2104 2965 31a6 4208 4a69 5acb 630c 6b6d 7bcf 8430 8c71 9cd3 a534",
+            0x0A: "0000 1082 2104 3186 4228 52aa 632c 73ae 8c51 9cd3 ad55 bdd7 ce79 defb ef7d ffff",
+            0x0C: "ffff efbf df5f cefe bebe ae5d 9dfd 8dbd 7d5c 6cfc 5cbb 4c5b 3bfa 2bba 1b5a 0af9",
+        }
+        for ramp, words in expected.items():
+            raw = struct.unpack_from(">16H", c1, 0x41790 + 0x6A + ramp * 32)
+            self.assertEqual(raw, tuple(int(word, 16) for word in words.split()))
+            self.assertEqual(zh.stock_palette(c1, ramp),
+                             [zh.rgb565_to_rgb888(value) for value in raw])
 
 
 class SlotTests(unittest.TestCase):
@@ -184,11 +240,21 @@ class InjectionTests(unittest.TestCase):
                 self.assertLessEqual(pointer - zh.RESOURCE_BASE + size, len(self.patched))
 
     def test_stock_glyphs_are_untouched(self):
-        font = core.read_fonts(self.c1, self.c4)[3]
-        for char in "日設背光周波数":
+        stock_fonts = core.read_fonts(self.c1, self.c4)
+        patched_fonts = core.read_fonts(self.c1, self.patched)[3]
+        font = stock_fonts[3]
+        for char in "日設背光周波数BacklightTimerBrightnessDimScreen() ":
             code = core.encode_sjis(char)
+            if code is None:
+                continue
             entry = core.glyph_of(font, self.c4, code)
-            self.assertFalse(entry["empty"], char)
+            self.assertIsNotNone(entry, char)
+            self.assertEqual(core.glyph_of(patched_fonts, self.patched, code), entry,
+                             f"{char} 的原厂描述符被改写")
+            if entry["empty"]:
+                self.assertEqual(char, " ", f"意外空白原厂字形：{char}")
+                self.assertEqual(entry["advance"], 5, char)
+                continue
             size = ((entry["advance"] * 4 + 7) // 8) * entry["height"]
             start = entry["offset"]
             self.assertEqual(self.c4[start:start + size], self.patched[start:start + size],
@@ -199,9 +265,8 @@ class InjectionTests(unittest.TestCase):
             self.skipTest("缺少补丁菜单槽位")
         c1 = PATCH_C1.read_bytes()
         entries = json.loads(PATCH_META.read_text(encoding="utf-8"))["entries"]
+        self.assertFalse(any("synthetic" in item for item in entries))
         for item in entries:
-            if item.get("synthetic"):
-                continue
             text = item.get("zh", "")
             start, size = item["slot_offset"], item["slot_size"]
             slot = c1[start:start + size]
@@ -223,10 +288,36 @@ class InjectionTests(unittest.TestCase):
 
     def test_render_is_deterministic(self):
         fonts = core.read_fonts(self.c1, self.patched)
-        codes = [self.mapping[c] for c in "设显频"]
-        first, _ = zh.render_page(self.c1, self.patched, fonts, 4, 3, codes, [("设显频", codes)])
-        second, _ = zh.render_page(self.c1, self.patched, fonts, 4, 3, codes, [("设显频", codes)])
+        page = zh.resolve_spec(zh.load_spec(SPEC), self.c1)
+
+        def codes(text):
+            encoded, missing = zh.encode_zh(text, self.mapping)
+            self.assertEqual(missing, [], text)
+            values, index = [], 0
+            while index < len(encoded):
+                value, used = zh.decode_next(encoded, index)
+                self.assertIsNotNone(value)
+                self.assertGreater(used, 0)
+                values.append(value)
+                index += used
+            return values
+
+        title_codes = codes(page["title"]["zh"])
+        rows = [(entry["zh"], codes(entry["zh"])) for entry in page["rows"]]
+        first, layout = zh.render_page(self.c1, self.patched, fonts,
+                                       zh.TITLE_FONT, zh.ROW_FONT,
+                                       title_codes, rows)
+        second, second_layout = zh.render_page(self.c1, self.patched, fonts,
+                                               zh.TITLE_FONT, zh.ROW_FONT,
+                                               title_codes, rows)
         self.assertEqual(first, second)
+        self.assertEqual(layout, second_layout)
+        coordinates = layout["coordinates"]
+        self.assertEqual(coordinates["title_font"], 0)
+        self.assertEqual(coordinates["title_origin_px"], [5, 3])
+        self.assertEqual(coordinates["row_font"], 0)
+        self.assertEqual([row["text_origin_px"] for row in layout["rows"]],
+                         [[5, 42 + index * 40] for index in range(len(rows))])
 
 
 if __name__ == "__main__":

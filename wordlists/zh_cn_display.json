@@ -1,10 +1,10 @@
 {
   "page": "set.display",
-  "description": "ID-52A/E 1.27 SET > Display 单页简体中文词表。前 5 行为固件真实菜单项（日文指针字位置来自 ID52Mod ui_labels.LABEL_POINTERS，英文指针为 JP 指针 - 0x0c），第 6 行为排版/预算测试用的合成行，不对应原厂字符串。",
+  "description": "ID-52A/E 1.27 SET > Display 起始连续六项词表。title 是页头，list_item 是父菜单入口；rows 按原厂设置项记录顺序列出，不宣称实机 viewport 行数。",
   "title": {
     "jp_ptr_word": "0x27580",
     "en": "DISPLAY",
-    "zh": "设置 > 显示"
+    "zh": "显示设置"
   },
   "list_item": {
     "key": "set.display.item",
@@ -16,37 +16,85 @@
     {
       "key": "display.backlight",
       "jp_ptr_word": "0x2dfa4",
+      "jp_file_offset": "0x57a83",
+      "firmware_file_offset": "0x57a79",
       "en": "Backlight",
       "zh": "背光"
     },
     {
+      "key": "display.backlight_timer",
+      "jp_ptr_word": "0x2dfe8",
+      "jp_file_offset": "0x57aa0",
+      "firmware_file_offset": "0x57a90",
+      "en": "Backlight Timer",
+      "zh": "背光定时器"
+    },
+    {
+      "key": "display.brightness",
+      "jp_ptr_word": "0x2e02c",
+      "jp_file_offset": "0x57ac0",
+      "firmware_file_offset": "0x57ab5",
+      "en": "Brightness",
+      "zh": "亮度"
+    },
+    {
+      "key": "display.dim_screen",
+      "jp_ptr_word": "0x2e070",
+      "jp_file_offset": "0x57ad2",
+      "firmware_file_offset": "0x57ac7",
+      "en": "Dim Screen",
+      "zh": "暗屏"
+    },
+    {
+      "key": "display.dim_timer",
+      "jp_ptr_word": "0x2e0b4",
+      "jp_file_offset": "0x57ae5",
+      "firmware_file_offset": "0x57adb",
+      "en": "Dim Timer",
+      "zh": "暗屏定时器"
+    },
+    {
+      "key": "display.brightness_dim",
+      "jp_ptr_word": "0x2e0f8",
+      "jp_file_offset": "0x57b07",
+      "firmware_file_offset": "0x57af6",
+      "en": "Brightness (Dim)",
+      "zh": "暗屏亮度"
+    }
+  ],
+  "retained_noncontiguous": [
+    {
       "key": "display.background",
       "jp_ptr_word": "0x2e13c",
+      "jp_file_offset": "0x57b2a",
+      "firmware_file_offset": "0x57b19",
       "en": "Background Color",
       "zh": "背景色"
     },
     {
       "key": "display.contrast",
       "jp_ptr_word": "0x2e180",
+      "jp_file_offset": "0x57b3a",
+      "firmware_file_offset": "0x57b31",
       "en": "Contrast",
       "zh": "对比度"
     },
     {
       "key": "display.language",
       "jp_ptr_word": "0x2e714",
+      "jp_file_offset": "0x57daa",
+      "firmware_file_offset": "0x57d99",
       "en": "Display Language",
-      "zh": "显示语言"
+      "zh": "显示语言",
+      "condition": "Displayed only when System Language is set to Japanese"
     },
     {
       "key": "system.language",
       "jp_ptr_word": "0x2e758",
+      "jp_file_offset": "0x57dc3",
+      "firmware_file_offset": "0x57db3",
       "en": "System Language",
       "zh": "系统语言"
-    },
-    {
-      "key": "synthetic.mixed",
-      "synthetic": true,
-      "zh": "频率 145.500 MHz"
     }
   ]
 }
