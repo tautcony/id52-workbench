@@ -40,14 +40,11 @@ TEXT_BUDGET = PAGE_W - TEXT_X - CHEVRON_W - MARGIN   # 240 px（与 ui04 文档�
 ROW_TOP, ROW_PITCH, ROW_H = 48, 34, 30
 HEADER_H = 40
 
-COLORS = {                             # 原厂 UI 配色（来自 component1 0x41790 调色板，White 背景默认态）
-    "background": "#ffffff",           # 0xFFFF (theme 0 ramp 0[15])
-    "row": "#ffffff",                  # 0xFFFF
-    "selected": "#0059cd",             # 0x02D9 (theme 1 ramp 1[15])
-    "text": "#000000",                 # 0x0000 (theme 0 ramp 0[0])
-    "selected_text": "#ffffff",        # 0xFFFF (theme 1 ramp 1[0])
-    "divider": "#a4a5a4",              # 0xA534 (theme 0 ramp 3[15])
-}
+PALETTE_BASE = 0x41790 + 0x6A        # component1 调色板表（每条 ramp 16 个 RGB565）
+UI_ROLE_TABLE = 0x41790 + 0x4CC      # component1 UI 图像角色 -> 图像 ID 表
+UI_RECT_TABLE = 0x159A8              # component1 UI 布局坐标表（0xFFE159A8）
+IMG_TABLE_LOW = 0x3BA8               # component4 图像表 0（id <= 0x25）
+IMG_TABLE_HIGH = 0xD3676C - 0x130    # component4 图像表 1（0x26 <= id <= 0x349）
 
 # Ghidra 反汇编锚点（1.27，component1 映射地址）
 ANCHORS = {
@@ -282,6 +279,11 @@ class Canvas:
             start = (y * self.width + left) * 3
             self.pixels[start:start + len(row)] = row
 
+    def set_rgb(self, x: int, y: int, rgb: tuple[int, int, int]):
+        if 0 <= x < self.width and 0 <= y < self.height:
+            start = (y * self.width + x) * 3
+            self.pixels[start:start + 3] = bytes(rgb)
+
     def blend(self, x: int, y: int, ink: str, base: str, alpha: int):
         if not (0 <= x < self.width and 0 <= y < self.height) or alpha <= 0:
             return
@@ -304,8 +306,47 @@ class Canvas:
                 + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
 
 
+def rgb565_to_rgb888(value: int) -> tuple[int, int, int]:
+    return (
+        ((value >> 11) & 0x1F) * 255 // 31,
+        ((value >> 5) & 0x3F) * 255 // 63,
+        (value & 0x1F) * 255 // 31,
+    )
+
+
+def stock_palette(c1: bytes, ramp: int) -> list[tuple[int, int, int]]:
+    """读取 component1 原厂 16 级 RGB565 调色板 ramp。"""
+    vals = struct.unpack_from(">16H", c1, PALETTE_BASE + ramp * 32)
+    return [rgb565_to_rgb888(v) for v in vals]
+
+
+def stock_image(c1: bytes, c4: bytes, role: int) -> tuple[int, int, bytes]:
+    """按 component1 角色表从 component4 读取原厂 RGB565 位图 (width, height, raw)。"""
+    img_id = struct.unpack_from(">I", c1, UI_ROLE_TABLE + role * 4)[0]
+    table_off = (IMG_TABLE_LOW if img_id <= 0x25 else IMG_TABLE_HIGH) + img_id * 8
+    width, height, ptr = struct.unpack_from(">HHI", c4, table_off)
+    offset = ptr - RESOURCE_BASE
+    return width, height, c4[offset:offset + width * height * 2]
+
+
+def blit_stock_image(canvas: Canvas, image: tuple[int, int, bytes],
+                     dx: int, dy: int, tile_w: int | None = None,
+                     clip_h: int | None = None):
+    """把原厂 RGB565 位图贴到画布；1px 宽的条带可水平平铺。"""
+    width, height, raw = image
+    draw_w = tile_w if tile_w is not None else width
+    draw_h = min(height, clip_h) if clip_h is not None else height
+    for y in range(draw_h):
+        for x in range(draw_w):
+            sx = 0 if width == 1 else x
+            val = struct.unpack_from(">H", raw, (y * width + sx) * 2)[0]
+            canvas.set_rgb(dx + x, dy + y, rgb565_to_rgb888(val))
+
+
 def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y: int,
-             budget: int, bottom: int, ink: str, base: str) -> dict:
+             budget: int, bottom: int,
+             palette: list[tuple[int, int, int]] | None = None,
+             ink: str = "#000000", base: str = "#ffffff") -> dict:
     """按固件路径逐字形贴图，水平裁到 budget、垂直裁到 bottom。"""
     drawn, clipped_px, cursor = [], 0, x
     for code in codes:
@@ -330,33 +371,54 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
                     clipped_px += 1
                     continue
                 level4 = level * 5 if font["pixel_format"] == "gray2" else level
-                canvas.blend(px, py, ink, base, 15 - level4)
+                if palette is not None:
+                    if level4 == 15:
+                        continue
+                    canvas.set_rgb(px, py, palette[level4])
+                else:
+                    canvas.blend(px, py, ink, base, 15 - level4)
                 painted += 1
         drawn.append({"code": f"0x{code:04x}", "width_px": width, "painted": bool(painted)})
         cursor += width
     return {"glyphs": drawn, "advance_px": cursor - x, "clipped_px": clipped_px}
 
 
-def render_page(c4: bytes, fonts: list[dict], title_font: int, row_font: int,
+def render_page(c1: bytes, c4: bytes, fonts: list[dict], title_font: int, row_font: int,
                 title_codes: list[int], rows: list[tuple[str, list[int]]],
                 selected: int = 0) -> tuple[bytes, dict]:
-    canvas = Canvas(PAGE_W, PAGE_H, COLORS["background"])
-    canvas.fill(0, HEADER_H - 1, PAGE_W, 1, COLORS["divider"])
+    normal_pal = stock_palette(c1, 0x0A)
+    selected_pal = stock_palette(c1, 0x0C)
+    divider_rgb = stock_palette(c1, 0x03)[15]
+    bg_hex = "#{:02x}{:02x}{:02x}".format(*normal_pal[15])
+    div_hex = "#{:02x}{:02x}{:02x}".format(*divider_rgb)
+
+    sel_bar = stock_image(c1, c4, 0x08)        # 原厂选中行蓝渐变条 (1x36)
+    chev_norm = stock_image(c1, c4, 0x0B)      # 原厂普通态右箭头 (12x34)
+    chev_sel = stock_image(c1, c4, 0x0C)       # 原厂选中态右箭头 (12x34)
+    chev_dx, chev_dy = struct.unpack_from(">2h", c1, UI_RECT_TABLE + 0x580 * 8)
+    row_text_x, _, row_text_right, _ = struct.unpack_from(">4h", c1, UI_RECT_TABLE + 0x579 * 8)
+    row_budget = row_text_right - row_text_x + 1
+
+    canvas = Canvas(PAGE_W, PAGE_H, bg_hex)
+    canvas.fill(0, HEADER_H - 1, PAGE_W, 1, div_hex)
     title = draw_run(canvas, c4, fonts[title_font], title_codes, 12,
                      (HEADER_H - fonts[title_font]["line_height"]) // 2 - 2,
-                     PAGE_W - 24, HEADER_H, COLORS["text"], COLORS["background"])
+                     PAGE_W - 24, HEADER_H, palette=normal_pal)
 
     report_rows = []
     for index, (_, codes) in enumerate(rows):
         top = ROW_TOP + index * ROW_PITCH
         is_selected = index == selected
-        background = COLORS["selected"] if is_selected else COLORS["row"]
-        ink = COLORS["selected_text"] if is_selected else COLORS["text"]
         if is_selected:
-            canvas.fill(0, top, PAGE_W, ROW_H, background)
+            blit_stock_image(canvas, sel_bar, 0, top + chev_dy, tile_w=PAGE_W, clip_h=ROW_PITCH)
+            blit_stock_image(canvas, chev_sel, chev_dx, top + chev_dy)
+            pal = selected_pal
+        else:
+            blit_stock_image(canvas, chev_norm, chev_dx, top + chev_dy)
+            pal = normal_pal
         y = top + max(0, (ROW_H - fonts[row_font]["line_height"]) // 2)
-        report_rows.append(draw_run(canvas, c4, fonts[row_font], codes, TEXT_X, y,
-                                    TEXT_BUDGET, top + ROW_H, ink, background))
+        report_rows.append(draw_run(canvas, c4, fonts[row_font], codes, row_text_x, y,
+                                    row_budget, top + ROW_H, palette=pal))
     return canvas.png(), {"title": title, "rows": report_rows}
 
 
@@ -613,7 +675,7 @@ def cmd_baseline(args) -> int:
             rows.append({"key": entry.get("key", "synthetic"), "text": text,
                          "codes": [f"0x{c:04x}" for c in codes],
                          "advance_px": run["advance_px"], "dropped": dropped})
-        png, layout = render_page(c4, fonts, 4, 3, title_codes,
+        png, layout = render_page(c1, c4, fonts, 4, 3, title_codes,
                                   [(r["text"], [int(c, 16) for c in r["codes"]]) for r in rows])
         (out / f"page_{variant}.png").write_bytes(png)
         result["variants"][variant] = {
@@ -668,21 +730,8 @@ def cmd_render(args) -> int:
             "over_budget": run["advance_px"] > TEXT_BUDGET,
             "invisible_chars": [e["code"] for e in run["events"] if not e["has_glyph"]],
         })
-    for entry in page["synthetic"]:
-        buffer, missing = encoder(entry["zh"], mapping)
-        run = run_text(buffer, fonts[3], patched)
-        rows.append((entry["zh"], [int(e["code"], 16) for e in run["events"] if e["code"]]))
-        report["rows"].append({
-            "key": entry.get("key", "synthetic"), "zh": entry["zh"], "synthetic": True,
-            "en_text": None, "jp_text": None, "bytes": buffer.hex(),
-            "byte_len_with_nul": len(buffer) + 1, "original_span_bytes": None,
-            "missing_chars": missing, "advance_px": run["advance_px"],
-            "budget_px": TEXT_BUDGET, "over_budget": run["advance_px"] > TEXT_BUDGET,
-            "invisible_chars": [e["code"] for e in run["events"] if not e["has_glyph"]],
-        })
-
-    png, layout = render_page(patched, fonts, 4, 3, [int(e["code"], 16)
-                                                    for e in title_run["events"] if e["code"]], rows)
+    png, layout = render_page(c1, patched, fonts, 4, 3, [int(e["code"], 16)
+                                                        for e in title_run["events"] if e["code"]], rows)
     (out / f"page_{args.variant}.png").write_bytes(png)
     report["layout"] = layout
     (out / f"render_{args.variant}.json").write_text(
@@ -821,16 +870,7 @@ def cmd_render_real(args) -> int:
                                "advance_px": run["advance_px"], "budget_px": TEXT_BUDGET,
                                "over_budget": run["advance_px"] > TEXT_BUDGET,
                                "invisible": [e["code"] for e in run["events"] if not e["has_glyph"]]})
-    for entry in page["synthetic"]:
-        buffer, _ = encode_zh(entry["zh"], {c: int(v, 0) for c, v in json.loads(
-            Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()})
-        run = run_text(buffer, fonts[3], c4)
-        rows.append((entry["zh"], [int(e["code"], 16) for e in run["events"] if e["code"]]))
-        report["rows"].append({"key": entry.get("key"), "synthetic": True,
-                               "bytes": buffer.hex(), "advance_px": run["advance_px"],
-                               "budget_px": TEXT_BUDGET,
-                               "over_budget": run["advance_px"] > TEXT_BUDGET, "invisible": []})
-    png, layout = render_page(c4, fonts, 4, 3, title_codes, rows)
+    png, layout = render_page(c1, c4, fonts, 4, 3, title_codes, rows)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "page_zh_real.png").write_bytes(png)
@@ -873,8 +913,8 @@ def cmd_regress(args) -> int:
         checks.append({"key": entry.get("key"), "en": entry["en_text"],
                        "advance_before": advance, "advance_after": rows_after[1],
                        "unchanged": advance == rows_after[1] and codes == rows_after[0]})
-    png_before, _ = render_page(c4, fonts, 4, 3, title_codes, rows)
-    png_after, _ = render_page(patched, fonts_patched, 4, 3, title_codes, rows)
+    png_before, _ = render_page(c1, c4, fonts, 4, 3, title_codes, rows)
+    png_after, _ = render_page(c1, patched, fonts_patched, 4, 3, title_codes, rows)
 
     mapping = {c: int(v, 0) for c, v in
                json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
@@ -893,9 +933,10 @@ def cmd_regress(args) -> int:
     long_bytes, long_missing = encode_zh(long_text, mapping)
     long_run = run_text(long_bytes, fonts_patched[3], patched)
     long_codes = [int(e["code"], 16) for e in long_run["events"] if e["code"]]
-    canvas = Canvas(PAGE_W, ROW_H, COLORS["row"])
+    normal_pal = stock_palette(c1, 0x0A)
+    canvas = Canvas(PAGE_W, ROW_H, "#{:02x}{:02x}{:02x}".format(*normal_pal[15]))
     clip = draw_run(canvas, patched, fonts_patched[3], long_codes, 4,
-                    (ROW_H - 21) // 2, TEXT_BUDGET, ROW_H, COLORS["text"], COLORS["row"])
+                    (ROW_H - 21) // 2, TEXT_BUDGET, ROW_H, palette=normal_pal)
     (Path(args.out) / "clip_long.png").write_bytes(canvas.png())
 
     # 改后固件的真实字节：英文页必须与原厂逐字节一致
@@ -905,7 +946,7 @@ def cmd_regress(args) -> int:
         ptitles, _ = en_codes(page["title"]["en_text"], pfonts[4], pc4)
         prows = [(e["en_text"], en_codes(e["en_text"], pfonts[3], pc4)[0])
                  for e in page["rows"] if e.get("en_text")]
-        png_real, _ = render_page(pc4, pfonts, 4, 3, ptitles, prows)
+        png_real, _ = render_page(pc1, pc4, pfonts, 4, 3, ptitles, prows)
         real = {"page_png_identical": png_real == png_before,
                 "rows": [{"key": e.get("key"), "en": e["en_text"],
                           "advance_stock": en_codes(e["en_text"], fonts[3], c4)[1],

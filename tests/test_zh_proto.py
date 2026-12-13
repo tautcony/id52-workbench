@@ -121,7 +121,7 @@ class EncodingTests(unittest.TestCase):
 
 class CanvasTests(unittest.TestCase):
     def test_png_header_matches_requested_size(self):
-        canvas = zh.Canvas(zh.PAGE_W, zh.PAGE_H, zh.COLORS["background"])
+        canvas = zh.Canvas(zh.PAGE_W, zh.PAGE_H, "#ffffff")
         image = canvas.png()
         self.assertTrue(image.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(struct.unpack_from(">II", image, 16), (zh.PAGE_W, zh.PAGE_H))
@@ -224,8 +224,8 @@ class InjectionTests(unittest.TestCase):
     def test_render_is_deterministic(self):
         fonts = core.read_fonts(self.c1, self.patched)
         codes = [self.mapping[c] for c in "设显频"]
-        first, _ = zh.render_page(self.patched, fonts, 4, 3, codes, [("设显频", codes)])
-        second, _ = zh.render_page(self.patched, fonts, 4, 3, codes, [("设显频", codes)])
+        first, _ = zh.render_page(self.c1, self.patched, fonts, 4, 3, codes, [("设显频", codes)])
+        second, _ = zh.render_page(self.c1, self.patched, fonts, 4, 3, codes, [("设显频", codes)])
         self.assertEqual(first, second)
 
 
