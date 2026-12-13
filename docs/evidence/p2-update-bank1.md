@@ -5,10 +5,10 @@
 使用官方 ID-52E 1.27 原包、当前 `build/zh/52E127-zh-proto-verify-only.dat`，以及字体 0/3/4 完整资源运行静态更新模型。路径依据固件更新逻辑的逆向记录和 DAT 容器编解码器；不写入设备，也不序列化 `3.32` 候选包。
 
 ```sh
-python3 tools/id52.py update-check \
+uv run --locked python tools/id52.py update-check \
   --resources build/zh/component4.patched.bin \
   --glyph-map build/zh/glyphs.json
-python3 -m unittest discover -s tests -p 'test_update_check.py' -v
+uv run --locked python -m unittest discover -s tests -p 'test_update_check.py' -v
 ```
 
 ## 观察结果
@@ -32,7 +32,7 @@ python3 -m unittest discover -s tests -p 'test_update_check.py' -v
 全量汉化包 `build/zh/menu/52E127-zh-full-verify-only.dat`（SHA-256 `4e0b33de2ec3381aa164e19ebb4b7682ff7405930abc27d66cd7f77a516fe001`）重复同一模型，同时指定全量 DAT、资源和码位表：
 
 ```sh
-python3 tools/id52.py update-check \
+uv run --locked python tools/id52.py update-check \
   --candidate build/zh/menu/52E127-zh-full-verify-only.dat \
   --resources build/zh/menu/component4.patched.bin \
   --glyph-map build/zh/menu/glyphs.json \
@@ -53,3 +53,5 @@ python3 tools/id52.py update-check \
 ## 限制
 
 以上是固件静态分析与 Python 内存状态模型，不代表设备更新、NOR 擦写时序、断电中断、实机启动或恢复已验证。当前 verify-only DAT 仍不可用于刷机。
+
+Bank 1 更新候选包已通过安装与原厂回滚模拟。命令见 [README](../../README.md)，结果见 [验证报告](../../REPORT.md)。

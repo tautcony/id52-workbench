@@ -58,7 +58,7 @@ ff e2 9d 90  选项表指针（+0x14）
 
 ## 3. 词表
 
-运行 `python tools/id52.py catalog` 可从原厂 DAT 重建 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。`japanese_texts` 的键与 [简体中文译文](../../wordlists/zh_cn_menu.json) 中的 `translations` 对应。每条原文可关联多个槽位，槽位记录组件偏移、运行地址、指针字偏移及可用字节数。
+运行 `uv run --locked python tools/id52.py catalog` 可从原厂 DAT 重建 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。`japanese_texts` 的键与 [简体中文译文](../../wordlists/zh_cn_menu.json) 中的 `translations` 对应。每条原文可关联多个槽位，槽位记录组件偏移、运行地址、指针字偏移及可用字节数。
 
 - 词表收录 **409 条译文**。未收录的源文本包括共用槽位、待翻译文案、秒/分数值、分辨率、方位角和坐标模板。坐标模板使用半角 `ﾟ` 拼接数值。
 - 在标题、设置项和选项中，含假名且未收录的原文有 13 条，测试覆盖这些方位和坐标格式。

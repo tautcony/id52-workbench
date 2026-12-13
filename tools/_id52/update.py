@@ -14,10 +14,23 @@ STOCK = ROOT / "52E127.dat"
 CANDIDATE = ROOT / "build/zh/52E127-zh-proto-verify-only.dat"
 BANKS = ((3, 0x1FFF0, 0, 0x20000), (4, 0xEFFFF0, 0x20000, 0xF00000),
          (5, 0xF9FFF0, 0xF00000, 0xFA0000), (6, 0xFBFFF0, 0xFA0000, 0xFC0000))
+BANK1_FIELD, BANK1_RESOURCE_MARKER, BANK1_START, BANK1_END = BANKS[1]
+BANK1_MAIN_MARKER = 0x5444F
+BANK1_UPDATE_VERSION = "3.32"
 
 
 def marker(version: str) -> bytes:
     return ("DX3867 V" + version).encode("ascii").ljust(16, b" ")
+
+
+def with_bank1_version(images: list[bytes], fields: list[str]) -> tuple[list[bytes], list[str]]:
+    version_marker = marker(BANK1_UPDATE_VERSION)
+    c1, c2, c3, c4 = images
+    c1 = c1[:BANK1_MAIN_MARKER] + version_marker + c1[BANK1_MAIN_MARKER + 16:]
+    c4 = c4[:BANK1_RESOURCE_MARKER] + version_marker + c4[BANK1_RESOURCE_MARKER + 16:]
+    updated_fields = list(fields)
+    updated_fields[BANK1_FIELD] = BANK1_UPDATE_VERSION
+    return [c1, c2, c3, c4], updated_fields
 
 
 def bank_dirty(fields: list[str], installed_c4: bytes) -> list[bool]:
@@ -147,25 +160,14 @@ def main(argv: list[str] | None = None) -> int:
     cand_pairs, candidate_meta = id52_dat.unpack(candidate_raw)
     bad = describe(args.candidate, stock, candidate_raw, (cand_pairs, candidate_meta))
 
-    # The model changes all three Bank 1 version markers together to exercise the install path.
-    cand_images = dict(cand_pairs)
-    fixed_c1 = bytearray(cand_images["component1.bin"])
-    fixed_c4 = bytearray(cand_images["component4.bin"])
-    fixed_c1[0x5444F:0x5445F] = marker("3.32")
-    fixed_c4[0xEFFFF0:0xF00000] = marker("3.32")
-    fixed_fields = list(candidate_meta["header_versions"])
-    fixed_fields[4] = "3.32"
-    candidate_images = [cand_images[f"component{i}.bin"] for i in range(1, 5)]
-    candidate_images[0] = bytes(fixed_c1)
-    candidate_images[3] = bytes(fixed_c4)
+    candidate_images = [image for _, image in cand_pairs]
     font0_info = None
     if args.resources:
         resource_c4, font0_info = validate_font0_resources(
             args.resources, stock["component4.bin"], candidate_images[0], args.glyph_map,
             args.prototype_glyph_map)
         candidate_images[3] = resource_c4
-        candidate_images[3] = (candidate_images[3][:0xEFFFF0] + marker("3.32")
-                               + candidate_images[3][0xF00000:])
+    candidate_images, fixed_fields = with_bank1_version(candidate_images, candidate_meta["header_versions"])
     raw_factory = args.stock.read_bytes()
     factory_blocks = stored_blocks(raw_factory, stock_meta)
     candidate_blocks = stored_blocks(candidate_raw, candidate_meta)
@@ -205,10 +207,11 @@ def main(argv: list[str] | None = None) -> int:
             "bank1_install_selected": bad["bank1_selected"],
             "changed_bank1_payload_would_be_skipped": (not bad["bank1_selected"] and bad["bank1_payload_changed"]),
             "boot_version_marker_consistent": bad["c1_bank1_expected"].encode() == bad["c4_bank1_marker"].encode(),
-            "version_floor_passes": cand_images["component1.bin"][0x24:0x2C] >= stock["component1.bin"][9:17],
+            "version_floor_passes": cand_pairs[0][1][0x24:0x2C] >= stock["component1.bin"][9:17],
         },
         "in_memory_candidate": {
-            "field5": fixed_fields[4], "comp1_audit_marker": fixed_c1[0x5444F:0x5445F].decode("ascii"),
+            "field5": fixed_fields[BANK1_FIELD],
+            "comp1_audit_marker": candidate_images[0][BANK1_MAIN_MARKER:BANK1_MAIN_MARKER + 16].decode("ascii"),
             "component4_marker": candidate_images[3][0xEFFFF0:0xF00000].decode("ascii"),
             "codec_roundtrip_exact": all(roundtrip[f"component{i}.bin"] == candidate_images[i - 1]
                                           for i in range(1, 5)),
@@ -223,8 +226,8 @@ def main(argv: list[str] | None = None) -> int:
             "candidate_bank1_sector_indices": candidate_sectors,
             "install_static_boot_audit_passes": install_boot_audit,
             "font0_resource": font0_info,
-            "sub_cpu_preserved": stock["component2.bin"] == cand_images["component2.bin"],
-            "dsp_preserved": stock["component3.bin"] == cand_images["component3.bin"],
+            "sub_cpu_preserved": stock["component2.bin"] == cand_pairs[1][1],
+            "dsp_preserved": stock["component3.bin"] == cand_pairs[2][1],
             "rollback_selects_bank1": installed_versions[4] != stock_meta["header_versions"][4],
             "rollback_restores_bank1_exactly": recovered_state[3][0x20000:0xF00000] == stock["component4.bin"][0x20000:0xF00000],
             "installed_state_component_hashes": [hashlib.sha256(x).hexdigest() for x in simulated_installed],
