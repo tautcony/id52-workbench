@@ -388,46 +388,28 @@ class RxCpu:
             disp = _s16(self._f_le16(pc + 1))
             self.pc = ((pc + disp) if self._cond_rx(1) else (pc + 3)) & 0xFFFFFFFF
             return
-        if op == 0x3C:  # MOV.B #imm8, dsp5[Rd]
+        if op == 0x3C:  # MOV.B #uimm8, dsp4[Rd]
             b1 = self._f8(pc + 1)
             imm = self._f8(pc + 2)
-            rd = b1 & 0xF
-            dsp = ((b1 >> 4) & 0xF) | ((op & 0) << 4)
-            # Wait: 0x3C..0x3F encoding in RX: 0011 11 sz[1:0] -> 3C=.B, 3D=.W, 3E=.L, 3F=RTSD!
-            # Actually in 0x3C/3D/3E: b1 = d[3:0] rd[3:0], and bit4 of dsp is in? Let's be exact:
-            # Byte 0: 0011 11 sz (00=B,01=W,10=L), Byte 1: dsp5[4:0]? No, dsp5 is 5 bits:
-            # In RX manual: 0011 11 sz | dsp[4:0] Wait: 1 byte is 8 bits, rd is 4 bits, so dsp is 4 bits?
-            # Wait: Byte 0 = 0011 11 sz, Byte 1 = dsp[4]? No:
-            # 0x3C: 0011 1100, Byte 1: dsp[3:0] rd[3:0], wait if dsp5, where is bit 4?
-            # In RX, MOV.B/W/L #imm8, dsp:5[Rd]:
-            # Byte 0: 0011 11 sz (sz=00,01,10), Byte 1: d3 d2 d1 d0 rd3 rd2 rd1 rd0 -> wait d4 is bit 7? No, it's 5 bits?
-            # Let's check: 4 bits dsp (0..15) * scale (1,2,4) + 1 bit? No, 0xF8..0xFF?
-            # Actually, let's check RX manual: 0x3C..0x3E is:
-            # [0]: 0011 11 sz | [1]: d4 d3 d2 d1? No, rd is 4 bits + d is 4 bits = 8 bits! Wait: dsp5 has 5 bits,
-            # so 0011 1100 has 0 bits for dsp! So it's 4-bit dsp in byte 1, and wait: 0xF8..0xFF? No, 0x3C is dsp[4:0]?
-            # No: in RX, MOV #uimm8, dsp:5[Rdest]:
-            # bit 15..10 = 001111 (0x3C>>2), bit 9..8 = sz, bit 7..4 = dsp[3:0], bit 3..0 = Rd,
-            # AND bit 10? No! Only 4 bits (dsp:4)? Wait: `3C` `0011 1100`: `d3 d2 d1 d0 rd3 rd2 rd1 rd0` -> `dsp:4`?
-            # Wait: in Renesas RX, `0x3C/3D/3E` has `sz` at bits 9..8, `dsp` at bits 7..4 (Wait: if d4 is 0, it's 4 bits, or is it 5 bits?).
-            # Let's check: `0x3F` is `RTSD #imm8, Rdest-Rdest2`!
-            # So `3C/3D/3E` has `dsp = (b1 >> 4) & 0xF` (scaled by 1/2/4) and `imm = _s8(self._f8(pc + 2))`!
-            self.mem.write_u8((self.r[rd] + dsp) & 0xFFFFFFFF, _s8(imm) & 0xFF)
+            rd = (b1 >> 4) & 0xF
+            dsp = b1 & 0xF
+            self.mem.write_u8((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
-        if op == 0x3D:  # MOV.W #imm8, dsp[Rd]
+        if op == 0x3D:  # MOV.W #uimm8, dsp4[Rd]
             b1 = self._f8(pc + 1)
-            imm = _s8(self._f8(pc + 2))
-            rd = b1 & 0xF
-            dsp = ((b1 >> 4) & 0xF) * 2
-            self.mem.write_u16((self.r[rd] + dsp) & 0xFFFFFFFF, imm & 0xFFFF)
+            imm = self._f8(pc + 2)
+            rd = (b1 >> 4) & 0xF
+            dsp = (b1 & 0xF) * 2
+            self.mem.write_u16((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
-        if op == 0x3E:  # MOV.L #imm8, dsp[Rd]
+        if op == 0x3E:  # MOV.L #uimm8, dsp4[Rd]
             b1 = self._f8(pc + 1)
-            imm = _s8(self._f8(pc + 2))
-            rd = b1 & 0xF
-            dsp = ((b1 >> 4) & 0xF) * 4
-            self.mem.write_u32((self.r[rd] + dsp) & 0xFFFFFFFF, imm & 0xFFFFFFFF)
+            imm = self._f8(pc + 2)
+            rd = (b1 >> 4) & 0xF
+            dsp = (b1 & 0xF) * 4
+            self.mem.write_u32((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
         if op == 0x3F:  # RTSD #imm8, Rdest-Rdest2
@@ -577,6 +559,26 @@ class RxCpu:
         mi = (b1 >> 6) & 3
         subop = (b1 >> 2) & 0xF
         ld = b1 & 3
+        if subop == 0x8:  # XCHG mem, Rd: 0x06 | (mi<<6)|(8<<2)|ld | 0x10 | (rs<<4)|rd [+ disp]
+            # Wait: 0x06 0xA0 0x10 0x12 -> b2=0x10 (sub), b3=0x12 (rs=1, rd=2)
+            b3 = self._f8(pc + 3)
+            rs = (b3 >> 4) & 0xF
+            rd = b3 & 0xF
+            sz_map = {0: (0, True, 1), 1: (1, True, 2), 2: (2, False, 4), 3: (1, False, 2)}
+            sz, signed, scale = sz_map[mi]
+            if ld == 3:
+                tmp = self.r[rd]
+                self.r[rd] = self.r[rs]
+                self.r[rs] = tmp
+                ilen = 4
+            else:
+                ea, elen = self._ea_ld(pc + 4, ld, rs, scale)
+                val = self._read_sz(ea, sz, signed=signed)
+                self._write_sz(ea, sz, self.r[rd])
+                self.r[rd] = val
+                ilen = 4 + elen
+            self.pc = (pc + ilen) & 0xFFFFFFFF
+            return
         rs = (b2 >> 4) & 0xF
         rd = b2 & 0xF
         # mi: 0=.B (signed), 1=.W (signed), 2=.L, 3=.UW (unsigned word) or .UB?
@@ -620,9 +622,8 @@ class RxCpu:
         elif subop == 0x7:  # SBB
             borrow = 0 if (self.psw & PSW_C) else 1
             self.r[rd] = self._sub32(self.r[rd], val, borrow)
-        elif subop == 0x8:  # ADC
-            cin = 1 if (self.psw & PSW_C) else 0
-            self.r[rd] = self._add32(self.r[rd], val, cin)
+        elif subop == 0x8:  # TST (0x06 with subop=8)
+            self._set_zs(self.r[rd] & val)
         else:
             raise RxTrap(f"Unhandled 2-op ALU subop=0x{subop:X} at 0x{self.pc:08X}")
 
@@ -881,6 +882,78 @@ class RxCpu:
             if sub == 0x5:  # BSR.L Rs
                 self._push32((pc + 2) & 0xFFFFFFFF)
                 self.pc = (pc + _s32(self.r[rs])) & 0xFFFFFFFF
+                return
+            if b1 in (0x80, 0x81, 0x82):  # SUNTIL.B / .W / .L
+                sz = b1 - 0x80
+                scale = 1 << sz
+                cnt = self.r[3] & 0xFFFFFFFF
+                s1 = self.r[1] & 0xFFFFFFFF
+                target = self.r[2] & ((1 << (8 * scale)) - 1)
+                found = False
+                while cnt > 0:
+                    val = self._read_sz(s1, sz, signed=False)
+                    s1 = (s1 + scale) & 0xFFFFFFFF
+                    cnt -= 1
+                    if val == target:
+                        found = True
+                        break
+                self.r[1], self.r[3] = s1, cnt
+                self.psw = (self.psw & ~PSW_Z) | (PSW_Z if found else 0)
+                self.pc = (pc + 2) & 0xFFFFFFFF
+                return
+            if b1 in (0x84, 0x85, 0x86):  # SWHILE.B / .W / .L
+                sz = b1 - 0x84
+                scale = 1 << sz
+                cnt = self.r[3] & 0xFFFFFFFF
+                s1 = self.r[1] & 0xFFFFFFFF
+                target = self.r[2] & ((1 << (8 * scale)) - 1)
+                mismatch = False
+                while cnt > 0:
+                    val = self._read_sz(s1, sz, signed=False)
+                    s1 = (s1 + scale) & 0xFFFFFFFF
+                    cnt -= 1
+                    if val != target:
+                        mismatch = True
+                        break
+                self.r[1], self.r[3] = s1, cnt
+                self.psw = (self.psw & ~PSW_Z) | (PSW_Z if not mismatch else 0)
+                self.pc = (pc + 2) & 0xFFFFFFFF
+                return
+            if b1 == 0x83:  # SCMPU
+                cnt = self.r[3] & 0xFFFFFFFF
+                s1 = self.r[1] & 0xFFFFFFFF
+                s2 = self.r[2] & 0xFFFFFFFF
+                c_flag, z_flag = True, True
+                while cnt > 0:
+                    b_a = self.mem.read_u8(s1)
+                    b_b = self.mem.read_u8(s2)
+                    s1 = (s1 + 1) & 0xFFFFFFFF
+                    s2 = (s2 + 1) & 0xFFFFFFFF
+                    cnt -= 1
+                    if b_a != b_b:
+                        z_flag = False
+                        c_flag = b_a >= b_b
+                        break
+                    if b_a == 0:
+                        break
+                self.r[1], self.r[2], self.r[3] = s1, s2, cnt
+                self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if c_flag else 0) | (PSW_Z if z_flag else 0)
+                self.pc = (pc + 2) & 0xFFFFFFFF
+                return
+            if b1 == 0x87:  # SMOVU (copy until NUL or R3==0)
+                cnt = self.r[3] & 0xFFFFFFFF
+                src = self.r[2] & 0xFFFFFFFF
+                dst = self.r[1] & 0xFFFFFFFF
+                while cnt > 0:
+                    ch = self.mem.read_u8(src)
+                    self.mem.write_u8(dst, ch)
+                    src = (src + 1) & 0xFFFFFFFF
+                    dst = (dst + 1) & 0xFFFFFFFF
+                    cnt -= 1
+                    if ch == 0:
+                        break
+                self.r[1], self.r[2], self.r[3] = dst, src, cnt
+                self.pc = (pc + 2) & 0xFFFFFFFF
                 return
             if b1 in (0x88, 0x89, 0x8A):  # SSTR.B / SSTR.W / SSTR.L
                 sz = b1 - 0x88
@@ -1151,6 +1224,12 @@ class RxCpu:
             res = (self.r[rd] & 0xFFFFFFFF) * (val & 0xFFFFFFFF)
             self.r[rd] = res & 0xFFFFFFFF
             self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        elif subop == 0x04:  # MAX (0xFC 0x10..0x13)
+            if _s32(val) > _s32(self.r[rd]):
+                self.r[rd] = val & 0xFFFFFFFF
+        elif subop == 0x05:  # MIN (0xFC 0x14..0x17)
+            if _s32(val) < _s32(self.r[rd]):
+                self.r[rd] = val & 0xFFFFFFFF
         elif subop == 0x06:  # DIV (signed)
             sval = _s32(val)
             if sval == 0:
@@ -1167,7 +1246,7 @@ class RxCpu:
             else:
                 self.r[rd] = ((self.r[rd] & 0xFFFFFFFF) // uval) & 0xFFFFFFFF
                 self.psw &= ~PSW_O
-        elif subop == 0x09:  # TST
+        elif subop in (0x09, 0x0C):  # TST
             self._set_zs(self.r[rd] & val)
         elif subop == 0x0A:  # XOR
             res = self.r[rd] ^ val
@@ -1175,6 +1254,10 @@ class RxCpu:
             self._set_zs(res)
         elif subop == 0x0D:  # XOR (0xFC 0x34..0x37)
             res = self.r[rd] ^ val
+            self.r[rd] = res
+            self._set_zs(res)
+        elif subop == 0x0E:  # NOT (0xFC 0x38..0x3B)
+            res = (~val) & 0xFFFFFFFF
             self.r[rd] = res
             self._set_zs(res)
         elif subop == 0x10:  # XCHG (0xFC 0x40..0x43)
@@ -1190,6 +1273,39 @@ class RxCpu:
         elif subop == 0x13:  # MAX
             if _s32(val) > _s32(self.r[rd]):
                 self.r[rd] = val & 0xFFFFFFFF
+        elif subop == 0x18:  # BSET Rs, Rd / mem
+            bit = self.r[rs] & (0x1F if ld == 3 else 7)
+            if ld == 3:
+                self.r[rd] = (self.r[rd] | (1 << bit)) & 0xFFFFFFFF
+            else:
+                ea_b, elen = self._ea_ld(pc + 3, ld, rd, 1)
+                self.mem.write_u8(ea_b, self.mem.read_u8(ea_b) | (1 << bit))
+                ilen = 3 + elen
+        elif subop == 0x19:  # BCLR Rs, Rd / mem
+            bit = self.r[rs] & (0x1F if ld == 3 else 7)
+            if ld == 3:
+                self.r[rd] = (self.r[rd] & ~(1 << bit)) & 0xFFFFFFFF
+            else:
+                ea_b, elen = self._ea_ld(pc + 3, ld, rd, 1)
+                self.mem.write_u8(ea_b, self.mem.read_u8(ea_b) & ~(1 << bit))
+                ilen = 3 + elen
+        elif subop == 0x1A:  # BTST Rs, Rd / mem
+            bit = self.r[rs] & (0x1F if ld == 3 else 7)
+            if ld == 3:
+                is_set = bool((self.r[rd] >> bit) & 1)
+            else:
+                ea_b, elen = self._ea_ld(pc + 3, ld, rd, 1)
+                is_set = bool((self.mem.read_u8(ea_b) >> bit) & 1)
+                ilen = 3 + elen
+            self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+        elif subop == 0x1B:  # BNOT Rs, Rd / mem
+            bit = self.r[rs] & (0x1F if ld == 3 else 7)
+            if ld == 3:
+                self.r[rd] = (self.r[rd] ^ (1 << bit)) & 0xFFFFFFFF
+            else:
+                ea_b, elen = self._ea_ld(pc + 3, ld, rd, 1)
+                self.mem.write_u8(ea_b, self.mem.read_u8(ea_b) ^ (1 << bit))
+                ilen = 3 + elen
         elif 0x34 <= subop <= 0x36:  # SCCnd.B (0x34), .W (0x35), .L (0x36)
             sz = subop - 0x34
             dest = (b2 >> 4) & 0xF
@@ -1207,6 +1323,18 @@ class RxCpu:
                 ea, elen = self._ea_ld(pc + 3, ld, dest, 1 << sz)
                 self._write_sz(ea, sz, res)
                 ilen = 3 + elen
+        elif 0x38 <= subop <= 0x3F:  # BMCnd #bit3, [Rd]/dsp[Rd] (0xFC 0xE0..0xFF)
+            bit = subop & 7
+            dest = (b2 >> 4) & 0xF
+            cc = b2 & 0xF
+            ea_b, elen = self._ea_ld(pc + 3, ld, dest, 1)
+            cur = self.mem.read_u8(ea_b)
+            if self._cond_rx(cc):
+                cur |= 1 << bit
+            else:
+                cur &= ~(1 << bit)
+            self.mem.write_u8(ea_b, cur)
+            ilen = 3 + elen
         else:
             raise RxTrap(f"Unhandled 0xFC subop=0x{subop:02X} (b1=0x{b1:02X}) at 0x{pc:08X}")
         self.pc = (pc + ilen) & 0xFFFFFFFF
@@ -1317,6 +1445,46 @@ class RxCpu:
                 return
             op_hi = (b2 >> 4) & 0xF
             rd = b2 & 0xF
+            if op_hi == 0x4:  # MAX #imm, Rd
+                if imm > _s32(self.r[rd]):
+                    self.r[rd] = imm & 0xFFFFFFFF
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
+            if op_hi == 0x5:  # MIN #imm, Rd
+                if imm < _s32(self.r[rd]):
+                    self.r[rd] = imm & 0xFFFFFFFF
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
+            if op_hi == 0x6:  # EMUL #imm, Rd
+                res = _s32(self.r[rd]) * imm
+                self.r[rd] = res & 0xFFFFFFFF
+                self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
+            if op_hi == 0x7:  # EMULU #imm, Rd
+                uimm = self._f8(pc + 3) if li == 1 else (imm & 0xFFFFFFFF)
+                res = (self.r[rd] & 0xFFFFFFFF) * uimm
+                self.r[rd] = res & 0xFFFFFFFF
+                self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
+            if op_hi == 0x8:  # DIV #imm, Rd
+                if imm == 0:
+                    self.psw |= PSW_O
+                else:
+                    self.r[rd] = int(_s32(self.r[rd]) / imm) & 0xFFFFFFFF
+                    self.psw &= ~PSW_O
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
+            if op_hi == 0x9:  # DIVU #imm, Rd
+                uimm = self._f8(pc + 3) if li == 1 else (imm & 0xFFFFFFFF)
+                if uimm == 0:
+                    self.psw |= PSW_O
+                else:
+                    self.r[rd] = ((self.r[rd] & 0xFFFFFFFF) // uimm) & 0xFFFFFFFF
+                    self.psw &= ~PSW_O
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
             if op_hi == 0xC:  # TST #imm, Rd
                 uimm = self._f8(pc + 3) if li == 1 else (imm & 0xFFFFFFFF)
                 self._set_zs(self.r[rd] & uimm)
