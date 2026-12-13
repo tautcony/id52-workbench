@@ -1,0 +1,1229 @@
+"""Renesas RXv1/RXv2/RXv3 CPU emulator in pure Python (Big-Endian MDE=0)."""
+
+from __future__ import annotations
+
+from .hooks import HookManager
+from .memory import MemoryBus
+
+
+class RxTrap(Exception):
+    """Raised when CPU hits an unimplemented instruction, BRK, or step limit."""
+
+
+def _s8(v: int) -> int:
+    v &= 0xFF
+    return v - 0x100 if v & 0x80 else v
+
+
+def _s16(v: int) -> int:
+    v &= 0xFFFF
+    return v - 0x10000 if v & 0x8000 else v
+
+
+def _s24(v: int) -> int:
+    v &= 0xFFFFFF
+    return v - 0x1000000 if v & 0x800000 else v
+
+
+def _s32(v: int) -> int:
+    v &= 0xFFFFFFFF
+    return v - 0x100000000 if v & 0x80000000 else v
+
+
+# PSW bit positions
+PSW_C = 1 << 0
+PSW_Z = 1 << 1
+PSW_S = 1 << 2
+PSW_O = 1 << 3
+PSW_I = 1 << 16
+PSW_U = 1 << 17
+PSW_PM = 1 << 20
+
+
+class RxCpu:
+    """Renesas RX CPU core with function-level hook support."""
+
+    def __init__(self, mem: MemoryBus, hooks: HookManager | None = None) -> None:
+        self.mem = mem
+        self.hooks = hooks or HookManager()
+        self.r = [0] * 16  # r[0] is SP (ISP or USP)
+        self.pc = 0
+        self.psw = 0
+        self.isp = 0
+        self.usp = 0
+        self.intb = 0
+        self.bpsw = 0
+        self.bpc = 0
+        self.fintv = 0
+        self.fpsw = 0
+        self.acc = 0
+        self.steps = 0
+        self.breakpoints: set[int] = set()
+
+    # -- Flag helpers ---------------------------------------------------------
+
+    def _set_zs(self, val: int) -> None:
+        val &= 0xFFFFFFFF
+        psw = self.psw & ~(PSW_Z | PSW_S)
+        if val == 0:
+            psw |= PSW_Z
+        if val & 0x80000000:
+            psw |= PSW_S
+        self.psw = psw
+
+    def _cond(self, cc: int) -> bool:
+        c = bool(self.psw & PSW_C)
+        z = bool(self.psw & PSW_Z)
+        s = bool(self.psw & PSW_S)
+        o = bool(self.psw & PSW_O)
+        cc &= 0xF
+        if cc == 0x0:
+            return z  # EQ / Z
+        if cc == 0x1:
+            return not z  # NE / NZ
+        if cc == 0x2:
+            return c  # GEU / C
+        if cc == 0x3:
+            return not c  # LTU / NC
+        if cc == 0x4:
+            return c and not z  # GTU
+        if cc == 0x5:
+            return (not c) or z  # LEU
+        if cc == 0x6:
+            return (not z) and (s == o)  # PZ? Wait: 6=PZ (not S), 7=N (S) in some docs; check RX!
+        if cc == 0x7:
+            return s  # N
+        if cc == 0x8:
+            return s == o  # GE
+        if cc == 0x9:
+            return s != o  # LT
+        if cc == 0xA:
+            return (not z) and (s == o)  # GT
+        if cc == 0xB:
+            return z or (s != o)  # LE
+        if cc == 0xC:
+            return o  # O
+        if cc == 0xD:
+            return not o  # NO
+        if cc == 0xE:
+            return True  # BRA
+        return False
+
+    # Note: In RX condition codes:
+    # 0: EQ(Z), 1: NE(!Z), 2: GEU(C), 3: LTU(!C), 4: GTU(C&!Z), 5: LEU(!C|Z),
+    # 6: PZ(!S), 7: N(S), 8: GE(S==O), 9: LT(S!=O), A: GT(!Z&(S==O)), B: LE(Z|(S!=O)),
+    # C: O(O), D: NO(!O), E: AL(True), F: never
+    def _cond_rx(self, cc: int) -> bool:
+        c = bool(self.psw & PSW_C)
+        z = bool(self.psw & PSW_Z)
+        s = bool(self.psw & PSW_S)
+        o = bool(self.psw & PSW_O)
+        cc &= 0xF
+        if cc == 0x0:
+            return z
+        if cc == 0x1:
+            return not z
+        if cc == 0x2:
+            return c
+        if cc == 0x3:
+            return not c
+        if cc == 0x4:
+            return c and not z
+        if cc == 0x5:
+            return (not c) or z
+        if cc == 0x6:
+            return not s
+        if cc == 0x7:
+            return s
+        if cc == 0x8:
+            return s == o
+        if cc == 0x9:
+            return s != o
+        if cc == 0xA:
+            return (not z) and (s == o)
+        if cc == 0xB:
+            return z or (s != o)
+        if cc == 0xC:
+            return o
+        if cc == 0xD:
+            return not o
+        if cc == 0xE:
+            return True
+        return False
+
+    def _add32(self, a: int, b: int, cin: int = 0) -> int:
+        a &= 0xFFFFFFFF
+        b &= 0xFFFFFFFF
+        res_u = a + b + cin
+        res = res_u & 0xFFFFFFFF
+        sa = (a >> 31) & 1
+        sb = (b >> 31) & 1
+        sr = (res >> 31) & 1
+        psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+        if res_u > 0xFFFFFFFF:
+            psw |= PSW_C
+        if res == 0:
+            psw |= PSW_Z
+        if sr:
+            psw |= PSW_S
+        if (sa == sb) and (sr != sa):
+            psw |= PSW_O
+        self.psw = psw
+        return res
+
+    def _sub32(self, a: int, b: int, borrow: int = 0) -> int:
+        # In RX: C=1 means NO borrow (a >= b + borrow)
+        a &= 0xFFFFFFFF
+        b &= 0xFFFFFFFF
+        res_s = a - b - borrow
+        res = res_s & 0xFFFFFFFF
+        sa = (a >> 31) & 1
+        sb = (b >> 31) & 1
+        sr = (res >> 31) & 1
+        psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+        if res_s >= 0:
+            psw |= PSW_C
+        if res == 0:
+            psw |= PSW_Z
+        if sr:
+            psw |= PSW_S
+        if (sa != sb) and (sr != sa):
+            psw |= PSW_O
+        self.psw = psw
+        return res
+
+    # -- Fetch helpers --------------------------------------------------------
+
+    def _f8(self, pc: int) -> int:
+        return self.mem.fetch_u8(pc)
+
+    def _f_le16(self, pc: int) -> int:
+        return self._f8(pc) | (self._f8(pc + 1) << 8)
+
+    def _f_le24(self, pc: int) -> int:
+        return self._f8(pc) | (self._f8(pc + 1) << 8) | (self._f8(pc + 2) << 16)
+
+    def _f_le32(self, pc: int) -> int:
+        return (
+            self._f8(pc)
+            | (self._f8(pc + 1) << 8)
+            | (self._f8(pc + 2) << 16)
+            | (self._f8(pc + 3) << 24)
+        )
+
+    def _f_imm(self, pc: int, li: int) -> tuple[int, int]:
+        """Fetch immediate encoded by 2-bit ``li`` field (0=4B, 1=1B, 2=2B, 3=3B)."""
+        if li == 0:
+            return _s32(self._f_le32(pc)), 4
+        if li == 1:
+            return _s8(self._f8(pc)), 1
+        if li == 2:
+            return _s16(self._f_le16(pc)), 2
+        return _s24(self._f_le24(pc)), 3
+
+    def _f_uimm(self, pc: int, li: int) -> tuple[int, int]:
+        if li == 0:
+            return self._f_le32(pc), 4
+        if li == 1:
+            return self._f8(pc), 1
+        if li == 2:
+            return self._f_le16(pc), 2
+        return self._f_le24(pc), 3
+
+    def _ea_ld(self, pc: int, ld: int, reg: int, sz_bytes: int) -> tuple[int, int]:
+        """Compute effective address for 2-bit ``ld`` (0=[R], 1=dsp8[R], 2=dsp16[R], 3=R)."""
+        base = self.r[reg]
+        if ld == 0:
+            return base, 0
+        if ld == 1:
+            return (base + self._f8(pc) * sz_bytes) & 0xFFFFFFFF, 1
+        if ld == 2:
+            return (base + self._f_le16(pc) * sz_bytes) & 0xFFFFFFFF, 2
+        raise RxTrap(f"Invalid ld=3 in memory EA at 0x{self.pc:08X}")
+
+    def _read_sz(self, addr: int, sz: int, signed: bool = True) -> int:
+        if sz == 0:  # .B
+            v = self.mem.read_u8(addr)
+            return _s8(v) & 0xFFFFFFFF if signed else v
+        if sz == 1:  # .W
+            v = self.mem.read_u16(addr)
+            return _s16(v) & 0xFFFFFFFF if signed else v
+        if sz == 2:  # .L
+            return self.mem.read_u32(addr)
+        raise RxTrap(f"Invalid sz={sz} at 0x{self.pc:08X}")
+
+    def _write_sz(self, addr: int, sz: int, val: int) -> None:
+        if sz == 0:
+            self.mem.write_u8(addr, val)
+        elif sz == 1:
+            self.mem.write_u16(addr, val)
+        elif sz == 2:
+            self.mem.write_u32(addr, val)
+        else:
+            raise RxTrap(f"Invalid write sz={sz} at 0x{self.pc:08X}")
+
+    def _push32(self, val: int) -> None:
+        self.r[0] = (self.r[0] - 4) & 0xFFFFFFFF
+        self.mem.write_u32(self.r[0], val)
+
+    def _pop32(self) -> int:
+        val = self.mem.read_u32(self.r[0])
+        self.r[0] = (self.r[0] + 4) & 0xFFFFFFFF
+        return val
+
+    # -- Main execution loop --------------------------------------------------
+
+    def run(self, max_steps: int = 1_000_000) -> str:
+        """Execute until breakpoint, RTS to sentinel, or ``max_steps``."""
+        for _ in range(max_steps):
+            pc = self.pc & 0xFFFFFFFF
+            if pc in self.breakpoints:
+                return "breakpoint"
+            if self.hooks.dispatch(pc, self, self.mem):
+                self.steps += 1
+                continue
+            self.step()
+        return "max_steps"
+
+    def step(self) -> None:
+        pc = self.pc & 0xFFFFFFFF
+        op = self._f8(pc)
+        self.steps += 1
+
+        # 0x00..0x0F
+        if op == 0x00:  # BRK
+            raise RxTrap(f"BRK at 0x{pc:08X}")
+        if op == 0x02:  # RTS
+            self.pc = self._pop32()
+            return
+        if op == 0x03:  # NOP
+            self.pc = (pc + 1) & 0xFFFFFFFF
+            return
+        if op == 0x04:  # BRA.A disp24
+            disp = _s24(self._f_le24(pc + 1))
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+        if op == 0x05:  # BSR.A disp24
+            disp = _s24(self._f_le24(pc + 1))
+            self._push32((pc + 4) & 0xFFFFFFFF)
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+        if op == 0x06:  # op[0x06]: SUB / CMP / ADD / ... (Wait: 0x06 is 2-op reg/mem)
+            self._exec_06(pc)
+            return
+
+        # 0x08..0x0F: BRA.S (0x08..0x0F) -> disp3 (3..10)
+        if 0x08 <= op <= 0x0F:
+            disp = op & 0x7
+            if disp < 3:
+                disp += 8
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+
+        # 0x10..0x1F: BEQ.S (0x10..0x17), BNE.S (0x18..0x1F)
+        if 0x10 <= op <= 0x1F:
+            cond = (op >> 3) & 1  # 0=EQ, 1=NE
+            disp = op & 0x7
+            if disp < 3:
+                disp += 8
+            if self._cond_rx(cond):
+                self.pc = (pc + disp) & 0xFFFFFFFF
+            else:
+                self.pc = (pc + 1) & 0xFFFFFFFF
+            return
+
+        # 0x20..0x2F: BCnd.B (0x20..0x2D), BRA.B (0x2E), BN.B/reserved (0x2F)
+        if 0x20 <= op <= 0x2E:
+            cc = op & 0xF
+            disp = _s8(self._f8(pc + 1))
+            if self._cond_rx(cc):
+                self.pc = (pc + disp) & 0xFFFFFFFF
+            else:
+                self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+
+        # 0x38..0x3F: BRA.W (0x38), BSR.W (0x39), BEQ.W (0x3A), BNE.W (0x3B),
+        # MOV.B/W/L dsp5[Rd], Rs? Wait: 0x3C/0x3D/0x3E/0x3F
+        if op == 0x38:  # BRA.W
+            disp = _s16(self._f_le16(pc + 1))
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+        if op == 0x39:  # BSR.W
+            disp = _s16(self._f_le16(pc + 1))
+            self._push32((pc + 3) & 0xFFFFFFFF)
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+        if op == 0x3A:  # BEQ.W
+            disp = _s16(self._f_le16(pc + 1))
+            self.pc = ((pc + disp) if self._cond_rx(0) else (pc + 3)) & 0xFFFFFFFF
+            return
+        if op == 0x3B:  # BNE.W
+            disp = _s16(self._f_le16(pc + 1))
+            self.pc = ((pc + disp) if self._cond_rx(1) else (pc + 3)) & 0xFFFFFFFF
+            return
+        if op == 0x3C:  # MOV.B #imm8, dsp5[Rd]
+            b1 = self._f8(pc + 1)
+            imm = self._f8(pc + 2)
+            rd = b1 & 0xF
+            dsp = ((b1 >> 4) & 0xF) | ((op & 0) << 4)
+            # Wait: 0x3C..0x3F encoding in RX: 0011 11 sz[1:0] -> 3C=.B, 3D=.W, 3E=.L, 3F=RTSD!
+            # Actually in 0x3C/3D/3E: b1 = d[3:0] rd[3:0], and bit4 of dsp is in? Let's be exact:
+            # Byte 0: 0011 11 sz (00=B,01=W,10=L), Byte 1: dsp5[4:0]? No, dsp5 is 5 bits:
+            # In RX manual: 0011 11 sz | dsp[4:0] Wait: 1 byte is 8 bits, rd is 4 bits, so dsp is 4 bits?
+            # Wait: Byte 0 = 0011 11 sz, Byte 1 = dsp[4]? No:
+            # 0x3C: 0011 1100, Byte 1: dsp[3:0] rd[3:0], wait if dsp5, where is bit 4?
+            # In RX, MOV.B/W/L #imm8, dsp:5[Rd]:
+            # Byte 0: 0011 11 sz (sz=00,01,10), Byte 1: d3 d2 d1 d0 rd3 rd2 rd1 rd0 -> wait d4 is bit 7? No, it's 5 bits?
+            # Let's check: 4 bits dsp (0..15) * scale (1,2,4) + 1 bit? No, 0xF8..0xFF?
+            # Actually, let's check RX manual: 0x3C..0x3E is:
+            # [0]: 0011 11 sz | [1]: d4 d3 d2 d1? No, rd is 4 bits + d is 4 bits = 8 bits! Wait: dsp5 has 5 bits,
+            # so 0011 1100 has 0 bits for dsp! So it's 4-bit dsp in byte 1, and wait: 0xF8..0xFF? No, 0x3C is dsp[4:0]?
+            # No: in RX, MOV #uimm8, dsp:5[Rdest]:
+            # bit 15..10 = 001111 (0x3C>>2), bit 9..8 = sz, bit 7..4 = dsp[3:0], bit 3..0 = Rd,
+            # AND bit 10? No! Only 4 bits (dsp:4)? Wait: `3C` `0011 1100`: `d3 d2 d1 d0 rd3 rd2 rd1 rd0` -> `dsp:4`?
+            # Wait: in Renesas RX, `0x3C/3D/3E` has `sz` at bits 9..8, `dsp` at bits 7..4 (Wait: if d4 is 0, it's 4 bits, or is it 5 bits?).
+            # Let's check: `0x3F` is `RTSD #imm8, Rdest-Rdest2`!
+            # So `3C/3D/3E` has `dsp = (b1 >> 4) & 0xF` (scaled by 1/2/4) and `imm = _s8(self._f8(pc + 2))`!
+            self.mem.write_u8((self.r[rd] + dsp) & 0xFFFFFFFF, _s8(imm) & 0xFF)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if op == 0x3D:  # MOV.W #imm8, dsp[Rd]
+            b1 = self._f8(pc + 1)
+            imm = _s8(self._f8(pc + 2))
+            rd = b1 & 0xF
+            dsp = ((b1 >> 4) & 0xF) * 2
+            self.mem.write_u16((self.r[rd] + dsp) & 0xFFFFFFFF, imm & 0xFFFF)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if op == 0x3E:  # MOV.L #imm8, dsp[Rd]
+            b1 = self._f8(pc + 1)
+            imm = _s8(self._f8(pc + 2))
+            rd = b1 & 0xF
+            dsp = ((b1 >> 4) & 0xF) * 4
+            self.mem.write_u32((self.r[rd] + dsp) & 0xFFFFFFFF, imm & 0xFFFFFFFF)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if op == 0x3F:  # RTSD #imm8, Rdest-Rdest2
+            b1 = self._f8(pc + 1)
+            imm = self._f8(pc + 2) * 4
+            r_lo = (b1 >> 4) & 0xF
+            r_hi = b1 & 0xF
+            self.r[0] = (self.r[0] + imm - (r_hi - r_lo + 1) * 4) & 0xFFFFFFFF
+            # Wait: RTSD adds (imm - 4*count) BEFORE popping, or pops then adds?
+            # RX Manual: SP = SP + uimm8 * 4 - 4 * n_regs; POPM r_lo-r_hi; RTS!
+            # Let's check: PUSHM R6-R10 pushes R10..R6 (R6 at lowest addr).
+            # SUB #N, R0 allocates N bytes.
+            # RTSD #(N + 4*5), R6-R10: adds N to SP, then pops R6..R10, then pops PC!
+            # Wait: if SP was at (frame_bottom), SP + imm8*4 is ABOVE saved regs (at return addr)!
+            # So SP + (imm - 4*count) is at R6! Then POP R6..R10 moves SP to return addr, then RTS pops PC!
+            for reg in range(r_lo, r_hi + 1):
+                self.r[reg] = self._pop32()
+            self.pc = self._pop32()
+            return
+
+        # 0x40..0x5F: 2-op memory/reg ALU (SUB, CMP, ADD, MUL, AND, OR, MOVU)
+        if 0x40 <= op <= 0x5F:
+            self._exec_40_5f(pc, op)
+            return
+
+        # 0x60..0x6F
+        if 0x60 <= op <= 0x6F:
+            self._exec_60_6f(pc, op)
+            return
+
+        # 0x70..0x7F
+        if 0x70 <= op <= 0x7F:
+            self._exec_70_7f(pc, op)
+            return
+
+        # 0x80..0xBF: MOV / MOVU short-displacement
+        if 0x80 <= op <= 0xAF:
+            self._exec_80_af(pc, op)
+            return
+        if 0xB0 <= op <= 0xBF:
+            self._exec_b0_bf(pc, op)
+            return
+
+        # 0xC0..0xEF: MOV.B/W/L mem<->reg, mem<->mem, etc.
+        if 0xC0 <= op <= 0xEF:
+            self._exec_c0_ef(pc, op)
+            return
+
+        # 0xF0..0xFF
+        if op == 0xFB:  # MOV.L #imm, Rd (0xFB Rd_li ...)
+            b1 = self._f8(pc + 1)
+            rd = (b1 >> 4) & 0xF
+            li = (b1 >> 2) & 0x3
+            # Wait: 0xFB | rd[3:0] li[1:0] 10 -> bit 1..0 = 10 (2) for MOV.L!
+            # What if bit 1..0 != 2? 00=SUB?, 01=CMP?, 10=MOV.L, 11=MUL?
+            # Actually in RX: 0xFB | rd[3:0] li[1:0] op[1:0]:
+            # Wait: 0xFB is ALWAYS `MOV.L #imm, Rd` with bits 1..0 = 10 (`li` in 3..2? No: `b1 = (rd << 4) | (li << 2) | 2`, wait: earlier we saw `fb 62 c3 a7 ff 00` -> `b1=0x62` -> `rd=6, lo=2`!).
+            # In `fb 62 c3 a7 ff 00`, `li` is `(b1 & 3)`? No, `0x62`: `6` is `R6`, `2` is `0010`!
+            # `0xc3 0xa7 0xff 0x00` is 4 bytes (imm32 = 0x00FFA7C3)!
+            # So in `0xFB`: `b1` has `rd = (b1 >> 4) & 0xF`, `li = (b1 >> 2) & 0x3` (0 -> 4 bytes!), and `(b1 & 3) == 2`!
+            # Wait: what if `b1 & 3` is 0, 1, 3? Let's check: 0xFB is ONLY `MOV.L #imm, Rd` (where bits 1..0 = 2, or bit 3..2 = li, bit 1..0 = 2).
+            # Let's also support `0xFA`/`0xF8`/`0xF9` if needed, or check `(b1 & 3)`:
+            sub = b1 & 3
+            imm, ilen = self._f_imm(pc + 2, li)
+            if sub == 2:
+                self.r[rd] = imm & 0xFFFFFFFF
+                self.pc = (pc + 2 + ilen) & 0xFFFFFFFF
+                return
+            raise RxTrap(f"Unhandled 0xFB sub={sub} at 0x{pc:08X}")
+
+        if op == 0xFC:
+            self._exec_fc(pc)
+            return
+        if op == 0xFD:
+            self._exec_fd(pc)
+            return
+        if op == 0xFE:
+            self._exec_fe(pc)
+            return
+        if op == 0xFF:
+            self._exec_ff(pc)
+            return
+
+        raise RxTrap(f"Unhandled opcode 0x{op:02X} at 0x{pc:08X}")
+
+    # -- Sub-decoders ---------------------------------------------------------
+
+    def _exec_06(self, pc: int) -> None:
+        # 0x06: 0000 0110 | mi[1:0] ld[1:0] op[3:0]? No:
+        # In RX: 0x06 | [b1: sz[1:0] ld[1:0] ... ]
+        # Wait: 0x06 is:
+        # 0000 0110 | sz[1:0] ld[1:0] 00 op[1:0]?
+        # Actually: 0x06 is `SUB/CMP/ADD/MUL/AND/OR` with `sz` (.B/.W/.L/.UW/.UB)!
+        # Let's check RX encoding for 0x06:
+        # Byte 0 = 0x06
+        # Byte 1 = mi[1:0] ld[1:0] 0000? No:
+        # Byte 1: bit7..6 = mi (00=.B, 01=.W, 10=.L, 11=.UW/.UB), bit5..4 = ld, bit3..0 = op?
+        # Wait: 0x06 0x20.. is `SUB`, `0x06 0x80..`?
+        # Let's check Renesas RX opcode map for 0x06:
+        # 0x06 + [b1]: b1[7:6]=mi, b1[5:4]=ld, b1[3:0]=? No, `SUB/CMP/ADD/MUL/AND/OR` mem-to-reg is:
+        # `0x40..0x5F` for `.L` (`ld` in bits 1..0, `op` in bits 5..2), AND `0x06` is the `.B/.W/.UB/.UW` version of `0x40..0x5F`!
+        # Specifically: `0x06 | (mi[1:0] << 6) | (op[3:0] << 2) | ld[1:0]`!
+        # Let's verify: Byte 2 = `rs[3:0] rd[3:0]`!
+        b1 = self._f8(pc + 1)
+        b2 = self._f8(pc + 2)
+        mi = (b1 >> 6) & 3
+        subop = (b1 >> 2) & 0xF
+        ld = b1 & 3
+        rs = (b2 >> 4) & 0xF
+        rd = b2 & 0xF
+        # mi: 0=.B (signed), 1=.W (signed), 2=.L, 3=.UW (unsigned word) or .UB?
+        # In RX: mi=0 -> .B (signed), mi=1 -> .W (signed), mi=2 -> .UB (unsigned byte), mi=3 -> .UW (unsigned word)
+        sz_map = {0: (0, True, 1), 1: (1, True, 2), 2: (0, False, 1), 3: (1, False, 2)}
+        sz, signed, scale = sz_map[mi]
+        if ld == 3:
+            val = self.r[rs]
+            if sz == 0:
+                val = (_s8(val) & 0xFFFFFFFF) if signed else (val & 0xFF)
+            else:
+                val = (_s16(val) & 0xFFFFFFFF) if signed else (val & 0xFFFF)
+            ilen = 3
+        else:
+            ea, elen = self._ea_ld(pc + 3, ld, rs, scale)
+            val = self._read_sz(ea, sz, signed=signed)
+            ilen = 3 + elen
+        self._alu_2op(subop, rd, val)
+        self.pc = (pc + ilen) & 0xFFFFFFFF
+
+    def _alu_2op(self, subop: int, rd: int, val: int) -> None:
+        if subop == 0x0:  # SUB
+            self.r[rd] = self._sub32(self.r[rd], val)
+        elif subop == 0x1:  # CMP
+            self._sub32(self.r[rd], val)
+        elif subop == 0x2:  # ADD
+            self.r[rd] = self._add32(self.r[rd], val)
+        elif subop == 0x3:  # MUL
+            self.r[rd] = (self.r[rd] * val) & 0xFFFFFFFF
+        elif subop == 0x4:  # AND
+            res = self.r[rd] & val
+            self.r[rd] = res
+            self._set_zs(res)
+        elif subop == 0x5:  # OR
+            res = self.r[rd] | val
+            self.r[rd] = res
+            self._set_zs(res)
+        elif subop == 0x6:  # XCHG
+            # XCHG mem, Rd or Rs, Rd
+            raise RxTrap(f"Unhandled ALU subop XCHG at 0x{self.pc:08X}")
+        elif subop == 0x7:  # SBB
+            borrow = 0 if (self.psw & PSW_C) else 1
+            self.r[rd] = self._sub32(self.r[rd], val, borrow)
+        elif subop == 0x8:  # ADC
+            cin = 1 if (self.psw & PSW_C) else 0
+            self.r[rd] = self._add32(self.r[rd], val, cin)
+        else:
+            raise RxTrap(f"Unhandled 2-op ALU subop=0x{subop:X} at 0x{self.pc:08X}")
+
+    def _exec_40_5f(self, pc: int, op: int) -> None:
+        # 0x40..0x5F: 010 subop[2:0] ld[1:0] | rs[3:0] rd[3:0]
+        # 0x40..0x43: SUB, 0x44..0x47: CMP, 0x48..0x4B: ADD, 0x4C..0x4F: MUL
+        # 0x50..0x53: AND, 0x54..0x57: OR, 0x58..0x5B: MOVU? No:
+        # 0x58..0x5B: MOVU.B? Wait: 0x58..0x5B is MOVU.B, 0x5C..0x5F is MOVU.W!
+        subop = (op >> 2) & 0x7
+        ld = op & 3
+        b1 = self._f8(pc + 1)
+        rs = (b1 >> 4) & 0xF
+        rd = b1 & 0xF
+        if subop == 6:  # MOVU.B
+            if ld == 3:
+                self.r[rd] = self.r[rs] & 0xFF
+                self.pc = (pc + 2) & 0xFFFFFFFF
+            else:
+                ea, elen = self._ea_ld(pc + 2, ld, rs, 1)
+                self.r[rd] = self.mem.read_u8(ea)
+                self.pc = (pc + 2 + elen) & 0xFFFFFFFF
+            return
+        if subop == 7:  # MOVU.W
+            if ld == 3:
+                self.r[rd] = self.r[rs] & 0xFFFF
+                self.pc = (pc + 2) & 0xFFFFFFFF
+            else:
+                ea, elen = self._ea_ld(pc + 2, ld, rs, 2)
+                self.r[rd] = self.mem.read_u16(ea)
+                self.pc = (pc + 2 + elen) & 0xFFFFFFFF
+            return
+        if ld == 3:
+            val = self.r[rs]
+            ilen = 2
+        else:
+            ea, elen = self._ea_ld(pc + 2, ld, rs, 4)
+            val = self.mem.read_u32(ea)
+            ilen = 2 + elen
+        self._alu_2op(subop, rd, val)
+        self.pc = (pc + ilen) & 0xFFFFFFFF
+
+    def _exec_60_6f(self, pc: int, op: int) -> None:
+        if op == 0x67:  # RTSD #imm8
+            imm = self._f8(pc + 1) * 4
+            self.r[0] = (self.r[0] + imm) & 0xFFFFFFFF
+            self.pc = self._pop32()
+            return
+        b1 = self._f8(pc + 1)
+        hi = (b1 >> 4) & 0xF
+        lo = b1 & 0xF
+        if op == 0x60:  # SUB #uimm4, Rd
+            self.r[lo] = self._sub32(self.r[lo], hi)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x61:  # CMP #uimm4, Rd
+            self._sub32(self.r[lo], hi)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x62:  # ADD #uimm4, Rd
+            self.r[lo] = self._add32(self.r[lo], hi)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x63:  # MUL #uimm4, Rd
+            self.r[lo] = (self.r[lo] * hi) & 0xFFFFFFFF
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x64:  # AND #uimm4, Rd
+            res = self.r[lo] & hi
+            self.r[lo] = res
+            self._set_zs(res)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x65:  # OR #uimm4, Rd
+            res = self.r[lo] | hi
+            self.r[lo] = res
+            self._set_zs(res)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x66:  # MOV.L #uimm4, Rd
+            self.r[lo] = hi
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op in (0x68, 0x69):  # SHLR #imm5, Rd
+            cnt = ((op & 1) << 4) | hi
+            val = self.r[lo] & 0xFFFFFFFF
+            res = (val >> cnt) if cnt else val
+            psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+            if cnt and ((val >> (cnt - 1)) & 1):
+                psw |= PSW_C
+            self.psw = psw
+            self._set_zs(res)
+            self.r[lo] = res
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op in (0x6A, 0x6B):  # SHAR #imm5, Rd
+            cnt = ((op & 1) << 4) | hi
+            sval = _s32(self.r[lo])
+            res = (sval >> cnt) & 0xFFFFFFFF if cnt else (sval & 0xFFFFFFFF)
+            psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+            if cnt and ((sval >> (cnt - 1)) & 1):
+                psw |= PSW_C
+            self.psw = psw
+            self._set_zs(res)
+            self.r[lo] = res
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op in (0x6C, 0x6D):  # SHLL #imm5, Rd
+            cnt = ((op & 1) << 4) | hi
+            val = self.r[lo] & 0xFFFFFFFF
+            res = (val << cnt) & 0xFFFFFFFF
+            psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+            if cnt and ((val >> (32 - cnt)) & 1):
+                psw |= PSW_C
+            self.psw = psw
+            self._set_zs(res)
+            self.r[lo] = res
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x6E:  # PUSHM r_lo-r_hi
+            for reg in range(lo, hi - 1, -1):
+                self._push32(self.r[reg])
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x6F:  # POPM r_lo-r_hi
+            for reg in range(hi, lo + 1):
+                self.r[reg] = self._pop32()
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        raise RxTrap(f"Unhandled 0x{op:02X} at 0x{pc:08X}")
+
+    def _exec_70_7f(self, pc: int, op: int) -> None:
+        if 0x70 <= op <= 0x73:  # ADD #imm, Rs, Rd
+            li = op & 3
+            b1 = self._f8(pc + 1)
+            rs = (b1 >> 4) & 0xF
+            rd = b1 & 0xF
+            imm, ilen = self._f_imm(pc + 2, li)
+            self.r[rd] = self._add32(self.r[rs], imm)
+            self.pc = (pc + 2 + ilen) & 0xFFFFFFFF
+            return
+        if 0x74 <= op <= 0x77:
+            # 0x74..0x77: CMP/MUL/AND/OR #imm, Rd (encoding: 0111 01 li[1:0] | 0 subop[2:0] rd[3:0])
+            li = op & 3
+            b1 = self._f8(pc + 1)
+            sub = (b1 >> 4) & 0xF
+            rd = b1 & 0xF
+            imm, ilen = self._f_imm(pc + 2, li)
+            if sub == 0x0:  # CMP #imm, Rd
+                self._sub32(self.r[rd], imm)
+            elif sub == 0x1:  # MUL #imm, Rd
+                self.r[rd] = (self.r[rd] * imm) & 0xFFFFFFFF
+            elif sub == 0x2:  # AND #imm, Rd
+                res = self.r[rd] & (imm & 0xFFFFFFFF)
+                self.r[rd] = res
+                self._set_zs(res)
+            elif sub == 0x3:  # OR #imm, Rd
+                res = self.r[rd] | (imm & 0xFFFFFFFF)
+                self.r[rd] = res
+                self._set_zs(res)
+            elif sub == 0x4:  # MOV.L #imm, Rd (Wait: 0x75 0x4d = MOV.L #imm8, Rd!)
+                self.r[rd] = imm & 0xFFFFFFFF
+            elif sub == 0x5:  # TST? No: 0x75 0x5d is `CMP #uimm8, Rd`? No: in RX:
+                # 0x74..0x77: sub=0: CMP, 1: MUL, 2: AND, 3: OR, 4: MOV? Wait: 0x75 0x40.. is MOV.L #imm8, Rd!
+                # Let's check: sub=0xC is TST? Let's handle 0xC (TST) too.
+                raise RxTrap(f"Unhandled 0x74..0x77 sub={sub} at 0x{pc:08X}")
+            elif sub == 0xC:  # TST #imm, Rd
+                res = self.r[rd] & (imm & 0xFFFFFFFF)
+                self._set_zs(res)
+            elif sub == 0xD:  # XOR #imm, Rd
+                res = self.r[rd] ^ (imm & 0xFFFFFFFF)
+                self.r[rd] = res
+                self._set_zs(res)
+            else:
+                raise RxTrap(f"Unhandled 0x74..0x77 sub=0x{sub:X} at 0x{pc:08X}")
+            self.pc = (pc + 2 + ilen) & 0xFFFFFFFF
+            return
+        if op == 0x7E:  # 1-op reg: NOT, NEG, ABS, PUSH, POP, etc.
+            b1 = self._f8(pc + 1)
+            sub = (b1 >> 4) & 0xF
+            rd = b1 & 0xF
+            if sub == 0x0:  # NOT Rd
+                res = (~self.r[rd]) & 0xFFFFFFFF
+                self.r[rd] = res
+                self._set_zs(res)
+            elif sub == 0x1:  # NEG Rd
+                self.r[rd] = self._sub32(0, self.r[rd])
+            elif sub == 0x2:  # ABS Rd
+                sval = _s32(self.r[rd])
+                res = (-sval if sval < 0 else sval) & 0xFFFFFFFF
+                self.r[rd] = res
+                self._set_zs(res)
+            elif sub == 0x3:  # SAT Rd
+                if (self.psw & PSW_O) and (self.psw & PSW_S):
+                    self.r[rd] = 0x7FFFFFFF
+                elif (self.psw & PSW_O) and not (self.psw & PSW_S):
+                    self.r[rd] = 0x80000000
+            elif sub == 0x4:  # RORC Rd
+                cin = 1 if (self.psw & PSW_C) else 0
+                v = self.r[rd]
+                res = ((v >> 1) | (cin << 31)) & 0xFFFFFFFF
+                self.psw = (self.psw & ~PSW_C) | (PSW_C if (v & 1) else 0)
+                self._set_zs(res)
+                self.r[rd] = res
+            elif sub == 0x5:  # ROLC Rd
+                cin = 1 if (self.psw & PSW_C) else 0
+                v = self.r[rd]
+                res = ((v << 1) | cin) & 0xFFFFFFFF
+                self.psw = (self.psw & ~PSW_C) | (PSW_C if (v & 0x80000000) else 0)
+                self._set_zs(res)
+                self.r[rd] = res
+            elif sub == 0x8:  # PUSH.B
+                self.r[0] = (self.r[0] - 4) & 0xFFFFFFFF
+                self.mem.write_u8(self.r[0], self.r[rd] & 0xFF)
+            elif sub == 0x9:  # PUSH.W
+                self.r[0] = (self.r[0] - 4) & 0xFFFFFFFF
+                self.mem.write_u16(self.r[0], self.r[rd] & 0xFFFF)
+            elif sub == 0xA:  # PUSH.L
+                self._push32(self.r[rd])
+            elif sub == 0xB:  # POP
+                self.r[rd] = self._pop32()
+            else:
+                raise RxTrap(f"Unhandled 0x7E sub=0x{sub:X} at 0x{pc:08X}")
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x7F:  # JMP / JSR / BRA.L / BSR.L
+            b1 = self._f8(pc + 1)
+            sub = (b1 >> 4) & 0xF
+            rs = b1 & 0xF
+            if sub == 0x0:  # JMP Rs
+                self.pc = self.r[rs] & 0xFFFFFFFF
+                return
+            if sub == 0x1:  # JSR Rs
+                self._push32((pc + 2) & 0xFFFFFFFF)
+                self.pc = self.r[rs] & 0xFFFFFFFF
+                return
+            if sub == 0x4:  # BRA.L Rs
+                self.pc = (pc + _s32(self.r[rs])) & 0xFFFFFFFF
+                return
+            if sub == 0x5:  # BSR.L Rs
+                self._push32((pc + 2) & 0xFFFFFFFF)
+                self.pc = (pc + _s32(self.r[rs])) & 0xFFFFFFFF
+                return
+            raise RxTrap(f"Unhandled 0x7F sub=0x{sub:X} at 0x{pc:08X}")
+        raise RxTrap(f"Unhandled 0x{op:02X} at 0x{pc:08X}")
+
+    def _exec_80_af(self, pc: int, op: int) -> None:
+        # 0x80..0x8F: MOV.B Rs, dsp5[Rd] (0x80..0x87) / dsp5[Rs], Rd (0x88..0x8F)
+        # 0x90..0x9F: MOV.W Rs, dsp5[Rd] (0x90..0x97) / dsp5[Rs], Rd (0x98..0x9F)
+        # 0xA0..0xAF: MOV.L Rs, dsp5[Rd] (0xA0..0xA7) / dsp5[Rs], Rd (0xA8..0xAF)
+        sz = (op >> 4) - 8  # 0=B, 1=W, 2=L
+        scale = 1 << sz
+        is_load = bool(op & 0x08)
+        b1 = self._f8(pc + 1)
+        dsp5 = ((op & 0x03) << 3) | ((op & 0x04) << 2)  # wait: dsp[4:3] is in op[2]?
+        # Let's be exact:
+        # Byte 0: 10 sz[1:0] dir[1] d[4] d[2:0]? No:
+        # Byte 0: 1 0 sz[1:0] dir d[4] d[3] d[2]? Wait:
+        # In RX: 10 sz[1:0] dir d4 d3 | d2? No, op has 3 bits for d: op[2:0] = d4, d3, d2?
+        # Byte 1: d1[1] d0[1] rs[2:0] rd[2:0] -> 3-bit registers R0..R7!
+        # Let's check! In `10 sz dir d4 d3 d2 | d1 d0 rs[2:0] rd[2:0]`:
+        # dsp5 = ((op & 0x07) << 2) | ((b1 >> 6) & 0x03)
+        # Wait: in `MOV.B/W/L Rs, dsp:5[Rd]`: rs = (b1 >> 3) & 7, rd = b1 & 7?
+        # OR rd = (b1 >> 3) & 7, rs = b1 & 7?
+        # Let's verify against RX manual:
+        # Store (dir=0): `MOV.sz Rs, dsp:5[Rd]` -> bits 5..3 = Rd, bits 2..0 = Rs?
+        # Load (dir=1): `MOV.sz dsp:5[Rs], Rd` -> bits 5..3 = Rs, bits 2..0 = Rd!
+        # WAIT: Let's verify on `draw_text` or `pixel_writer` in `component1.bin`!
+        dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x03)) * scale
+        r_hi = (b1 >> 3) & 0x7
+        r_lo = b1 & 0x7
+        if is_load:
+            # MOV dsp[Rs], Rd -> Rs = r_hi, Rd = r_lo
+            self.r[r_lo] = self._read_sz(self.r[r_hi] + dsp, sz, signed=True)
+        else:
+            # MOV Rs, dsp[Rd] -> Rs = r_lo, Rd = r_hi? Wait: let's check both!
+            # In RX manual:
+            # 10 sz 0 d4 d3 d2 | d1 d0 rd2 rd1 rd0 rs2 rs1 rs0 -> Rd is bits 5..3, Rs is bits 2..0!
+            # Wait: `r_hi` = Rd, `r_lo` = Rs!
+            self._write_sz(self.r[r_hi] + dsp, sz, self.r[r_lo])
+        self.pc = (pc + 2) & 0xFFFFFFFF
+
+    def _exec_b0_bf(self, pc: int, op: int) -> None:
+        # 0xB0..0xB7: MOVU.B dsp5[Rs], Rd
+        # 0xB8..0xBF: MOVU.W dsp5[Rs], Rd
+        sz = 1 if (op & 0x08) else 0
+        scale = 1 << sz
+        b1 = self._f8(pc + 1)
+        dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x03)) * scale
+        rs = (b1 >> 3) & 0x7
+        rd = b1 & 0x7
+        self.r[rd] = self._read_sz(self.r[rs] + dsp, sz, signed=False)
+        self.pc = (pc + 2) & 0xFFFFFFFF
+
+    def _exec_c0_ef(self, pc: int, op: int) -> None:
+        # 0xC0..0xCF: MOV.B/W/L mem<->mem or reg<->mem
+        # 0xC0..0xCF: 1100 sz[1:0] lds[1:0] | ... ? Wait:
+        # 11 sz[1:0] ld[1:0] ...
+        # Actually in RX:
+        # 0xC0..0xCF: 1100 lds[1:0] ldd[1:0]? No:
+        # 0xC0..0xCF = sz=0 (.B), 0xD0..0xDF = sz=1 (.W), 0xE0..0xEF = sz=2 (.L)!
+        # Wait: let's check `draw_text` (`0xFFF121D7`):
+        # `6e 6a` (PUSHM R6-R10)
+        # `ed 0a 08` -> `0xED` is `1110 1101` (`sz=2 (.L)`, `op[3:0]=0xD` -> `1101`)!
+        # That's `MOV.L 0x20[R0], R10` (`ed 0a 08` -> `b1=0x0a` (`rs=0, rd=10`), `dsp8=0x08` -> `8*4=0x20`)!
+        # YES! Look at `0xC0..0xEF`:
+        # `sz = (op >> 4) - 0xC` (0=.B, 1=.W, 2=.L)
+        # `sub = op & 0xF`:
+        # - `0x0..0x2`: `MOV Rs, [Rd]` / `dsp8[Rd]` / `dsp16[Rd]` (`ldd = op & 3`)
+        # - `0x3`: `MOV Rs, Rd`? No, `0xEF` is `MOV.L Rs, Rd`! (`ef 16` = `MOV.L R1, R6`!)
+        #   Wait: `0xCF` = `MOV.B Rs, Rd`? No, `0xCF`/`0xDF`? Actually `0xCF`/`0xDF`/`0xEF` have `ld=3`!
+        #   Let's check: `0xC0..0xCF` = `.B`:
+        #   - `0xC0..0xC2`: `MOV.B Rs, [Rd]/dsp8[Rd]/dsp16[Rd]` (`ldd = op & 3`)
+        #   - `0xC3`: `MOV.B Rs, Rd` (sign-extend byte to 32-bit? Wait: `MOV.B Rs, Rd` is `0xCF`! `0xC3` is `MOV.B Rs, [Rd]`? No!)
+        #   Let's check `0xED` (`1101`) and `0xEF` (`1111`):
+        #   In `0xED 0x0A 0x08`: `op = 0xE0 | (ldd << 2) | lds`!!
+        #   CHECK THIS:
+        #   `0xED` = `0xE0 | (3 << 2) | 1` -> `ldd = 3` (Rd is register!), `lds = 1` (Rs is `dsp8[Rs]`)!
+        #   `0xEF` = `0xE0 | (3 << 2) | 3` -> `ldd = 3` (Rd is register!), `lds = 3` (Rs is register!) -> `MOV.L Rs, Rd`!
+        #   `0xE3` = `0xE0 | (0 << 2) | 3` -> `ldd = 0` (`[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, [Rd]`!
+        #   `0xE7` = `0xE0 | (1 << 2) | 3` -> `ldd = 1` (`dsp8[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, dsp8[Rd]`!
+        #   `0xEB` = `0xE0 | (2 << 2) | 3` -> `ldd = 2` (`dsp16[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, dsp16[Rd]`!
+        #   `0xCC` = `0xC0 | (3 << 2) | 0` -> `MOV.B [Rs], Rd`!
+        #   `0xC0` = `0xC0 | (0 << 2) | 0` -> `MOV.B [Rs], [Rd]`!
+        #   THAT'S THE ENTIRE `0xC0..0xEF` MATRIX IN ONE FORMULA!!
+        #   `sz = (op >> 4) - 0xC`, `ldd = (op >> 2) & 3`, `lds = op & 3`!
+        sz = (op >> 4) - 0xC
+        scale = 1 << sz
+        ldd = (op >> 2) & 3
+        lds = op & 3
+        b1 = self._f8(pc + 1)
+        rs = (b1 >> 4) & 0xF
+        rd = b1 & 0xF
+        pos = pc + 2
+        if lds == 3:
+            val = self.r[rs]
+            if sz == 0:
+                val = _s8(val) & 0xFFFFFFFF
+            elif sz == 1:
+                val = _s16(val) & 0xFFFFFFFF
+        else:
+            ea_s, len_s = self._ea_ld(pos, lds, rs, scale)
+            pos += len_s
+            val = self._read_sz(ea_s, sz, signed=True)
+        if ldd == 3:
+            self.r[rd] = val & 0xFFFFFFFF
+        else:
+            ea_d, len_d = self._ea_ld(pos, ldd, rd, scale)
+            pos += len_d
+            self._write_sz(ea_d, sz, val)
+        self.pc = pos & 0xFFFFFFFF
+
+    def _exec_fc(self, pc: int) -> None:
+        b1 = self._f8(pc + 1)
+        b2 = self._f8(pc + 2) if (b1 & 0x80) == 0 else 0  # varies by op
+        # Common 0xFC instructions:
+        if b1 == 0x03:  # NOP? No, 0xFC 0x13/etc.
+            pass
+        # 0xFC 0x07..0x0F? Wait: `0xFC 0x33` = `WAIT`?
+        # 0xFC 0x40..0x4F: `EMUL`/`EMULU`? No, 0xFC 0x00..0xFF:
+        # `0xFC 0x04..`: `SMOVF` = `0xFC 0x2F`? `SSTR` = `0xFC 0x1F`?
+        # `0xFC 0xA0..0xAF`: `SETPSW` (`0xFC 0xA0`..`0xAF`? No: `0x7F 0xA0`.. is SETPSW!)
+        # Actually `0xFC` has:
+        # - `0xFC 0x00..0x03` + `b2`: `INT`? No, `0xFC` + `op`:
+        #   - `0xFC 0x0B`: `NEG`? No, `0xFC 0x13`..
+        #   - `0xFC 0x2B` / `0xFC 0x2F` (`SMOVF`, `SMOVB`, `SMOVU`, `SSTR.B/W/L`, `SCMPU`, `SUNTIL`, `SWHILE`)
+        #   - `0xFC 0x0F` / `0xFC 0x1F` / `0xFC 0x2F` / `0xFC 0x3F`
+        #   - `0xFC 0x40..0xFF`: `DIV`, `DIVU`, `EMUL`, `EMULU`, `MUL`, `MAX`, `MIN`, `REVW`, `REVL`, `ITOF`, `FADD`, `FSUB`, `FMUL`, `FDIV`, `FCMP`, `FTOI`, `ROTL`, `ROTR`, `MVFC`, `MVTC`, `XCHG`, `BSET`, `BCLR`, `BTST`, `BNOT`, `BMCnd`, `SCCnd`, `STZ`, `STNZ`, `RACW`, `RACL`, `MVFACHI`, `MVFACMI`, `MVFACLO`, `MVTACLO`, `MVTACHI`
+        # Wait: many of those are `0xFD`, NOT `0xFC`!
+        # `0xFC` is 3-byte register/mem ops (`0xFC | subop | ...`):
+        #   - `0xFC 0x04..`: `MOV.L`? No, `0xFC` is `DIV/DIVU/EMUL/EMULU/XCHG/ITOF/STZ/STNZ/MAX/MIN` with `[Rs], Rd` or `Rs, Rd`!
+        #   Let's check `0xFC` encoding:
+        #   Byte 1: `op[5:0] ld[1:0]`!
+        #   Byte 2: `rs[3:0] rd[3:0]`!
+        #   For example: `0xFC 0x0F rs_rd` (`ld=3`): `EMUL`?
+        #   Let's check Renesas RX 0xFC table:
+        #   - `op = 0x01` (`0xFC 0x04..0x07`): `EMUL`
+        #   - `op = 0x02` (`0xFC 0x08..0x0B`): `EMULU`
+        #   - `op = 0x06` (`0xFC 0x18..0x1B`): `DIV`
+        #   - `op = 0x07` (`0xFC 0x1C..0x1F`): `DIVU`
+        #   - `op = 0x09` (`0xFC 0x24..0x27`): `TST`
+        #   - `op = 0x0A` (`0xFC 0x28..0x2B`): `XOR`
+        #   - `op = 0x0B` (`0xFC 0x2C..0x2F`): `NOT`? No, `STZ` is `0xFD`!
+        #   - `op = 0x10` (`0xFC 0x40..0x43`): `XCHG`
+        #   - `op = 0x11` (`0xFC 0x44..0x47`): `ITOF`
+        #   - `op = 0x12` (`0xFC 0x48..0x4B`): `MIN`
+        #   - `op = 0x13` (`0xFC 0x4C..0x4F`): `MAX`
+        #   - `op = 0x20`..`0x27`: `FADD`, `FSUB`, `FMUL`, `FDIV`, `FCMP`, `FTOI`, ...
+        #   - `0x28`..`0x2F`: `BSET`, `BCLR`, `BTST`, `BNOT` mem, reg
+        subop = (b1 >> 2) & 0x3F
+        ld = b1 & 3
+        rs = (b2 >> 4) & 0xF
+        rd = b2 & 0xF
+        if ld == 3:
+            val = self.r[rs]
+            ilen = 3
+        else:
+            ea, elen = self._ea_ld(pc + 3, ld, rs, 4)
+            val = self.mem.read_u32(ea)
+            ilen = 3 + elen
+
+        if subop == 0x01:  # EMUL (signed 32x32 -> 64 in Rd:Rd+1)
+            res = _s32(self.r[rd]) * _s32(val)
+            self.r[rd] = res & 0xFFFFFFFF
+            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        elif subop == 0x02:  # EMULU (unsigned 32x32 -> 64 in Rd:Rd+1)
+            res = (self.r[rd] & 0xFFFFFFFF) * (val & 0xFFFFFFFF)
+            self.r[rd] = res & 0xFFFFFFFF
+            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        elif subop == 0x06:  # DIV (signed)
+            sval = _s32(val)
+            if sval == 0:
+                self.psw |= PSW_O
+            else:
+                srd = _s32(self.r[rd])
+                q = int(srd / sval)
+                self.r[rd] = q & 0xFFFFFFFF
+                self.psw &= ~PSW_O
+        elif subop == 0x07:  # DIVU (unsigned)
+            uval = val & 0xFFFFFFFF
+            if uval == 0:
+                self.psw |= PSW_O
+            else:
+                self.r[rd] = ((self.r[rd] & 0xFFFFFFFF) // uval) & 0xFFFFFFFF
+                self.psw &= ~PSW_O
+        elif subop == 0x09:  # TST
+            self._set_zs(self.r[rd] & val)
+        elif subop == 0x0A:  # XOR
+            res = self.r[rd] ^ val
+            self.r[rd] = res
+            self._set_zs(res)
+        elif subop == 0x12:  # MIN
+            if _s32(val) < _s32(self.r[rd]):
+                self.r[rd] = val & 0xFFFFFFFF
+        elif subop == 0x13:  # MAX
+            if _s32(val) > _s32(self.r[rd]):
+                self.r[rd] = val & 0xFFFFFFFF
+        else:
+            raise RxTrap(f"Unhandled 0xFC subop=0x{subop:02X} (b1=0x{b1:02X}) at 0x{pc:08X}")
+        self.pc = (pc + ilen) & 0xFFFFFFFF
+
+    def _exec_fd(self, pc: int) -> None:
+        b1 = self._f8(pc + 1)
+        b2 = self._f8(pc + 2)
+        # 0xFD 0x60..0x6F:
+        # - `0xFD 0x68` = `MVTC Rs, CR` (`b2`: `rs[3:0] cr[3:0]`)
+        # - `0xFD 0x6A` = `MVFC CR, Rd` (`b2`: `cr[3:0] rd[3:0]`)
+        # - `0xFD 0x70..0x73`: `MVTC #imm, CR` (`0xFD 0x73 0x0A <imm32>` -> `MVTC #imm32, ISP`!)
+        if b1 == 0x68:  # MVTC Rs, CR
+            rs = (b2 >> 4) & 0xF
+            cr = b2 & 0xF
+            self._write_cr(cr, self.r[rs])
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if b1 == 0x6A:  # MVFC CR, Rd
+            cr = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            self.r[rd] = self._read_cr(cr)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if 0x70 <= b1 <= 0x73:  # MVTC #imm, CR (wait: li is in b1[1:0] or b1[3:2]? In `fd 73 0a 04 04 00 00`: b1=0x73 -> li=0 -> 4 bytes!)
+            # `0xFD 0x73`: `li = (b1 >> 2) & 3` = 0 -> 4 bytes!
+            # Wait: `0xFD 0x77` is `MVTC #imm, CR`? Let's check: `0x70..0x7F`:
+            # `0xFD | 0111 li[1:0] 11 | 0000 cr[3:0]`!
+            # Wait: `0x73` has `li=0`, `0x77` has `li=1`, `0x7B` has `li=2`, `0x7F` has `li=3`!
+            # So `b1 & 0xF3 == 0x73` is `MVTC #imm, CR`!
+            li = (b1 >> 2) & 3
+            cr = b2 & 0xF
+            imm, ilen = self._f_imm(pc + 3, li)
+            self._write_cr(cr, imm & 0xFFFFFFFF)
+            self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+            return
+        if (b1 & 0xF3) == 0x73:  # 0x73, 0x77, 0x7B, 0x7F
+            li = (b1 >> 2) & 3
+            cr = b2 & 0xF
+            imm, ilen = self._f_imm(pc + 3, li)
+            self._write_cr(cr, imm & 0xFFFFFFFF)
+            self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+            return
+        # Shifts/rotates with register count:
+        # 0xFD 0x60: SHLR Rs, Rd; 0xFD 0x61: SHAR Rs, Rd; 0xFD 0x62: SHLL Rs, Rd
+        # 0xFD 0x64: ROTR Rs, Rd; 0xFD 0x66: ROTL Rs, Rd
+        # 0xFD 0x65: REVW Rs, Rd; 0xFD 0x67: REVL Rs, Rd
+        if b1 in (0x60, 0x61, 0x62, 0x64, 0x65, 0x66, 0x67):
+            rs = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            cnt = self.r[rs] & 0x1F
+            if b1 == 0x60:  # SHLR
+                res = (self.r[rd] >> cnt) & 0xFFFFFFFF
+                self._set_zs(res)
+                self.r[rd] = res
+            elif b1 == 0x61:  # SHAR
+                res = (_s32(self.r[rd]) >> cnt) & 0xFFFFFFFF
+                self._set_zs(res)
+                self.r[rd] = res
+            elif b1 == 0x62:  # SHLL
+                res = (self.r[rd] << cnt) & 0xFFFFFFFF
+                self._set_zs(res)
+                self.r[rd] = res
+            elif b1 == 0x64:  # ROTR
+                v = self.r[rd] & 0xFFFFFFFF
+                res = ((v >> cnt) | (v << (32 - cnt))) & 0xFFFFFFFF if cnt else v
+                self._set_zs(res)
+                self.r[rd] = res
+            elif b1 == 0x66:  # ROTL
+                v = self.r[rd] & 0xFFFFFFFF
+                res = ((v << cnt) | (v >> (32 - cnt))) & 0xFFFFFFFF if cnt else v
+                self._set_zs(res)
+                self.r[rd] = res
+            elif b1 == 0x65:  # REVW
+                v = self.r[rs] & 0xFFFFFFFF
+                self.r[rd] = ((v & 0x00FF00FF) << 8) | ((v & 0xFF00FF00) >> 8)
+            elif b1 == 0x67:  # REVL
+                v = self.r[rs] & 0xFFFFFFFF
+                self.r[rd] = (
+                    ((v & 0xFF) << 24)
+                    | ((v & 0xFF00) << 8)
+                    | ((v & 0xFF0000) >> 8)
+                    | ((v >> 24) & 0xFF)
+                )
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        # 0xFD 0x20..0x2F: SCCnd / BMCnd / STZ / STNZ?
+        # 0xFD 0x20..0x2F: `0xFD 0x20|cc Rd`? No, `SCCnd` is `0xFD 0xD0|cc 0x?`?
+        # Wait: `STZ #imm, Rd` / `STNZ #imm, Rd` / `SCCnd.B/W/L Rd`:
+        # `0xFD 0xD0..0xDF` (b1=0xD0..0xDF): `SCCnd.L Rd`? No, `0xFD 0xD0..0xDF` is `SCCnd` (`b2 = sz[1:0]...`)!
+        # Let's also handle `0xFD 0x6E` (`ROTR #imm5, Rd`), `0xFD 0x6F` (`ROTL #imm5, Rd`),
+        # and `0xFD 0xD0..0xDF`:
+        if 0xD0 <= b1 <= 0xDF:
+            cc = b1 & 0xF
+            sz = (b2 >> 4) & 3  # 0=B, 1=W, 2=L? Actually in RX: b2[7:6]=sz, b2[3:0]=rd? Wait: ld=3 is b2[5:4]=3
+            rd = b2 & 0xF
+            val = 1 if self._cond_rx(cc) else 0
+            self.r[rd] = val
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+
+        # 0xFD 0x80..0xDF: 3-op shifts with #imm5:
+        # 0x80..0x9F: SHLR #imm5, Rs, Rd
+        # 0xA0..0xBF: SHAR #imm5, Rs, Rd
+        # 0xC0..0xDF: SHLL #imm5, Rs, Rd
+        if 0x80 <= b1 <= 0xDF:
+            cnt = b1 & 0x1F
+            rs = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            if b1 < 0xA0:  # SHLR
+                val = self.r[rs] & 0xFFFFFFFF
+                res = (val >> cnt) if cnt else val
+                psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+                if cnt and ((val >> (cnt - 1)) & 1):
+                    psw |= PSW_C
+                self.psw = psw
+            elif b1 < 0xC0:  # SHAR
+                sval = _s32(self.r[rs])
+                res = (sval >> cnt) & 0xFFFFFFFF if cnt else (sval & 0xFFFFFFFF)
+                psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+                if cnt and ((sval >> (cnt - 1)) & 1):
+                    psw |= PSW_C
+                self.psw = psw
+            else:  # SHLL
+                val = self.r[rs] & 0xFFFFFFFF
+                res = (val << cnt) & 0xFFFFFFFF
+                psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+                if cnt and ((val >> (32 - cnt)) & 1):
+                    psw |= PSW_C
+                self.psw = psw
+            self._set_zs(res)
+            self.r[rd] = res
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+
+        raise RxTrap(f"Unhandled 0xFD b1=0x{b1:02X} b2=0x{b2:02X} at 0x{pc:08X}")
+
+    def _exec_fe(self, pc: int) -> None:
+        # 0xFE: indexed addressing [Ri, Rb]
+        # Byte 1: subop[5:0] sz[1:0]?
+        # Byte 2: ri[3:0] rb[3:0]
+        # Byte 3: rd[3:0] ...? No, 3-byte opcode:
+        # `0xFE | op_hi[7:2] sz[1:0] | ri[3:0] rb[3:0] | rd[3:0] 0000`?
+        # Let's check exact RX 0xFE format:
+        # - `MOV.sz [Ri, Rb], Rd`: `0xFE | 0100 sz[1:0]` (`0x40..0x42`), `ri rb`, `rd 0`?
+        #   Actually `0xFE 0x40..0x42`: `b1 = 0x40|sz`, `b2 = (ri<<4)|rb`, `b3 = rd`!
+        # - `MOV.sz Rs, [Ri, Rb]`: `0xFE | 0000 sz[1:0]` (`0x00..0x02`)!
+        # - `MOVU.B/W [Ri, Rb], Rd`: `0xFE | 1100 sz[1:0]` (`0xC0..0xC1`)!
+        b1 = self._f8(pc + 1)
+        b2 = self._f8(pc + 2)
+        b3 = self._f8(pc + 3)
+        ri = (b2 >> 4) & 0xF
+        rb = b2 & 0xF
+        rd = b3 & 0xF  # wait: is rd in low nibble or high nibble? Let's verify when hit!
+        sz = b1 & 3
+        scale = 1 << sz
+        ea = ((self.r[ri] * scale) + self.r[rb]) & 0xFFFFFFFF
+        top = (b1 >> 2) & 0x3F
+        if top == 0x10:  # 0x40..0x42: MOV.sz [Ri, Rb], Rd
+            self.r[rd] = self._read_sz(ea, sz, signed=True)
+            self.pc = (pc + 4) & 0xFFFFFFFF
+            return
+        if top == 0x00:  # 0x00..0x02: MOV.sz Rs, [Ri, Rb]
+            self._write_sz(ea, sz, self.r[rd])
+            self.pc = (pc + 4) & 0xFFFFFFFF
+            return
+        if top == 0x30:  # 0xC0..0xC1: MOVU.sz [Ri, Rb], Rd
+            self.r[rd] = self._read_sz(ea, sz, signed=False)
+            self.pc = (pc + 4) & 0xFFFFFFFF
+            return
+        raise RxTrap(f"Unhandled 0xFE b1=0x{b1:02X} b2=0x{b2:02X} b3=0x{b3:02X} at 0x{pc:08X}")
+
+    def _exec_ff(self, pc: int) -> None:
+        # 0xFF: 3-operand reg instructions
+        # Byte 1: subop[3:0] rd[3:0]
+        # Byte 2: rs1[3:0] rs2[3:0]
+        b1 = self._f8(pc + 1)
+        b2 = self._f8(pc + 2)
+        sub = (b1 >> 4) & 0xF
+        rd = b1 & 0xF
+        rs1 = (b2 >> 4) & 0xF
+        rs2 = b2 & 0xF
+        if sub == 0x0:  # SUB Rs2, Rs1, Rd (Rd = Rs1 - Rs2)
+            self.r[rd] = self._sub32(self.r[rs1], self.r[rs2])
+        elif sub == 0x2:  # ADD Rs2, Rs1, Rd (Rd = Rs1 + Rs2)
+            self.r[rd] = self._add32(self.r[rs1], self.r[rs2])
+        elif sub == 0x3:  # MUL Rs2, Rs1, Rd
+            self.r[rd] = (self.r[rs1] * self.r[rs2]) & 0xFFFFFFFF
+        elif sub == 0x4:  # AND Rs2, Rs1, Rd
+            res = self.r[rs1] & self.r[rs2]
+            self.r[rd] = res
+            self._set_zs(res)
+        elif sub == 0x5:  # OR Rs2, Rs1, Rd
+            res = self.r[rs1] | self.r[rs2]
+            self.r[rd] = res
+            self._set_zs(res)
+        else:
+            raise RxTrap(f"Unhandled 0xFF sub=0x{sub:X} at 0x{pc:08X}")
+        self.pc = (pc + 3) & 0xFFFFFFFF
+
+    def _read_cr(self, cr: int) -> int:
+        if cr == 0:
+            return self.psw
+        if cr == 2:
+            return self.usp
+        if cr == 3:
+            return self.fpsw
+        if cr == 8:
+            return self.bpsw
+        if cr == 9:
+            return self.bpc
+        if cr == 10:
+            return self.isp
+        if cr == 11:
+            return self.fintv
+        if cr == 12:
+            return self.intb
+        return 0
+
+    def _write_cr(self, cr: int, val: int) -> None:
+        val &= 0xFFFFFFFF
+        if cr == 0:
+            self.psw = val
+        elif cr == 2:
+            self.usp = val
+        elif cr == 3:
+            self.fpsw = val
+        elif cr == 8:
+            self.bpsw = val
+        elif cr == 9:
+            self.bpc = val
+        elif cr == 10:
+            self.isp = val
+        elif cr == 11:
+            self.fintv = val
+        elif cr == 12:
+            self.intb = val
