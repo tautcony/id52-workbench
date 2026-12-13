@@ -140,6 +140,34 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.state_dict()["hw"]["battery"], 20)
         self.assertTrue(session.state_dict()["hw"]["tx"])
 
+    def test_cold_boot_reaches_rtos_and_vector29_tick(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/127/component4.bin"
+        if not (rom_path.exists() and ext_path.exists()):
+            self.skipTest("Firmware build artifacts not present")
+
+        mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
+        hooks = HookManager()
+        mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
+        hooks.register(0x0007D348, lambda c, m: hooks.ret(c, m, 0))
+
+        def eeprom_read(c: RxCpu, m: MemoryBus) -> None:
+            length = c.r[3]
+            if length <= 0x10000:
+                m.write_bytes(c.r[2], b"\xff" * length)
+            hooks.ret(c, m, 0)
+
+        hooks.register(0xFFF01A80, eeprom_read)
+        cpu = RxCpu(mem, hooks)
+        cpu.pc = mem.read_u32(0xFFFFFFFC)
+        self.assertEqual(cpu.pc, 0xFFFFE281)
+
+        cpu.run(max_steps=100_000)
+        self.assertEqual(cpu.intb, 0xFFE00030)
+        self.assertTrue(cpu.trigger_interrupt(29, ipl=15))
+        cpu.run(max_steps=50_000)
+        self.assertGreater(cpu.steps, 100_000)
+
 
 if __name__ == "__main__":
     unittest.main()
