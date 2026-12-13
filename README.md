@@ -2,7 +2,7 @@
 
 本项目使用仓库内的官方 `52E127.dat`，在日文显示分支写入简体中文。当前词表有 409 条译文，构建写入 423 个文本槽，并对写入结果逐条解码、测宽和检查字形。
 
-**生成的 DAT 仅用于离线回读，不能刷机。** 包内 Bank 1 版本仍为原厂 `3.31`，同版本更新会跳过这一资源区。实机显示、升级和恢复均未验证。
+默认构建的 `verify-only` DAT 仅用于离线回读。其 Bank 1 版本为原厂 `3.31`，同版本更新会跳过这一资源区。
 
 ## 修改译文并构建
 
@@ -10,20 +10,18 @@
 
 | 文件 | 如何维护 |
 |---|---|
-| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `python tools/id52.py catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
+| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `uv run --locked python tools/id52.py catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
 | [简体中文译文](wordlists/zh_cn_menu.json) | 手动编辑 `translations`。从清单的日文分支索引复制原文作为键，保留原有空格和标点，值填写中文。相同原文共用一条译文。空值或缺项会保留原文。 |
 
 例如在 `japanese_texts` 中查找 `ディスプレイ設定`，可看到页头 `0xffe5508c` 和入口 `0xffe5509e`，两处共用「显示设置」这条译文。`slot_bytes` 包含结尾的 NUL，菜单正文区的宽度上限为 296 px。
 
 清单用 `ascii_only` 标记原文是否只含 ASCII，用 `shared_with_english` 标记槽位是否与英文分支共用。翻译取舍由词表决定，共用槽位保留原文以免改动英文界面。
 
-从仓库根目录执行。构建使用 Python 3.10 或更新版本及 Pillow，本轮使用 Pillow 12.3.0。
+从仓库根目录执行。uv 管理项目环境，[uv.lock](uv.lock) 锁定 Pillow 12.3.0。
 
 ```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install Pillow==12.3.0
-python tools/id52.py build --verify
+uv sync --locked
+uv run --locked python tools/id52.py build --verify
 ```
 
 构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。更新提取规则后，先用 `catalog` 重建清单，再查看 JSON 的差异。
@@ -36,6 +34,15 @@ python tools/id52.py build --verify
 | `build/zh/menu/glyphs.json` | 汉字码位及字体 0、3、4 的字形记录 |
 | `build/zh/menu/52E127-zh-full-verify-only.dat` | 离线回读包 |
 
+## 构建更新候选包
+
+```sh
+uv run --locked python tools/id52.py update-package
+uv run --locked python tools/id52.py update-audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
+```
+
+`update-package` 生成候选 DAT 和同名 JSON 报告。`update-audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的验证基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。实机更新、显示和恢复待验证。
+
 ## 单页预览与逆向验证
 
 单页复现会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并用 Ghidra 执行固件的文字绘制路径。它使用 Pillow、Ghidra 12、RX 扩展与 JDK 21。将 `analyzeHeadless` 加入 PATH，或通过 `GHIDRA` 指定其路径。
@@ -46,11 +53,11 @@ python tools/id52.py build --verify
 日常全量翻译通过 `zh_cn_menu.json` 维护。上述两个文件供单页预览和回归测试使用。
 
 ```sh
-python tools/id52.py preview
+uv run --locked python tools/id52.py preview
 ```
 
-`tools/id52.py` 是唯一的 Python 命令入口。运行 `python tools/id52.py --help` 查看全部命令，用 `命令 --help` 查看参数。实现位于 `tools/_id52/`，Ghidra 直接加载的 Java 脚本位于 `tools/ghidra/`。
+`tools/id52.py` 是唯一的 Python 命令入口。运行 `uv run --locked python tools/id52.py --help` 查看全部命令，用 `命令 --help` 查看参数。实现位于 `tools/_id52/`，Ghidra 直接加载的 Java 脚本位于 `tools/ghidra/`。
 
-离线测试入口是 `python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
+离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
 
 当前结果见[验证报告](REPORT.md)。拆包、装包、反汇编与补充复现命令见[逆向操作手册](docs/ID52-固件逆向-操作手册.md)。

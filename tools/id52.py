@@ -4,7 +4,7 @@
 import argparse
 import sys
 
-from _id52 import build, catalog, dat, pack, preview, unpack, update
+from _id52 import build, catalog, dat, pack, preview, unpack, update, update_package
 from _id52.research import pcode, screenshots
 
 
@@ -17,6 +17,8 @@ def main(argv: list[str] | None = None) -> int:
         "pack": (pack.main, "把 ELF 或裸组件装回 DAT 并校验"),
         "dat": (dat.main, "查看 DAT 头部、字库、字符串及容器回读"),
         "update-check": (update.main, "模拟 Bank 1 的更新选择与回滚"),
+        "update-package": (update_package.main, "生成 Bank 1 更新候选包并验证安装与回滚"),
+        "update-audit": (update_package.audit_main, "复核已有 DAT 的安装与原厂回滚"),
         "screen-check": (screenshots.check_main, "对照官方截图复核菜单渲染"),
         "font-match": (screenshots.match_font_main, "从截图匹配原厂字形与坐标"),
         "p1-render": (pcode.render_main, "运行 PCode 字形绘制并比较完整帧"),

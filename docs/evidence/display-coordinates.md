@@ -42,7 +42,7 @@ PY
 用原厂 `build/127/component1.bin` / `component4.bin` 中各字体的 ASCII 字形逐字按描述符 advance 和 glyph top 合成二值墨迹，再与截图的文字像素掩码比较。复现命令：
 
 ```sh
-python3 tools/id52.py font-match
+uv run --locked python tools/id52.py font-match
 ```
 
 `TIME SET` 标题的截图掩码 674 像素；Font 0 在原点 `(5,3)` 得到 advance `124 px`、IoU `1.000000`，次优 Font 4 的 IoU 为 `0.214894`。首行 `Date/Time` 的截图掩码 787 像素；Font 0 在行局部原点 `(5,2)`（全屏 `(5,42)`）得到 advance `142 px`、IoU `1.000000`，次优 Font 4 的 IoU 为 `0.202206`。这为同类无图标设置页采用 Font 0（字库记录 line-height 34 px）和标题/行文字位置提供了像素级旁证；Display 页没有对应的官方实屏截图，所以工具采用该同类菜单布局模型，仍不声称已从目标页面运行时寄存器直接复原父矩形。
