@@ -1,7 +1,7 @@
 {
   "schema": "id52-menu-screen-reference-v1",
   "page": "set.time_set",
-  "purpose": "Stock menu layout and source-string reference for QA; Chinese fields are proposed translations, not stock firmware text.",
+  "purpose": "TIME SET 官方截图的像素比对基准，记录原厂文本指针、行与选中区域的坐标。",
   "source": {
     "manufacturer": "Icom Inc.",
     "manual": "ID-52A PLUS / ID-52E PLUS Basic Manual",
@@ -77,7 +77,6 @@
       "jp": "日時設定",
       "jp_file_offset": "0x55136",
       "jp_pointer_word": "0x27600",
-      "zh_simulated": "日期/时间",
       "row_rect": [0, 40, 319, 79],
       "arrow": true,
       "selected_in_reference_image": false
@@ -90,7 +89,6 @@
       "jp": "GPS時刻補正",
       "jp_file_offset": "0x57f56",
       "jp_pointer_word": "0x2ebdc",
-      "zh_simulated": "GPS 时间校正",
       "row_rect": [0, 80, 319, 119],
       "arrow": true,
       "selected_in_reference_image": false
@@ -103,7 +101,6 @@
       "jp": "UTCオフセット",
       "jp_file_offset": "0x57f6d",
       "jp_pointer_word": "0x2ec20",
-      "zh_simulated": "UTC 时差",
       "additional_jp_pointer_reference": "0x2fbcc",
       "row_rect": [0, 120, 319, 159],
       "arrow": true,
@@ -117,7 +114,6 @@
       "jp": "オートパワーオフ",
       "jp_file_offset": "0x57f8a",
       "jp_pointer_word": "0x2ec64",
-      "zh_simulated": "自动关机",
       "row_rect": [0, 160, 319, 199],
       "arrow": true,
       "selected_in_reference_image": true

@@ -6,7 +6,16 @@
 
 ## 修改译文并构建
 
-编辑 [全量简体中文词表](wordlists/zh_cn_menu.json) 中的 `translations`。键是固件日文原文，值是中文译文。空值或缺项会保留原文。译文需容纳在原文本槽中，菜单正文区的宽度上限为 296 px。
+全量汉化使用两个 JSON 文件。
+
+| 文件 | 如何维护 |
+|---|---|
+| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `python tools/id52.py catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
+| [简体中文译文](wordlists/zh_cn_menu.json) | 手动编辑 `translations`。从清单的日文分支索引复制原文作为键，保留原有空格和标点，值填写中文。相同原文共用一条译文。空值或缺项会保留原文。 |
+
+例如在 `japanese_texts` 中查找 `ディスプレイ設定`，可看到页头 `0xffe5508c` 和入口 `0xffe5509e`，两处共用「显示设置」这条译文。`slot_bytes` 包含结尾的 NUL，菜单正文区的宽度上限为 296 px。
+
+清单用 `ascii_only` 标记原文是否只含 ASCII，用 `shared_with_english` 标记槽位是否与英文分支共用。翻译取舍由词表决定，共用槽位保留原文以免改动英文界面。
 
 从仓库根目录执行。构建使用 Python 3.10 或更新版本及 Pillow，本轮使用 Pillow 12.3.0。
 
@@ -17,19 +26,24 @@ python -m pip install Pillow==12.3.0
 python tools/id52.py build --verify
 ```
 
-命令直接读取原厂 DAT，生成文案清单、写回译文、装包并校验。编辑后重跑最后一条命令即可。
+构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。更新提取规则后，先用 `catalog` 重建清单，再查看 JSON 的差异。
 
 | 产物 | 用途 |
 |---|---|
-| `build/zh/menu_catalog.json` | 原厂页面、设置项和选项记录 |
-| `build/zh/menu/wordlist.md` | 逐条复核原文、译文和写回状态 |
+| `build/zh/menu_catalog.json` | 当次构建提取的原厂清单 |
+| `build/zh/menu/wordlist.md` | 逐条复核固件地址、原文、译文和写回状态 |
 | `build/zh/menu/build.json`、`verify.json` | 写回槽位、跳过原因、回读与测宽明细 |
 | `build/zh/menu/glyphs.json` | 汉字码位及字体 0、3、4 的字形记录 |
 | `build/zh/menu/52E127-zh-full-verify-only.dat` | 离线回读包 |
 
 ## 单页预览与逆向验证
 
-SET > Display 首屏有独立的[单页词表](wordlists/zh_cn_display.json)。单页复现会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并用 Ghidra 执行固件的文字绘制路径。它使用 Pillow、Ghidra 12、RX 扩展与 JDK 21。将 `analyzeHeadless` 加入 PATH，或通过 `GHIDRA` 指定其路径。
+单页复现会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并用 Ghidra 执行固件的文字绘制路径。它使用 Pillow、Ghidra 12、RX 扩展与 JDK 21。将 `analyzeHeadless` 加入 PATH，或通过 `GHIDRA` 指定其路径。
+
+- `zh_cn_display.json` 是 Display 首屏的固定验证样本，记录页头、父菜单入口和六个条目的指针位置，以及用于写回与测宽测试的期望译文。[Display 单页验证样本](wordlists/zh_cn_display.json)
+- `time_set_reference.json` 是 TIME SET 原厂截图的比对基准，记录截图来源、原厂文本指针、行位置和选中区域。`screen-check` 用这些信息验证共用菜单渲染的布局和像素。[TIME SET 截图基准](wordlists/time_set_reference.json)
+
+日常全量翻译通过 `zh_cn_menu.json` 维护。上述两个文件供单页预览和回归测试使用。
 
 ```sh
 python tools/id52.py preview

@@ -12,7 +12,7 @@ def main(argv: list[str] | None = None) -> int:
     commands = {
         "build": (build.main, "构建全量中文离线回读包"),
         "preview": (preview.main, "复现 Display 单页预览，或单独运行其中一步"),
-        "catalog": (catalog.main, "从原厂组件提取文案清单"),
+        "catalog": (catalog.main, "从原厂 DAT 提取文案和固件地址"),
         "unpack": (unpack.main, "从 DAT 提取裸组件和 Ghidra ELF"),
         "pack": (pack.main, "把 ELF 或裸组件装回 DAT 并校验"),
         "dat": (dat.main, "查看 DAT 头部、字库、字符串及容器回读"),
