@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 from _id52.emu import HookManager, MemoryBus, RxCpu
 from _id52.emu.cli import run_p1_spec
+from _id52.emu.ui_server import EmuSession
 
 
 def _word_swap(insn_bytes: bytes) -> bytes:
@@ -74,6 +75,70 @@ class TestRxEmuCore(unittest.TestCase):
         fb_le16[0::2] = fb[1::2]
         fb_le16[1::2] = fb[0::2]
         self.assertEqual(bytes(fb_le16), ref_path.read_bytes())
+
+    def test_p1_glyph_loop_and_decoder_widths(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/zh/component4.patched.bin"
+        labels_path = ROOT / "build/p1_loop/labels.bin"
+        if not (rom_path.exists() and ext_path.exists() and labels_path.exists()):
+            self.skipTest("P1 loop build artifacts not present")
+
+        mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
+        cpu = RxCpu(mem)
+        labels = labels_path.read_bytes()
+        SENTINEL = 0x0000B000
+        TEXT = 0x00039000
+        SP = 0x0003D000
+        mem.write_u8(0x00FFA7C3, 0)
+        cpu.breakpoints.add(SENTINEL)
+
+        positions = [(5, 3), (20, 42), (20, 82), (20, 122), (20, 162), (20, 202), (20, 242)]
+        widths = []
+        for item, (x, top) in enumerate(positions):
+            chunk = labels[item * 64 : (item + 1) * 64].split(b"\x00", 1)[0]
+            mem.write_bytes(TEXT, chunk)
+            mem.write_u32(SP, SENTINEL)
+            mem.write_u32(SP + 4, 0x0C if item == 1 else 0x0A)
+            mem.write_bytes(SP + 8, bytes([1, 1, 0, 0]))
+            mem.write_u32(SP + 12, SP + 0x40)
+            mem.write_u32(SP + 16, 0)
+            mem.write_u16(SP + 0x40, x)
+            mem.write_u16(SP + 0x42, top)
+            mem.write_u16(SP + 0x44, 319)
+            mem.write_u16(SP + 0x46, 279)
+            cpu.r[0] = SP
+            cpu.r[1] = TEXT
+            cpu.r[2] = len(chunk)
+            cpu.r[3] = 0
+            cpu.r[4] = 0
+            cpu.pc = 0xFFF10FAE
+            self.assertEqual(cpu.run(max_steps=500_000), "breakpoint")
+            widths.append(cpu.r[1] - x)
+
+        self.assertEqual(widths, [100, 50, 125, 50, 50, 125, 100])
+
+    def test_ui_session_renders_and_handles_actions(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/zh/component4.patched.bin"
+        if not (rom_path.exists() and ext_path.exists()):
+            self.skipTest("Firmware build artifacts not present")
+
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
+        png0 = session.render_png()
+        self.assertTrue(png0.startswith(b"\x89PNG"))
+        s0 = session.state_dict()
+        self.assertEqual(s0["selected_row"], 0)
+
+        session.handle_action({"type": "key", "key": "down"})
+        s1 = session.state_dict()
+        self.assertEqual(s1["selected_row"], 1)
+        self.assertGreater(s1["seq"], s0["seq"])
+        png1 = session.render_png()
+        self.assertNotEqual(png0, png1)
+
+        session.handle_action({"type": "hw", "hw": {"battery": 20, "tx": True}})
+        self.assertEqual(session.state_dict()["hw"]["battery"], 20)
+        self.assertTrue(session.state_dict()["hw"]["tx"])
 
 
 if __name__ == "__main__":
