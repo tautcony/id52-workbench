@@ -1,6 +1,4 @@
-// Trace call sites of the known text decoder and dump their containing functions.
-// Run against component1.elf with Ghidra analysis enabled; output is intended as
-// reproducible static evidence, not as a claim of runtime state.
+// Trace static decoder call sites in component1.elf after Ghidra analysis.
 import ghidra.app.script.GhidraScript;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.program.model.address.AddressSet;

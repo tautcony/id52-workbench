@@ -6,18 +6,16 @@ from __future__ import annotations
 import argparse
 import json
 import struct
-import sys
 import zlib
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+ROOT = Path(__file__).resolve().parents[3]
 
-import id52_dat as core  # noqa: E402
-import id52_zh_proto as proto  # noqa: E402
-import stock_scroll  # noqa: E402
+from .. import dat as core
+from .. import preview as proto
+from ..display import stock_scroll
 
-BASE = 0xFFE00000
+BASE = core.COMPONENT1_BASE
 SCREENSHOT = ROOT / "build/inventory/basic-ui-001.png"
 REFERENCE = ROOT / "wordlists/time_set_reference.json"
 COMPONENTS = ROOT / "build/127"
@@ -28,10 +26,13 @@ MULTIPAGE_SCREENSHOT = ROOT / "build/inventory/ui-002.png"
 
 
 def read_rgb_png(path: Path) -> tuple[int, int, list[bytes]]:
-    """Decode a non-interlaced 8-bit RGB PNG without external image packages."""
-    data = path.read_bytes()
+    return read_rgb_png_bytes(path.read_bytes(), source=str(path))
+
+
+def read_rgb_png_bytes(data: bytes, *, source: str = "rendered image") -> tuple[int, int, list[bytes]]:
+    """Decode non-interlaced 8-bit RGB PNG for both screenshot and render inputs."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError(f"not a PNG: {path}")
+        raise ValueError(f"not a PNG: {source}")
     pos = 8
     width = height = color_type = bit_depth = None
     compressed = bytearray()
@@ -203,9 +204,9 @@ def verify_time_set_source(c1: bytes, reference: dict) -> dict:
 
 def _renderer():
     try:
-        from stock_menu import render_stock_menu
+        from ..display.stock_menu import render_stock_menu
     except ImportError as exc:
-        raise RuntimeError("tools/stock_menu.py with render_stock_menu is required") from exc
+        raise RuntimeError("内置菜单渲染模块 with render_stock_menu is required") from exc
     return render_stock_menu
 
 
@@ -448,7 +449,7 @@ def _nontext_diff_counts(images: dict[str, tuple[int, int, list[bytes]]],
                             text_pixels[py * width + px] = 1
             cursor += glyph["advance"]
 
-    # Mask only opaque glyph pixels, keeping selection fills and other chrome in scope.
+    # Mask opaque glyph pixels so the comparison still includes the selection fill.
     for language in names:
         seq = sequences[language]
         mark_text(seq["title"], proto.TITLE_FONT, proto.TITLE_X, proto.TITLE_Y,
@@ -711,16 +712,6 @@ def validate_report(report: dict) -> list[str]:
     return errors
 
 
-def read_rgb_png_bytes(data: bytes) -> tuple[int, int, list[bytes]]:
-    """Decode a PNG byte string via a temporary in-memory parser."""
-    # Keep the same parser used for the external benchmark image without writing files.
-    import tempfile
-    with tempfile.NamedTemporaryFile(suffix=".png") as temp:
-        temp.write(data)
-        temp.flush()
-        return read_rgb_png(Path(temp.name))
-
-
 def write_time_set_comparison(screenshot: Path, reference_path: Path,
                               components: Path, output: Path) -> None:
     """Write official screenshot (left) beside the independently rendered screen."""
@@ -741,15 +732,15 @@ def write_time_set_comparison(screenshot: Path, reference_path: Path,
     output.write_bytes(canvas.png())
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+def check_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="id52.py screen-check", description=__doc__)
     parser.add_argument("--screenshot", type=Path, default=SCREENSHOT)
     parser.add_argument("--reference", type=Path, default=REFERENCE)
     parser.add_argument("--components", type=Path, default=COMPONENTS)
     parser.add_argument("--report", type=Path, help="optional JSON output path")
     parser.add_argument("--comparison-image", type=Path,
                         help="optional PNG with official screenshot left and renderer right")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     report = check_menu_screen(args.screenshot, args.reference, args.components)
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     print(rendered, end="")
@@ -761,5 +752,76 @@ def main() -> int:
     return 1 if report["validation"]["status"] != "pass" else 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def observed_mask(pixel, box, ink):
+    x0, y0, x1, y1 = box
+    points = set()
+    for y in range(y0 + 2, y1 - 2):
+        for x in range(x0 + 2, min(x1, 250)):
+            r, g, b = pixel(x, y)
+            if (r > 220 and g > 220 and b > 220) if ink == "white" else (r < 100 and g < 100 and b < 100):
+                points.add((x - x0, y - y0))
+    return points
+
+
+def candidates(text, font, c4):
+    cursor, result = 0, []
+    for char in text:
+        glyph = core.glyph_of(font, c4, ord(char))
+        if glyph is None:
+            return None
+        if not glyph.get("empty"):
+            raster = core.glyph_raster(font, c4, ord(char))
+            result.append((cursor, glyph, raster))
+        cursor += glyph["advance"]
+    return result, cursor
+
+
+def best_match(text, observed, fonts, c4):
+    matches = []
+    for font in fonts:
+        decoded = candidates(text, font, c4)
+        if decoded is None:
+            continue
+        glyphs, advance = decoded
+        max_level = (1 << (4 if font["pixel_format"] == "gray4" else 2)) - 1
+        best = (0.0, None)
+        for origin_x in range(0, 20):
+            for origin_y in range(-2, 10):
+                rendered = set()
+                for cursor, glyph, raster in glyphs:
+                    for dy, row in enumerate(raster):
+                        for dx, level in enumerate(row):
+                            if level < max_level / 2:
+                                point = (origin_x + cursor + dx,
+                                         origin_y + glyph["top"] + dy)
+                                if 0 <= point[0] < 250 and 0 <= point[1] < 40:
+                                    rendered.add(point)
+                union = len(rendered | observed)
+                score = len(rendered & observed) / union if union else 0
+                if score > best[0]:
+                    best = (score, (origin_x, origin_y))
+        matches.append((best[0], font["index"], advance, best[1]))
+    return sorted(matches, reverse=True)
+
+
+def match_font_main(argv: list[str] | None = None):
+    parser = argparse.ArgumentParser(prog="id52.py font-match")
+    parser.add_argument("--screenshot", type=Path,
+                        default=Path("build/inventory/basic-ui-001.png"))
+    parser.add_argument("--component1", type=Path, default=Path("build/127/component1.bin"))
+    parser.add_argument("--component4", type=Path, default=Path("build/127/component4.bin"))
+    args = parser.parse_args(argv)
+    width, height, rows = read_rgb_png(args.screenshot)
+    if (width, height) != (320, 280):
+        raise ValueError(f"expected 320x280 screenshot, got {width}x{height}")
+    c1, c4 = args.component1.read_bytes(), args.component4.read_bytes()
+    fonts = core.read_fonts(c1, c4)
+    for text, box, ink in (
+        ("TIME SET", (0, 0, 250, 40), "black"),
+        ("Date/Time", (0, 40, 250, 80), "black"),
+    ):
+        observed = observed_mask(lambda x, y: pixel(rows, width, x, y), box, ink)
+        matches = best_match(text, observed, fonts, c4)
+        print(f"{text!r}: observed_pixels={len(observed)}")
+        for score, font_index, advance, origin in matches[:3]:
+            print(f"  font={font_index} advance={advance}px origin={origin} IoU={score:.6f}")

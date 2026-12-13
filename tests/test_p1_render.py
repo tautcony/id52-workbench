@@ -6,9 +6,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import id52_dat as core
-import id52_zh_proto as zh
-import p1_render
+from _id52 import dat as core
+from _id52 import preview as zh
+from _id52.research import pcode as p1_render
 
 
 class P1RenderInputTests(unittest.TestCase):
@@ -102,10 +102,12 @@ class P1RenderInputTests(unittest.TestCase):
         self.assertEqual(zh.DEFAULT_MENU_FONT, 0)
         self.assertEqual(p1_render.prepare.__defaults__, (0,))
 
-        def option_default(script_name, option):
-            tree = ast.parse((ROOT / "tools" / script_name).read_text(encoding="utf-8"))
+        def option_default(function_name, option):
+            tree = ast.parse(Path(p1_render.__file__).read_text(encoding="utf-8"))
+            function = next(node for node in tree.body
+                            if isinstance(node, ast.FunctionDef) and node.name == function_name)
             matches = []
-            for node in ast.walk(tree):
+            for node in ast.walk(function):
                 if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                     continue
                 if node.func.attr != "add_argument" or not node.args:
@@ -114,12 +116,12 @@ class P1RenderInputTests(unittest.TestCase):
                     defaults = [kw.value for kw in node.keywords if kw.arg == "default"]
                     if defaults:
                         matches.append(ast.literal_eval(defaults[0]))
-            self.assertEqual(len(matches), 1, f"{script_name} {option}")
+            self.assertEqual(len(matches), 1, f"{function_name} {option}")
             return matches[0]
 
-        self.assertEqual(option_default("p1_loop.py", "--font"), 0)
-        self.assertEqual(option_default("measure_p1.py", "--row-font"), 0)
-        self.assertEqual(option_default("p1_render.py", "--row-font"), 0)
+        self.assertEqual(option_default("loop_main", "--font"), 0)
+        self.assertEqual(option_default("measure_main", "--row-font"), 0)
+        self.assertEqual(option_default("render_main", "--row-font"), 0)
 
     @unittest.skipUnless((ROOT / "build/zh/component1.patched.bin").exists()
                          and (ROOT / "build/zh/component4.patched.bin").exists()

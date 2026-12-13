@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import id52_dat as core
+from _id52 import dat as core
 
 
 def terminal_width(text):
@@ -19,7 +19,7 @@ def terminal_width(text):
 class InfoTableTests(unittest.TestCase):
     def test_cli_table_columns_align_by_terminal_width(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/id52_dat.py"), "info", str(ROOT / "52E127.dat")],
+            [sys.executable, str(ROOT / "tools/id52.py"), "dat", "info", str(ROOT / "52E127.dat")],
             check=True, capture_output=True, text=True,
         )
         lines = result.stdout.splitlines()

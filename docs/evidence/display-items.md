@@ -100,3 +100,7 @@ for slot, jp_off in ((0x2DFA4, 0x57A83), (0x2DFE8, 0x57AA0),
     value = struct.unpack_from(">I", b, slot)[0]
     assert value == 0xFFE00000 + jp_off
 ```
+
+## 与全量清单的关系
+
+上文的 8 个槽位是「SET > Display 单页原型」的定点证据。全量汉化改用页面表 `0x26D50` 与条目表 `0x2AF84` 系统枚举，Display 页的页头与六条设置项也在其中，坐标与指针一致；全量统计、词表覆盖与写回差异见[全量清单](menu-catalog.md)。

@@ -1,9 +1,6 @@
-// ID-52 1.27 文本绘制链路探针：前导字节判定 -> 字符解码 -> 字形查表 -> 宽度累加。
-// 用法（component1.elf 由 tools/id52_unpack.py 产出，已按 4 字节翻转成小端）：
+// 解包得到的 RX:LE:32 ELF 保留原厂虚拟地址，可直接使用固件文本函数地址。
 //   analyzeHeadless <proj> <name> -import build/127/component1.elf -noanalysis \
-//       -scriptPath tools/ghidra -postScript InspectZhTextChain.java
-// 说明：Ghidra 12.0 的 RX 大端取指失效，故镜像先翻转后用 RX:LE:32 载入；
-//       ELF 中的虚拟地址与原厂映射一致，脚本里的地址无需换算。
+//       -scriptPath tools/ghidra/disassembly -postScript InspectZhTextChain.java
 import ghidra.app.script.GhidraScript;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.program.model.address.AddressSet;

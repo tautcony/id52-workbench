@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import id52_dat as core  # noqa: E402
-import id52_zh_proto as zh  # noqa: E402
+from _id52 import dat as core  # noqa: E402
+from _id52 import preview as zh  # noqa: E402
 
 COMPONENTS = ROOT / "build" / "127"
 OLD_MAP = ROOT / "build" / "zh" / "glyphs.json"

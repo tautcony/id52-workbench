@@ -1,43 +1,19 @@
 #!/usr/bin/env python3
-"""ID-52A/E 固件解包器：.dat 容器 -> 每个处理器可用的「真实容器」（ELF / 映像 / JSON）。
-
-这是拆包方向的唯一入口。与 id52_pack.py 严格互逆：
-    原包 -> unpack -> pack，必须逐字节还原（脚本内置该校验）。
-
-产物（默认 output/<ver>/）：
-    component1.elf        Renesas RX 主控，2 MiB，带载入地址与入口点，Ghidra 可直接打开
-    component1.bin        同一镜像的裸二进制（字符串可读，适合做字符串补丁）
-    component2.elf        ARM Cortex-M 副控，32 KiB，Thumb 入口
-    component2.bin
-    component3.bin        TI C55x DSP 镜像（C55x 无通用 ELF，给裸镜像）
-    component3_boot.json  从中解析出的两段 0x09AA 引导镜像信息
-    component4.bin        16 MiB 外部 NOR（图片/字模）
-    component4_map.json   四个 bank 标记与用途
-    manifest.json         整包指纹与每组件元信息
-
-用法：
-    python3 tools/id52_unpack.py 52E127.dat build/127
-    python3 tools/id52_unpack.py 52E127.dat build/127 --rx-mode le-swapped
-"""
+"""将 DAT 拆为裸组件、RX/ARM ELF 和组件清单。"""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import struct
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import id52_dat as codec  # noqa: E402
+from . import dat as codec
 
 EM_RX = 173          # Ghidra ElfConstants.EM_RX（binutils 同值）
 EM_ARM = 40
 ELF_MAGIC = b"\x7fELF"
 METADATA_SECTION = ".id52.meta"
-
-
-# ------------------------------------------------------------------ ELF32 写出
 
 
 def build_elf(image: bytes, base: int, entry: int, machine: int, big_endian: bool,
@@ -96,9 +72,6 @@ def build_elf(image: bytes, base: int, entry: int, machine: int, big_endian: boo
     out.extend(b"\x00" * (shoff - len(out)))
     out.extend(shdrs)
     return bytes(out)
-
-
-# ------------------------------------------------------------- 各组件容器化
 
 
 def section_component1(image: bytes, ctx: dict, rx_mode: str) -> tuple[bytes, bytes, dict]:
@@ -202,18 +175,15 @@ def component4_map(image: bytes) -> dict:
                                 "non_ff_bytes": sum(b != 0xff for b in image[tail:])}}
 
 
-# ---------------------------------------------------------------------- main
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="id52.py unpack", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dat", help="官方 .dat，或只含一个 .dat 的 .zip")
     ap.add_argument("outdir", help="输出目录，例如 build/127")
     ap.add_argument("--rx-mode", choices=("le-swapped", "be"), default="le-swapped",
                     help="component1.elf 的形态：le-swapped=4 字节翻转（默认，Ghidra 直接可反汇编）；"
                          "be=原始字节（字符串可读，但 Ghidra 12.0 大端取指失效）")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     src = Path(args.dat)
     raw = codec.read_source(src)
@@ -263,7 +233,6 @@ def main() -> int:
     for name, blob in files.items():
         (outdir / name).write_bytes(blob)
 
-    # 反向自检：新产物必须能原样打回原包
     print(f"源文件   : {src}  ({len(raw)} 字节)")
     print(f"SHA-256  : {report['input_sha256']}")
     print(f"版本字段 : {report['header_versions']}")
@@ -281,7 +250,3 @@ def main() -> int:
     print()
     print(f"已写出 {len(files)} 个文件到 {outdir}/")
     return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

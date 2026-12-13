@@ -47,8 +47,7 @@ public class PcodeRunLine extends GhidraScript {
             emu.writeMemory(toAddr(SENTINEL), new byte[] {0x2e, (byte) 0xfe});
             emu.setBreakpoint(toAddr(SENTINEL));
 
-            // c1 镜像是 4 字节翻转的：每 4 字节 [a b c d] 变成 [c d a b]，
-            // 16 位表项因此两两换位。这里把调色板区还原成"字序正确 + 字节交换"。
+            // 交换每组的两个 16 位表项，使 RX 小端读取保持原厂调色板索引。
             long palAddr = 0xFFE41790L;
             int palLen = 0x2000;
             byte[] pal = emu.readMemory(toAddr(palAddr), palLen);
@@ -73,7 +72,6 @@ public class PcodeRunLine extends GhidraScript {
                 int x = Integer.decode(f[5]);
                 int ramp = f.length > 6 ? Integer.decode(f[6]) : defaultRamp;
 
-                // 字形像素按 64 KiB 页铺入
                 int pageBase = off & ~0xFFFF;
                 emu.writeMemory(toAddr(C4_BASE + pageBase), slice(c4, pageBase, 0x10000));
 

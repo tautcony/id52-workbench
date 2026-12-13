@@ -1,17 +1,24 @@
-"""Evidence-based renderer for stock ID-52 SET menu layers."""
+"""Render SET menu layers from the stock component1 and component4 resources."""
 
 from __future__ import annotations
 
 import struct
 
-import id52_zh_proto as proto
-from stock_scroll import draw_scrollbar
-from stock_menu_text import (TITLE_FONT, TITLE_ORIGIN, ROW_FONT, ROW_PITCH,
-                             NORMAL_RAMP, SELECTED_RAMP, TITLE_RAMP,
-                             PAGE_COUNTER_FONT, PAGE_COUNTER_ORIGIN,
-                             PAGE_COUNTER_RAMP)
+from .. import preview as proto
+from .stock_scroll import draw_scrollbar
+from .layout import PAGE_H, PAGE_W
 
-PAGE_W, PAGE_H = 320, 280
+TITLE_FONT = proto.TITLE_FONT
+TITLE_ORIGIN = (proto.TITLE_X, proto.TITLE_Y)
+ROW_FONT = proto.ROW_FONT
+ROW_PITCH = proto.ROW_PITCH
+NORMAL_RAMP = 0x0A
+SELECTED_RAMP = 0x0C
+TITLE_RAMP = 0x03
+PAGE_COUNTER_FONT = proto.PAGE_COUNTER_FONT
+PAGE_COUNTER_ORIGIN = (289, 19)
+PAGE_COUNTER_RAMP = 0x08
+
 HEADER_IMAGE_ROLE = 0x12
 SELECTION_IMAGE_ROLE = 0x10
 NORMAL_ARROW_ROLE = 0x0B
@@ -85,11 +92,7 @@ def render_stock_menu(c1: bytes, c4: bytes, fonts: list[dict], title_codes: list
                       row_icons: list[dict] | None = None,
                       palette_group: int = 0,
                       reference_name: str | None = None) -> tuple[bytes, dict]:
-    """Render proven stock layers; rows are ``(label, encoded glyph codes)``.
-
-    ``row_icons`` entries may specify ``{"role": int, "xy": [x,y]}`` for real
-    firmware image roles. The renderer never invents icon pixels.
-    """
+    """Render rows as (label, glyph codes) and resolve optional icons by firmware image role."""
     if len(rows) > 6:
         raise ValueError("the stock SET viewport displays at most six rows")
     if selected is not None and not 0 <= selected < len(rows):
@@ -146,7 +149,6 @@ def render_stock_menu(c1: bytes, c4: bytes, fonts: list[dict], title_codes: list
             _tile(canvas, proto.stock_image(c1, c4, SELECTION_IMAGE_ROLE),
                   sel_rect[0], sel_rect[1], sel_rect[2] - sel_rect[0] + 1,
                   sel_rect[3] - sel_rect[1] + 1)
-        # Menu text geometry is independently matched to the stock TIME SET screen.
         parent_x, parent_y = 1, ROW_TOP + i * ROW_PITCH
         text_role = ROW_TEXT_ROLE_MULTI if multi else ROW_TEXT_ROLE_SINGLE
         tx, ty, budget, text_h = proto.row_text_rect(c1, parent_x, parent_y, text_role)
@@ -166,7 +168,6 @@ def render_stock_menu(c1: bytes, c4: bytes, fonts: list[dict], title_codes: list
                             "text": text, "selected": selected == i,
                             "arrow": {"role": arrow_role, "xy": [ax, ay]}})
 
-    # Separators are C1 rect fills using stock palette word 0x18.
     separators = []
     for i in range(5):
         line = struct.unpack_from(">4h", c1, line_base + i * 8)

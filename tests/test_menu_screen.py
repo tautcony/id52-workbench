@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / "tools"))
-import check_menu_screen as checker  # noqa: E402
+from _id52.research import screenshots as checker  # noqa: E402
 
 
 class FirmwareStringPointerTests(unittest.TestCase):

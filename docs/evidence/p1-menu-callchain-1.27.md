@@ -7,9 +7,8 @@
 ```sh
 mkdir -p /tmp/id52-menu-trace
 mkdir -p /tmp/id52-menu-scripts
-cp tools/ghidra/TraceMenu127.java /tmp/id52-menu-scripts/
-JAVA_HOME=/Library/Java/JavaVirtualMachines/zulu-21.jdk/Contents/Home \
-  /Users/tautcony/Tools/ghidra_12.0_PUBLIC/support/analyzeHeadless \
+cp tools/ghidra/disassembly/TraceMenu127.java /tmp/id52-menu-scripts/
+analyzeHeadless \
   /tmp/id52-menu-trace id52-menu \
   -import build/127/component1.elf \
   -scriptPath /tmp/id52-menu-scripts -postScript TraceMenu127.java
@@ -33,4 +32,4 @@ RAM `0xFF8002` 的写入点在 `0xFFE8B2AD`：`0xFFE8B2A3` 先调用系统语言
 
 解码器 `0xFFF10F3A` 的 R4 为模式：R4 为 0 时返回替代码 `0x81AC`，非零时组合双字节码位。真实菜单的模式字节已追至 `0xFF8002`，但还需追出语言状态写入及运行值，才能判断中文双字节路径是否生效。
 
-页头到绘制函数的独立调用点，以及目标设备语言设置返回的具体值，仍待确认；本文不据此宣称中文码位在真实页面可显示。原始反汇编文本可通过上述命令与 [`TraceMenu127.java`](../../tools/ghidra/TraceMenu127.java) 复现。脚本也会反汇编 getter 和写入 RAM 字节的函数范围。
+页头到绘制函数的独立调用点，以及目标设备语言设置返回的具体值，仍待确认；本文不据此宣称中文码位在真实页面可显示。原始反汇编文本可通过上述命令与 [`TraceMenu127.java`](../../tools/ghidra/disassembly/TraceMenu127.java) 复现。脚本也会反汇编 getter 和写入 RAM 字节的函数范围。

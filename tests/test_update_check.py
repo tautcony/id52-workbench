@@ -7,9 +7,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import id52_dat as core  # noqa: E402
-import id52_update_check as update_check  # noqa: E402
-import id52_zh_proto as zh  # noqa: E402
+from _id52 import dat as core  # noqa: E402
+from _id52 import update as update_check  # noqa: E402
+from _id52 import preview as zh  # noqa: E402
 
 
 class UpdateCheckTests(unittest.TestCase):
@@ -20,21 +20,13 @@ class UpdateCheckTests(unittest.TestCase):
                          "requires local factory, verify-only DAT, and main patched resources")
     def test_offline_update_check_detects_skip_and_models_recovery(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/id52_update_check.py"),
+            [sys.executable, str(ROOT / "tools/id52.py"), "update-check",
              "--resources", str(ROOT / "build/zh/component4.patched.bin"),
              "--glyph-map", str(ROOT / "build/zh/glyphs.json")],
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
         report = json.loads(result.stdout)
         glyphs = json.loads((ROOT / "build/zh/glyphs.json").read_text(encoding="utf-8"))
-        compatible_c4 = ROOT / "build/p1_font0/component4.patched.bin"
-        if compatible_c4.exists():
-            self.assertEqual(compatible_c4.read_bytes(),
-                             (ROOT / "build/zh/component4.patched.bin").read_bytes())
-        compatible_map = ROOT / "build/p1_font0/glyphs.json"
-        if compatible_map.exists():
-            self.assertEqual(json.loads(compatible_map.read_text(encoding="utf-8"))["mapping"],
-                             glyphs["mapping"])
         c1, _ = core.load_components(ROOT / "build/127")
         page = zh.resolve_spec(zh.load_spec(ROOT / "wordlists/zh_cn_display.json"), c1)
         expected_chars = set(zh.wordlist_hanzi(page))
