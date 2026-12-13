@@ -5,6 +5,7 @@ import argparse
 import sys
 
 from _id52 import build, catalog, dat, pack, preview, unpack, update, update_package
+from _id52.emu import cli as emu_cli
 from _id52.research import pcode, screenshots
 
 
@@ -25,6 +26,7 @@ def main(argv: list[str] | None = None) -> int:
         "p1-measure": (pcode.measure_main, "运行 PCode 文字测宽"),
         "p1-loop": (pcode.loop_main, "执行 PCode 整行绘制循环"),
         "frame-png": (pcode.frame_png_main, "将 RGB565 帧缓冲转成 PNG"),
+        "emu-p1": (emu_cli.main, "用纯 Python RX 模拟器执行 P1 字形绘制"),
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=tuple(commands), metavar="命令")
