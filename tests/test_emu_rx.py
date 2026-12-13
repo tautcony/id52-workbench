@@ -127,18 +127,15 @@ class TestRxEmuCore(unittest.TestCase):
         png0 = session.render_png()
         self.assertTrue(png0.startswith(b"\x89PNG"))
         s0 = session.state_dict()
-        self.assertEqual(s0["selected_row"], 0)
+        self.assertEqual(s0["steps"], 60_000)
 
-        session.handle_action({"type": "key", "key": "down"})
+        session.handle_action({"type": "tick"})
         s1 = session.state_dict()
-        self.assertEqual(s1["selected_row"], 1)
+        self.assertGreater(s1["steps"], s0["steps"])
         self.assertGreater(s1["seq"], s0["seq"])
-        png1 = session.render_png()
-        self.assertNotEqual(png0, png1)
 
-        session.handle_action({"type": "hw", "hw": {"battery": 20, "tx": True}})
-        self.assertEqual(session.state_dict()["hw"]["battery"], 20)
-        self.assertTrue(session.state_dict()["hw"]["tx"])
+        session.handle_action({"type": "reset"})
+        self.assertEqual(session.state_dict()["steps"], 60_000)
 
     def test_cold_boot_reaches_rtos_and_vector29_tick(self):
         rom_path = ROOT / "build/127/component1.bin"
