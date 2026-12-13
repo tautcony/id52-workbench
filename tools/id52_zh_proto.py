@@ -30,15 +30,22 @@ GLYPH_PIXELS = (0x33F8F8, 0xCCD294)   # 原厂字模像素区（已排满，无�
 GLYPH_ALLOC = 0xD3808C                # IMAGE_TABLE.stop，紧跟图片表后的 0xFF 空洞
 USER_AREA = 0xE040                    # JIS 外字区起点，也是字体记录里的第三段区间
 
-# 固件 UI 列表的宽度预算（docs/reverse-engineering/ui04-localization.md）
+# 原厂无图标列表行局部文字矩形；绝对屏幕位置还要叠加调用者父矩形。
 PAGE_W, PAGE_H = 320, 280
-ICON_GUTTER = 36
-CHEVRON_W = 12
-MARGIN = 16
-TEXT_X = MARGIN + ICON_GUTTER          # 52：左 16 px 边距 + 36 px 图标位
-TEXT_BUDGET = PAGE_W - TEXT_X - CHEVRON_W - MARGIN   # 240 px（与 ui04 文档的记录值一致）
-ROW_TOP, ROW_PITCH, ROW_H = 48, 34, 30
+# 0x579: (4,2,299,35)，端点闭区间。仅局部坐标由原厂矩形表直接证明。
+ROW_TEXT_ROLE = 0x579
+ROW_LOCAL_X, ROW_LOCAL_Y = 4, 2
+ROW_LOCAL_RIGHT, ROW_LOCAL_BOTTOM = 299, 35
+TEXT_BUDGET = ROW_LOCAL_RIGHT - ROW_LOCAL_X + 1
+# 手册同尺寸原厂菜单截图：标题栏 0..39，列表首行 y=40，行距 40。
+ROW_TOP, ROW_PITCH, ROW_H = 40, 40, 40
 HEADER_H = 40
+DEFAULT_MENU_FONT = 0
+TITLE_FONT = DEFAULT_MENU_FONT
+ROW_FONT = DEFAULT_MENU_FONT
+PAGE_COUNTER_FONT = 3
+TITLE_X, TITLE_Y = 5, 3
+ROW_PARENT_X = 1
 
 PALETTE_BASE = 0x41790 + 0x6A        # component1 调色板表（每条 ramp 16 个 RGB565）
 UI_ROLE_TABLE = 0x41790 + 0x4CC      # component1 UI 图像角色 -> 图像 ID 表
@@ -129,7 +136,6 @@ def run_text(buffer: bytes, font: dict, c4: bytes, mode: int = 1) -> dict:
 class Row:
     key: str
     zh: str
-    synthetic: bool = False
     en: str = ""
     jp_ptr_word: int = 0
     en_offset: int = 0
@@ -144,9 +150,9 @@ def read_cstr(data: bytes, offset: int, limit: int = 64) -> bytes:
 
 
 def page_items(page: dict) -> list[dict]:
-    """收集标题、列表入口、实际条目与混排测试行。"""
+    """收集标题、列表入口与固件真实条目。"""
     return [page["title"], *([page["list_item"]] if page.get("list_item") else []),
-            *page["rows"], *page.get("synthetic", [])]
+            *page["rows"]]
 
 
 def load_spec(path: Path) -> dict:
@@ -199,9 +205,7 @@ def resolve_spec(spec: dict, c1: bytes) -> dict:
     """把规格里的指针字偏移解析成 component1 文件偏移与原始字节，并校验标签。"""
     resolved = {"page": spec["page"], "title": _resolve_entry(spec["title"], c1),
                 "rows": [_resolve_entry(entry, c1) for entry in spec["rows"]
-                         if entry.get("jp_ptr_word")],
-                "synthetic": [dict(entry) for entry in spec["rows"]
-                              if not entry.get("jp_ptr_word")]}
+                         if entry.get("jp_ptr_word")]}
     resolved["list_item"] = (_resolve_entry(spec["list_item"], c1)
                              if "list_item" in spec else None)
     return resolved
@@ -307,10 +311,14 @@ class Canvas:
 
 
 def rgb565_to_rgb888(value: int) -> tuple[int, int, int]:
+    """Expand RGB565 channels by bit replication, matching the LCD path."""
+    red = (value >> 11) & 0x1F
+    green = (value >> 5) & 0x3F
+    blue = value & 0x1F
     return (
-        ((value >> 11) & 0x1F) * 255 // 31,
-        ((value >> 5) & 0x3F) * 255 // 63,
-        (value & 0x1F) * 255 // 31,
+        (red << 3) | (red >> 2),
+        (green << 2) | (green >> 4),
+        (blue << 3) | (blue >> 2),
     )
 
 
@@ -327,6 +335,21 @@ def stock_image(c1: bytes, c4: bytes, role: int) -> tuple[int, int, bytes]:
     width, height, ptr = struct.unpack_from(">HHI", c4, table_off)
     offset = ptr - RESOURCE_BASE
     return width, height, c4[offset:offset + width * height * 2]
+
+
+def row_text_rect(c1: bytes, parent_x: int, parent_y: int,
+                  role: int = ROW_TEXT_ROLE) -> tuple[int, int, int, int]:
+    """返回原厂列表文字矩形的绝对 (x,y,width,height)。
+
+    父矩形原点由调用者提供；矩形表只证明局部坐标，避免把它误当屏幕坐标。
+    """
+    x0, y0, x1, y1 = struct.unpack_from(">4h", c1, UI_RECT_TABLE + role * 8)
+    return parent_x + x0, parent_y + y0, x1 - x0 + 1, y1 - y0 + 1
+
+
+def row_text_rect_local(c1: bytes, role: int = ROW_TEXT_ROLE) -> tuple[int, int, int, int]:
+    """返回原厂局部 (x,y,width,height)，不叠加外层父矩形。"""
+    return row_text_rect(c1, 0, 0, role)
 
 
 def blit_stock_image(canvas: Canvas, image: tuple[int, int, bytes],
@@ -386,40 +409,30 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
 def render_page(c1: bytes, c4: bytes, fonts: list[dict], title_font: int, row_font: int,
                 title_codes: list[int], rows: list[tuple[str, list[int]]],
                 selected: int = 0) -> tuple[bytes, dict]:
-    normal_pal = stock_palette(c1, 0x0A)
-    selected_pal = stock_palette(c1, 0x0C)
-    divider_rgb = stock_palette(c1, 0x03)[15]
-    bg_hex = "#{:02x}{:02x}{:02x}".format(*normal_pal[15])
-    div_hex = "#{:02x}{:02x}{:02x}".format(*divider_rgb)
+    from stock_menu import render_stock_menu
+    # Firmware inventory confirms 24 SET > Display root entries and the stock
+    # viewport shows six rows; this first-page prototype therefore represents 1/4.
+    counter = [int(event["code"], 16) for event in run_text(
+        b"1/4", fonts[PAGE_COUNTER_FONT], c4)["events"] if event["code"]]
+    return render_stock_menu(c1, c4, fonts, title_codes, rows,
+                             title_font=title_font, row_font=row_font,
+                             selected=selected, page_counter_codes=counter,
+                             scroll_state=(1, 4))
 
-    sel_bar = stock_image(c1, c4, 0x08)        # 原厂选中行蓝渐变条 (1x36)
-    chev_norm = stock_image(c1, c4, 0x0B)      # 原厂普通态右箭头 (12x34)
-    chev_sel = stock_image(c1, c4, 0x0C)       # 原厂选中态右箭头 (12x34)
-    chev_dx, chev_dy = struct.unpack_from(">2h", c1, UI_RECT_TABLE + 0x580 * 8)
-    row_text_x, _, row_text_right, _ = struct.unpack_from(">4h", c1, UI_RECT_TABLE + 0x579 * 8)
-    row_budget = row_text_right - row_text_x + 1
 
-    canvas = Canvas(PAGE_W, PAGE_H, bg_hex)
-    canvas.fill(0, HEADER_H - 1, PAGE_W, 1, div_hex)
-    title = draw_run(canvas, c4, fonts[title_font], title_codes, 12,
-                     (HEADER_H - fonts[title_font]["line_height"]) // 2 - 2,
-                     PAGE_W - 24, HEADER_H, palette=normal_pal)
-
-    report_rows = []
-    for index, (_, codes) in enumerate(rows):
-        top = ROW_TOP + index * ROW_PITCH
-        is_selected = index == selected
-        if is_selected:
-            blit_stock_image(canvas, sel_bar, 0, top + chev_dy, tile_w=PAGE_W, clip_h=ROW_PITCH)
-            blit_stock_image(canvas, chev_sel, chev_dx, top + chev_dy)
-            pal = selected_pal
-        else:
-            blit_stock_image(canvas, chev_norm, chev_dx, top + chev_dy)
-            pal = normal_pal
-        y = top + max(0, (ROW_H - fonts[row_font]["line_height"]) // 2)
-        report_rows.append(draw_run(canvas, c4, fonts[row_font], codes, row_text_x, y,
-                                    row_budget, top + ROW_H, palette=pal))
-    return canvas.png(), {"title": title, "rows": report_rows}
+def render_row_local(c1: bytes, c4: bytes, font: dict, codes: list[int]) -> tuple[bytes, dict]:
+    """渲染一条原厂局部文字矩形对照图，不叠加父矩形或页面装饰。"""
+    x0, y0, width, height = row_text_rect_local(c1)
+    palette = stock_palette(c1, 0x0A)
+    background = "#{:02x}{:02x}{:02x}".format(*palette[15])
+    canvas = Canvas(width, height, background)
+    drawn = draw_run(canvas, c4, font, codes, 0, 0, width, height, palette=palette)
+    return canvas.png(), {
+        **drawn,
+        "role": f"0x{ROW_TEXT_ROLE:03x}",
+        "local_rect": [x0, y0, width, height],
+        "coordinates": "local_only_no_parent_transform",
+    }
 
 
 # ------------------------------------------------------------------ 字形注入
@@ -627,8 +640,6 @@ def cmd_analyze(args) -> int:
     for item in report["characters"]:
         counts[item["status"]] = counts.get(item["status"], 0) + 1
     report["summary"] = counts
-    report["required_three"] = {ch: next(i for i in report["characters"] if i["char"] == ch)
-                                for ch in args.require}
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "analysis.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
@@ -665,22 +676,28 @@ def cmd_baseline(args) -> int:
             run = run_text(bytes(buffer), font, c4)
             return [int(e["code"], 16) for e in run["events"] if e["code"]], run, dropped
 
-        title_codes, title_run, title_dropped = codes_of(page["title"][text_key], fonts[4])
+        title_codes, title_run, title_dropped = codes_of(page["title"][text_key], fonts[TITLE_FONT])
         rows = []
         for entry in page["rows"]:
             text = entry.get(text_key) or ""
-            if not text:            # 合成行或已改写为中文（无法按 SJIS 解码）时跳过
+            if not text:
                 continue
-            codes, run, dropped = codes_of(text, fonts[3])
-            rows.append({"key": entry.get("key", "synthetic"), "text": text,
+            codes, run, dropped = codes_of(text, fonts[ROW_FONT])
+            rows.append({"key": entry.get("key", ""), "text": text,
                          "codes": [f"0x{c:04x}" for c in codes],
                          "advance_px": run["advance_px"], "dropped": dropped})
-        png, layout = render_page(c1, c4, fonts, 4, 3, title_codes,
+        png, layout = render_page(c1, c4, fonts, TITLE_FONT, ROW_FONT, title_codes,
                                   [(r["text"], [int(c, 16) for c in r["codes"]]) for r in rows])
         (out / f"page_{variant}.png").write_bytes(png)
+        if rows:
+            local_png, local_layout = render_row_local(
+                c1, c4, fonts[ROW_FONT], [int(c, 16) for c in rows[0]["codes"]])
+            (out / f"row_local_{variant}.png").write_bytes(local_png)
+        else:
+            local_layout = None
         result["variants"][variant] = {
             "title": {"text": page["title"][text_key], "advance_px": title_run["advance_px"]},
-            "rows": rows, "layout": layout,
+            "rows": rows, "layout": layout, "local_row_layout": local_layout,
         }
     (out / "baseline.json").write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n",
                                        encoding="utf-8")
@@ -704,7 +721,7 @@ def cmd_render(args) -> int:
 
     encoder = encode_zh if args.injected else encode_stock
     title_bytes, title_missing = encoder(page["title"]["zh"], mapping)
-    title_run = run_text(title_bytes, fonts[4], patched)
+    title_run = run_text(title_bytes, fonts[TITLE_FONT], patched)
     rows, report = [], {"page": page["page"], "variant": args.variant,
                         "title": {"text": page["title"]["zh"]}, "rows": []}
     report["title"].update({
@@ -714,13 +731,12 @@ def cmd_render(args) -> int:
     })
     for entry in page["rows"]:
         buffer, missing = encoder(entry["zh"], mapping)
-        run = run_text(buffer, fonts[3], patched)
+        run = run_text(buffer, fonts[ROW_FONT], patched)
         codes = [int(e["code"], 16) for e in run["events"] if e["code"]]
         rows.append((entry["zh"], codes))
         span = entry.get("jp_bytes")
         report["rows"].append({
-            "key": entry.get("key", "synthetic"), "zh": entry["zh"],
-            "synthetic": entry.get("synthetic", False),
+            "key": entry.get("key", ""), "zh": entry["zh"],
             "en_text": entry.get("en_text"), "jp_text": entry.get("jp_text"),
             "bytes": buffer.hex(), "byte_len_with_nul": len(buffer) + 1,
             "original_span_bytes": len(span) + 1 if span else None,
@@ -730,10 +746,14 @@ def cmd_render(args) -> int:
             "over_budget": run["advance_px"] > TEXT_BUDGET,
             "invisible_chars": [e["code"] for e in run["events"] if not e["has_glyph"]],
         })
-    png, layout = render_page(c1, patched, fonts, 4, 3, [int(e["code"], 16)
+    png, layout = render_page(c1, patched, fonts, TITLE_FONT, ROW_FONT, [int(e["code"], 16)
                                                         for e in title_run["events"] if e["code"]], rows)
     (out / f"page_{args.variant}.png").write_bytes(png)
+    local_png, local_layout = render_row_local(c1, patched, fonts[ROW_FONT], rows[0][1]) if rows else (None, None)
+    if local_png:
+        (out / f"row_local_{args.variant}.png").write_bytes(local_png)
     report["layout"] = layout
+    report["local_row_layout"] = local_layout
     (out / f"render_{args.variant}.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(f"写出 {out / f'page_{args.variant}.png'}")
@@ -860,21 +880,25 @@ def cmd_render_real(args) -> int:
         run = run_text(label, font, c4)
         return [int(e["code"], 16) for e in run["events"] if e["code"]], run
 
-    title_codes, title_run = codes_at(page["title"]["slot_offset"], fonts[4])
+    title_codes, title_run = codes_at(page["title"]["slot_offset"], fonts[TITLE_FONT])
     rows, report = [], {"title": {"bytes": read_cstr(c1, page["title"]["slot_offset"]).hex(),
                                   "advance_px": title_run["advance_px"]}, "rows": []}
     for entry in page["rows"]:
-        codes, run = codes_at(entry["slot_offset"], fonts[3])
+        codes, run = codes_at(entry["slot_offset"], fonts[ROW_FONT])
         rows.append((entry["zh"], codes))
         report["rows"].append({"key": entry.get("key"), "bytes": read_cstr(c1, entry["slot_offset"]).hex(),
                                "advance_px": run["advance_px"], "budget_px": TEXT_BUDGET,
                                "over_budget": run["advance_px"] > TEXT_BUDGET,
                                "invisible": [e["code"] for e in run["events"] if not e["has_glyph"]]})
-    png, layout = render_page(c1, c4, fonts, 4, 3, title_codes, rows)
+    png, layout = render_page(c1, c4, fonts, TITLE_FONT, ROW_FONT, title_codes, rows)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     (out / "page_zh_real.png").write_bytes(png)
+    local_png, local_layout = render_row_local(c1, c4, fonts[ROW_FONT], rows[0][1]) if rows else (None, None)
+    if local_png:
+        (out / "row_local_zh_real.png").write_bytes(local_png)
     report["layout"] = layout
+    report["local_row_layout"] = local_layout
     report["title"]["text"] = decode_text(read_cstr(c1, page["title"]["slot_offset"]),
                                           {c: int(v, 0) for c, v in json.loads(
                                               Path(args.mapping).read_text(
@@ -902,19 +926,19 @@ def cmd_regress(args) -> int:
         run = run_text(buffer, font, data)
         return [int(e["code"], 16) for e in run["events"] if e["code"]], run["advance_px"]
 
-    title_codes, title_a = en_codes(page["title"]["en_text"], fonts[4], c4)
+    title_codes, title_a = en_codes(page["title"]["en_text"], fonts[TITLE_FONT], c4)
     rows, checks = [], []
     for entry in page["rows"]:
         if not entry.get("en_text"):
             continue
-        codes, advance = en_codes(entry["en_text"], fonts[3], c4)
+        codes, advance = en_codes(entry["en_text"], fonts[ROW_FONT], c4)
         rows.append((entry["en_text"], codes))
-        rows_after = en_codes(entry["en_text"], fonts_patched[3], patched)
+        rows_after = en_codes(entry["en_text"], fonts_patched[ROW_FONT], patched)
         checks.append({"key": entry.get("key"), "en": entry["en_text"],
                        "advance_before": advance, "advance_after": rows_after[1],
                        "unchanged": advance == rows_after[1] and codes == rows_after[0]})
-    png_before, _ = render_page(c1, c4, fonts, 4, 3, title_codes, rows)
-    png_after, _ = render_page(c1, patched, fonts_patched, 4, 3, title_codes, rows)
+    png_before, _ = render_page(c1, c4, fonts, TITLE_FONT, ROW_FONT, title_codes, rows)
+    png_after, _ = render_page(c1, patched, fonts_patched, TITLE_FONT, ROW_FONT, title_codes, rows)
 
     mapping = {c: int(v, 0) for c, v in
                json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
@@ -928,29 +952,18 @@ def cmd_regress(args) -> int:
                      + "試".encode("shift_jis"), fonts_patched[3], patched)
     invisible = [e for e in blank["events"] if not e["has_glyph"]]
 
-    # 长文本裁切：全部用词表内已可编码的字，20 字 * 16 px = 320 px > 240 px 预算
-    long_text = "显示语言设置背景色对比度系统语言频率背光"
-    long_bytes, long_missing = encode_zh(long_text, mapping)
-    long_run = run_text(long_bytes, fonts_patched[3], patched)
-    long_codes = [int(e["code"], 16) for e in long_run["events"] if e["code"]]
-    normal_pal = stock_palette(c1, 0x0A)
-    canvas = Canvas(PAGE_W, ROW_H, "#{:02x}{:02x}{:02x}".format(*normal_pal[15]))
-    clip = draw_run(canvas, patched, fonts_patched[3], long_codes, 4,
-                    (ROW_H - 21) // 2, TEXT_BUDGET, ROW_H, palette=normal_pal)
-    (Path(args.out) / "clip_long.png").write_bytes(canvas.png())
-
     # 改后固件的真实字节：英文页必须与原厂逐字节一致
     if args.patched_dir:
         pc1, pc4 = core.load_components(Path(args.patched_dir))
         pfonts = core.read_fonts(pc1, pc4)
-        ptitles, _ = en_codes(page["title"]["en_text"], pfonts[4], pc4)
-        prows = [(e["en_text"], en_codes(e["en_text"], pfonts[3], pc4)[0])
+        ptitles, _ = en_codes(page["title"]["en_text"], pfonts[TITLE_FONT], pc4)
+        prows = [(e["en_text"], en_codes(e["en_text"], pfonts[ROW_FONT], pc4)[0])
                  for e in page["rows"] if e.get("en_text")]
-        png_real, _ = render_page(pc1, pc4, pfonts, 4, 3, ptitles, prows)
+        png_real, _ = render_page(pc1, pc4, pfonts, TITLE_FONT, ROW_FONT, ptitles, prows)
         real = {"page_png_identical": png_real == png_before,
                 "rows": [{"key": e.get("key"), "en": e["en_text"],
-                          "advance_stock": en_codes(e["en_text"], fonts[3], c4)[1],
-                          "advance_patched": en_codes(e["en_text"], pfonts[3], pc4)[1]}
+                          "advance_stock": en_codes(e["en_text"], fonts[ROW_FONT], c4)[1],
+                          "advance_patched": en_codes(e["en_text"], pfonts[ROW_FONT], pc4)[1]}
                          for e in page["rows"] if e.get("en_text")]}
         real["all_unchanged"] = all(r["advance_stock"] == r["advance_patched"]
                                     for r in real["rows"])
@@ -966,11 +979,6 @@ def cmd_regress(args) -> int:
                           "advance_px": blank["advance_px"],
                           "invisible_events": invisible,
                           "behaviour": "查表返回 0 -> 贡献 0 宽度，字符消失且不留空隙"},
-        "clipping": {"text": long_text, "missing_chars": long_missing,
-                     "advance_px": long_run["advance_px"], "budget_px": TEXT_BUDGET,
-                     "clipped_px": clip["clipped_px"],
-                     "glyphs_drawn": sum(1 for g in clip["glyphs"] if g["painted"]),
-                     "glyphs_total": len(clip["glyphs"])},
     }
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -980,9 +988,6 @@ def cmd_regress(args) -> int:
           "| PNG 逐字节相同:", report["english_regression"]["page_png_identical"])
     print("缺字:", report["missing_glyph"]["behaviour"],
           f"总宽 {blank['advance_px']} px（缺字贡献 0）")
-    print(f"裁切: {long_run['advance_px']} px / 预算 {TEXT_BUDGET} px，"
-          f"裁掉 {clip['clipped_px']} 像素，完整绘制 {report['clipping']['glyphs_drawn']}"
-          f"/{report['clipping']['glyphs_total']} 字")
     return 0
 
 
@@ -994,14 +999,23 @@ def cmd_glyphsheet(args) -> int:
     mapping = {c: int(v, 0) for c, v in
                json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
     scale, pad = 4, 4
-    native = [core.encode_sjis(ch) for ch in "日設背光"]
-    cells = [(f"0x{core.encode_sjis(ch):04x}", core.glyph_raster(fonts[3], c4,
-                                                                  core.encode_sjis(ch)))
-             for ch in "日設背光"]
-    cells += [(f"0x{mapping[ch]:04x}", core.glyph_raster(fonts_patched[3], patched, mapping[ch]))
-              for ch in args.chars]
+    spec = load_spec(Path(args.spec))
+    page = resolve_spec(spec, c1)
+    chars = args.chars or wordlist_hanzi(page)
+    cells = []
+    for char in chars:
+        stock_code = core.encode_sjis(char)
+        if stock_code is not None:
+            stock_glyph = core.glyph_raster(fonts[ROW_FONT], c4, stock_code)
+            if stock_glyph:
+                cells.append((f"{char} stock 0x{stock_code:04x}", stock_glyph))
+        code = mapping.get(char)
+        if code is not None:
+            glyph = core.glyph_raster(fonts_patched[ROW_FONT], patched, code)
+            if glyph:
+                cells.append((f"{char} zh 0x{code:04x}", glyph))
     width = max(len(r[0]) for _, r in cells if r)
-    height = fonts[3]["line_height"]
+    height = fonts[ROW_FONT]["line_height"]
     canvas = Canvas(len(cells) * (width * scale + pad * 2) + pad,
                     height * scale + pad * 2 + 14, "#101010")
     canvas.fill(0, 0, canvas.width, 14, "#202020")
@@ -1031,7 +1045,6 @@ def main() -> int:
     common.add_argument("--out", default="build/zh")
 
     command = commands.add_parser("analyze", parents=[common])
-    command.add_argument("--require", nargs="*", default=["设", "显", "频"])
     command.set_defaults(run=cmd_analyze)
 
     command = commands.add_parser("baseline", parents=[common])
@@ -1039,7 +1052,7 @@ def main() -> int:
 
     command = commands.add_parser("inject", parents=[common])
     command.add_argument("--font", default="assets/fonts/NotoSansSC-Regular.otf")
-    command.add_argument("--fonts", type=int, nargs="+", default=[3, 4])
+    command.add_argument("--fonts", type=int, nargs="+", default=[0, 3, 4])
     command.add_argument("--mapping", default="")
     command.set_defaults(run=cmd_inject)
 

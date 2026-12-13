@@ -22,7 +22,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--c1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
     ap.add_argument("--c4", type=Path, default=ROOT / "build/zh/component4.patched.bin")
-    ap.add_argument("--row-font", type=int, default=3)
+    ap.add_argument("--row-font", type=int, default=0, help="font index for the title and menu rows")
     ap.add_argument(
         "--ghidra",
         type=Path,
@@ -36,9 +36,11 @@ def main():
     args = ap.parse_args()
     c1 = args.c1.read_bytes()
     patch = json.loads((ROOT / "build/zh/patch.json").read_text())
-    entries = [x for x in patch["entries"] if not x.get("synthetic")]
-    if len(entries) != 7:
-        raise SystemExit(f"expected 7 real patched strings, got {len(entries)}")
+    entries = [x for x in patch["entries"]
+               if not x.get("synthetic") and x["key"] != "set.display.item"]
+    entries.sort(key=lambda x: (x["key"] != "title", x["slot_offset"]))
+    if not entries or entries[0]["key"] != "title":
+        raise SystemExit("patch has no page title")
     rows = []
     expected = []
     c4 = args.c4.read_bytes()
@@ -55,7 +57,7 @@ def main():
         if len(raw) > 64:
             raise SystemExit("label exceeds staging buffer")
         rows.append(raw + b"\0" * (64 - len(raw)))
-        fi = 4 if len(expected) == 0 else args.row_font
+        fi = args.row_font
         expected.append(proto.run_text(raw, fonts[fi], c4, mode=1)["advance_px"])
     out = ROOT / "build/zh/p1-measure-input.bin"
     out.write_bytes(b"".join(rows))
@@ -85,6 +87,7 @@ def main():
             str(out),
             str(args.c4),
             str(args.row_font),
+            str(len(entries)),
         ]
         run = subprocess.run(
             cmd, cwd=ROOT, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT
@@ -105,13 +108,13 @@ def main():
     print("Ghidra PCode advances:", actual)
     if (
         run.returncode
-        or len(matches) != 7
+        or len(matches) != len(entries)
         or actual != expected
         or any(x[2] != "true" or x[3] != "fff122ee" or x[1] != x[4] for x in matches)
     ):
         print(run.stdout[-5000:], file=sys.stderr)
         raise SystemExit("PCode and Python expected results differ")
-    print("PASS: all seven PCode advances match")
+    print(f"PASS: all {len(entries)} PCode advances match (title plus real menu rows)")
 
 
 if __name__ == "__main__":

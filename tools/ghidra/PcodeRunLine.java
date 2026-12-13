@@ -33,7 +33,7 @@ public class PcodeRunLine extends GhidraScript {
     @Override
     public void run() throws Exception {
         String[] a = getScriptArgs();
-        int ramp = Integer.decode(a[0]);
+        int defaultRamp = Integer.decode(a[0]);
         String outPath = a[1];
         String spec = a[2];
 
@@ -71,6 +71,7 @@ public class PcodeRunLine extends GhidraScript {
                 int stride = Integer.decode(f[3]);
                 int top = Integer.decode(f[4]);
                 int x = Integer.decode(f[5]);
+                int ramp = f.length > 6 ? Integer.decode(f[6]) : defaultRamp;
 
                 // 字形像素按 64 KiB 页铺入
                 int pageBase = off & ~0xFFFF;

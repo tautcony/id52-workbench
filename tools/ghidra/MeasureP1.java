@@ -16,6 +16,7 @@ public class MeasureP1 extends GhidraScript {
         byte[] labels = Files.readAllBytes(Paths.get(args[1]));
         byte[] c4 = Files.readAllBytes(Paths.get(args[2]));
         int rowFont = Integer.decode(args[3]);
+        int count = Integer.decode(args[4]);
         EmulatorHelper emu = new EmulatorHelper(currentProgram);
         try {
             emu.writeMemory(toAddr(STOP), new byte[] {0x2e, (byte) 0xfe});
@@ -40,7 +41,7 @@ public class MeasureP1 extends GhidraScript {
                 emu.writeMemory(toAddr(0xFFE4D010L + i * 24), record);
             }
 
-            for (int i = 0; i < 7; i++) {
+            for (int i = 0; i < count; i++) {
                 int offset = i * 64;
                 int length = 0;
                 while (length < 64 && labels[offset + length] != 0) {
@@ -53,8 +54,7 @@ public class MeasureP1 extends GhidraScript {
                 emu.writeRegister("R6", 0);
                 emu.writeRegister("R10", length);
                 emu.writeRegister("R9", IN);
-                // title uses font record 4; list rows use rowFont.
-                emu.writeRegister("R11", i == 0 ? 4 : rowFont);
+                emu.writeRegister("R11", rowFont);
                 emu.writeRegister("R13", 0);
                 emu.writeRegister("R7", 0);
                 emu.writeRegister("R8", 0);

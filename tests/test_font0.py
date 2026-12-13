@@ -34,7 +34,7 @@ class Font0InjectionTests(unittest.TestCase):
         chars = zh.wordlist_hanzi(page)
         cls.chars = chars
         cls.patched, cls.record = zh.inject(
-            chars, [cls.fonts[i] for i in (3, 4, 0)], cls.c4, str(FONT),
+            chars, [cls.fonts[i] for i in (0, 3, 4)], cls.c4, str(FONT),
             existing_mapping=cls.old_mapping)
 
     def test_two_bit_packing_is_row_padded_and_compact(self):
@@ -46,7 +46,12 @@ class Font0InjectionTests(unittest.TestCase):
         self.assertEqual(self.record["mapping"],
                          {char: f"0x{code:04x}" for char, code in self.old_mapping.items()})
         self.assertEqual(set(self.record["mapping"]), set(self.chars))
-        self.assertEqual(len(set(self.record["mapping"].values())), 17)
+        for char in self.chars:
+            self.assertEqual(set(self.record["records"][char]), {0, 3, 4})
+            slot = self.record["mapping"][char]
+            self.assertEqual({entry["slot"] for entry in self.record["records"][char].values()},
+                             {slot})
+        self.assertEqual(len(set(self.record["mapping"].values())), len(self.record["mapping"]))
         for char, code in self.old_mapping.items():
             self.assertEqual(self.record["mapping"][char], f"0x{code:04x}")
         expected = 0
@@ -77,25 +82,37 @@ class Font0InjectionTests(unittest.TestCase):
                 self.assertGreaterEqual(start, zh.GLYPH_ALLOC)
                 self.assertLessEqual(start + bitmap_bytes, 0xEFFFF0)
 
-    def test_seven_actual_display_labels_have_glyphs_in_all_three_fonts(self):
+    def test_each_chinese_character_uses_one_mapping_across_font_resources(self):
         page = zh.resolve_spec(zh.load_spec(ROOT / "wordlists" / "zh_cn_display.json"), self.c1)
-        labels = [page["title"], page["list_item"], *page["rows"][:5]]
-        self.assertEqual(len(labels), 7)
+        labels = [page["title"], page["list_item"], *page["rows"]]
         fonts = core.read_fonts(self.c1, self.patched)
+        code_owners = {}
         for label in labels:
             for char in label["zh"]:
-                if ord(char) < 0x80:
+                if not zh.is_hanzi(char):
                     continue
-                code = self.old_mapping.get(char, core.encode_sjis(char))
-                self.assertIsNotNone(code, f"{label.get('key')}: {char} has no firmware code")
+                self.assertIn(char, self.record["mapping"], label.get("key"))
+                code = int(self.record["mapping"][char], 0)
+                code_owners.setdefault(code, set()).add(char)
                 for font_id in (0, 3, 4):
+                    original = zh.descriptor(self.fonts[font_id], self.c4, code)
+                    self.assertEqual(original, (0, 0, 0, 0, 0),
+                                     f"{char} 0x{code:04x} overwrites a factory descriptor in font {font_id}")
+                    desc = zh.descriptor(fonts[font_id], self.patched, code)
+                    self.assertIsNotNone(desc, f"{label.get('key')}: {char} font {font_id}")
+                    width, top, bottom, height, pointer = desc
+                    self.assertGreater(width, 0, f"{char} font {font_id}")
+                    self.assertGreater(height, 0, f"{char} font {font_id}")
+                    self.assertEqual(top + bottom + height, fonts[font_id]["line_height"])
+                    self.assertNotEqual(pointer, 0, f"{char} font {font_id}")
                     glyph = core.glyph_of(fonts[font_id], self.patched, code)
-                    self.assertIsNotNone(glyph, f"{label.get('key')}: {char} font {font_id}")
                     self.assertFalse(glyph["empty"], f"{label.get('key')}: {char} font {font_id}")
+        self.assertTrue(code_owners)
+        self.assertTrue(all(len(chars) == 1 for chars in code_owners.values()))
 
     def test_original_font3_and_font4_glyphs_are_unchanged(self):
         page = zh.resolve_spec(zh.load_spec(ROOT / "wordlists" / "zh_cn_display.json"), self.c1)
-        labels = [page["title"], page["list_item"], *page["rows"][:5]]
+        labels = [page["title"], page["list_item"], *page["rows"]]
         for label in labels:
             for char in label["zh"]:
                 code = core.encode_sjis(char)

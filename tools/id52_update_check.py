@@ -140,8 +140,9 @@ def main() -> int:
     ap.add_argument("--stock", type=Path, default=STOCK)
     ap.add_argument("--candidate", type=Path, default=CANDIDATE)
     ap.add_argument("--resources", type=Path,
-                    help="optional complete patched component4.bin, e.g. build/p1_font0/component4.patched.bin")
-    ap.add_argument("--glyph-map", type=Path, default=ROOT / "build/p1_font0/glyphs.json",
+                    default=ROOT / "build/zh/component4.patched.bin",
+                    help="complete patched component4.bin (default: main prototype artifact)")
+    ap.add_argument("--glyph-map", type=Path, default=ROOT / "build/zh/glyphs.json",
                     help="glyph mapping/metrics JSON used to verify font-0 code compatibility")
     ap.add_argument("--prototype-glyph-map", type=Path, default=ROOT / "build/zh/glyphs.json",
                     help="prototype code map that font-0 mapping must match")
@@ -200,6 +201,7 @@ def main() -> int:
     negative_recovery, _ = apply_update(
         false_same_version_state, installed_versions, stock_state, stock_meta["header_versions"])
     install_sectors = changed_sectors(stock_state[3], simulated_installed[3], 0x20000, 0xF00000)
+    candidate_sectors = changed_sectors(stock_state[3], candidate_images[3], 0x20000, 0xF00000)
     rollback_sectors = changed_sectors(simulated_installed[3], recovered_state[3], 0x20000, 0xF00000)
     install_boot_audit = (simulated_installed[0][0x5444F:0x5445F] == simulated_installed[3][0xEFFFF0:0xF00000]
                           and simulated_installed[0][0x54460:0x54470] == simulated_installed[3][0x1FFF0:0x20000])
@@ -227,6 +229,8 @@ def main() -> int:
             "install_boot_bank1_markers_match": simulated_installed[0][0x5444F:0x5445F] == simulated_installed[3][0xEFFFF0:0xF00000],
             "install_bank1_sectors_written": len(install_sectors),
             "install_bank1_sector_indices": install_sectors,
+            "install_bank1_sectors_match_candidate": install_sectors == candidate_sectors,
+            "candidate_bank1_sector_indices": candidate_sectors,
             "install_static_boot_audit_passes": install_boot_audit,
             "font0_resource": font0_info,
             "sub_cpu_preserved": stock["component2.bin"] == cand_images["component2.bin"],
@@ -254,6 +258,7 @@ def main() -> int:
             and report["current_result"]["version_floor_passes"]
             and proposal["codec_roundtrip_exact"] and proposal["install_selects_bank1"]
             and proposal["install_state_equals_candidate"] and proposal["install_boot_bank1_markers_match"]
+            and proposal["install_bank1_sectors_match_candidate"]
             and (proposal["install_bank1_sectors_written"] > 0 if args.resources
                  else proposal["install_bank1_sectors_written"] == 4)
             and proposal["install_static_boot_audit_passes"]

@@ -1,0 +1,126 @@
+{
+  "schema": "id52-menu-screen-reference-v1",
+  "page": "set.time_set",
+  "purpose": "Stock menu layout and source-string reference for QA; Chinese fields are proposed translations, not stock firmware text.",
+  "source": {
+    "manufacturer": "Icom Inc.",
+    "manual": "ID-52A PLUS / ID-52E PLUS Basic Manual",
+    "url": "https://www.icomeurope.com/wp-content/uploads/2024/07/ID-52PLUS_A_E_ENG_BM_0.pdf",
+    "pdf_page": 35,
+    "printed_page": 22,
+    "extracted_image": "build/inventory/basic-ui-001.png",
+    "image_size_px": [320, 280],
+    "image_notes": "TIME SET (1/1); Date/Time, GPS Time Correct, UTC Offset, Auto Power OFF; Auto Power OFF selected; right chevron on each row."
+  },
+  "firmware": {
+    "model_version": "ID-52E 1.27",
+    "file": "build/127/component1.bin",
+    "runtime_base": "0xFFE00000",
+    "title": {
+      "en": "TIME SET",
+      "en_file_offset": "0x550fc",
+      "en_pointer_word": "0x275d4",
+      "jp": "時間設定",
+      "jp_file_offset": "0x5510f",
+      "jp_pointer_word": "0x275e0"
+    },
+    "parent_menu_item": {
+      "en": "Time Set",
+      "en_file_offset": "0x55105",
+      "en_pointer_word": "0x275d8",
+      "jp": "時間設定",
+      "jp_file_offset": "0x55118",
+      "jp_pointer_word": "0x275e4"
+    }
+  },
+  "screen": {
+    "width_px": 320,
+    "height_px": 280,
+    "header_rect": [0, 0, 319, 39],
+    "title_ink_origin_xy": [5, 9],
+    "page_counter": {
+      "text": "1/1",
+      "rect_approx": [291, 23, 313, 35]
+    },
+    "row_height_px": 40,
+    "rows_per_viewport": 6,
+    "scrollbar_visible": false,
+    "selected_row_index_1_based": 4,
+    "selection_rect": [3, 161, 317, 198],
+    "text_origin_x_px": 5,
+    "right_chevron_rects_approx": [
+      [300, 57, 312, 66],
+      [300, 97, 312, 106],
+      [300, 137, 312, 146],
+      [300, 177, 312, 186]
+    ],
+    "row_rects": [
+      [0, 40, 319, 79],
+      [0, 80, 319, 119],
+      [0, 120, 319, 159],
+      [0, 160, 319, 199]
+    ],
+    "text_ink_bboxes_approx": [
+      [8, 50, 102, 69],
+      [7, 89, 236, 109],
+      [8, 128, 151, 149],
+      [5, 169, 150, 189]
+    ],
+    "bottom_blank_rect": [0, 200, 319, 279]
+  },
+  "items": [
+    {
+      "key": "time_set.date_time",
+      "en": "Date/Time",
+      "en_file_offset": "0x5512c",
+      "en_pointer_word": "0x275f8",
+      "jp": "日時設定",
+      "jp_file_offset": "0x55136",
+      "jp_pointer_word": "0x27600",
+      "zh_simulated": "日期/时间",
+      "row_rect": [0, 40, 319, 79],
+      "arrow": true,
+      "selected_in_reference_image": false
+    },
+    {
+      "key": "time_set.gps_time_correct",
+      "en": "GPS Time Correct",
+      "en_file_offset": "0x57f45",
+      "en_pointer_word": "0x2ebd0",
+      "jp": "GPS時刻補正",
+      "jp_file_offset": "0x57f56",
+      "jp_pointer_word": "0x2ebdc",
+      "zh_simulated": "GPS 时间校正",
+      "row_rect": [0, 80, 319, 119],
+      "arrow": true,
+      "selected_in_reference_image": false
+    },
+    {
+      "key": "time_set.utc_offset",
+      "en": "UTC Offset",
+      "en_file_offset": "0x57f62",
+      "en_pointer_word": "0x2ec14",
+      "jp": "UTCオフセット",
+      "jp_file_offset": "0x57f6d",
+      "jp_pointer_word": "0x2ec20",
+      "zh_simulated": "UTC 时差",
+      "additional_jp_pointer_reference": "0x2fbcc",
+      "row_rect": [0, 120, 319, 159],
+      "arrow": true,
+      "selected_in_reference_image": false
+    },
+    {
+      "key": "time_set.auto_power_off",
+      "en": "Auto Power OFF",
+      "en_file_offset": "0x57f7b",
+      "en_pointer_word": "0x2ec58",
+      "jp": "オートパワーオフ",
+      "jp_file_offset": "0x57f8a",
+      "jp_pointer_word": "0x2ec64",
+      "zh_simulated": "自动关机",
+      "row_rect": [0, 160, 319, 199],
+      "arrow": true,
+      "selected_in_reference_image": true
+    }
+  ]
+}
