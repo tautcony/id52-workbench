@@ -23,7 +23,7 @@ public class MeasureP1 extends GhidraScript {
             emu.setBreakpoint(toAddr(0xFFF122EEL));
             emu.writeMemory(toAddr(0x05000000L), c4);
 
-            // c1 patch image stores >BBBBHHHHIII; firmware PCode reads native RX:LE.
+            // PCode reads the font directory in RX little-endian order.
             for (int i = 0; i < 9; i++) {
                 int offset = 0x4d010 + i * 24;
                 byte[] record = new byte[24];

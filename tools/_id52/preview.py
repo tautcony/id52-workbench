@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""ID-52 简体中文菜单离线原型：SET > Display 单页链路验证。
-
-链路：菜单项 -> 语言分支 -> 字符编码 -> 字形索引/字库 -> 绘制与裁切
-
-本脚本只做离线验证，不刷机、不修改原厂 52E127.dat；verify-only 的 .dat 仅用于容器回读校验。
-解包/装包仍由 tools/id52_unpack.py 与 tools/id52_pack.py 负责。
-"""
+"""复现 SET > Display 首屏的原厂渲染、中文预览和离线回读。"""
 
 from __future__ import annotations
 
@@ -13,30 +7,45 @@ import argparse
 import hashlib
 import json
 import struct
+import subprocess
 import sys
 import zlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import id52_dat as core  # noqa: E402  同目录的容器/字库基础实现
+from . import dat as core
+from .dat import COMPONENT1_BASE as BASE, RESOURCE_BASE as RESOURCE_BASE
+from .text import (
+    GLYPH_ALLOC as GLYPH_ALLOC,
+    GLYPH_RECORD as GLYPH_RECORD,
+    USER_AREA as USER_AREA,
+    decode_next as decode_next,
+    decode_text as decode_text,
+    descriptor as descriptor,
+    encode_stock,
+    encode_zh as encode_zh,
+    free_slots as free_slots,
+    inject as inject,
+    is_hanzi as is_hanzi,
+    is_lead_byte as is_lead_byte,
+    rasterize as rasterize,
+    reference_metrics as reference_metrics,
+    run_text as run_text,
+    zh_descriptor_pointer as zh_descriptor_pointer,
+)
+from .display.layout import (
+    PAGE_H as PAGE_H,
+    PAGE_W as PAGE_W,
+    ROW_LOCAL_BOTTOM as ROW_LOCAL_BOTTOM,
+    ROW_LOCAL_RIGHT as ROW_LOCAL_RIGHT,
+    ROW_LOCAL_X as ROW_LOCAL_X,
+    ROW_LOCAL_Y as ROW_LOCAL_Y,
+    ROW_TEXT_ROLE as ROW_TEXT_ROLE,
+    TEXT_BUDGET as TEXT_BUDGET,
+)
 
-# ------------------------------------------------------------------ 常量
-BASE = 0xFFE00000                     # component1 映射基址
-RESOURCE_BASE = 0x05000000            # component4 指针基址
 FONT_DIRECTORY = core.FONT_DIRECTORY  # 0x4D010
-GLYPH_RECORD = core.GLYPH_RECORD      # >BBBBI
 GLYPH_PIXELS = (0x33F8F8, 0xCCD294)   # 原厂字模像素区（已排满，无空洞）
-GLYPH_ALLOC = 0xD3808C                # IMAGE_TABLE.stop，紧跟图片表后的 0xFF 空洞
-USER_AREA = 0xE040                    # JIS 外字区起点，也是字体记录里的第三段区间
-
-# 原厂无图标列表行局部文字矩形；绝对屏幕位置还要叠加调用者父矩形。
-PAGE_W, PAGE_H = 320, 280
-# 0x579: (4,2,299,35)，端点闭区间。仅局部坐标由原厂矩形表直接证明。
-ROW_TEXT_ROLE = 0x579
-ROW_LOCAL_X, ROW_LOCAL_Y = 4, 2
-ROW_LOCAL_RIGHT, ROW_LOCAL_BOTTOM = 299, 35
-TEXT_BUDGET = ROW_LOCAL_RIGHT - ROW_LOCAL_X + 1
 # 手册同尺寸原厂菜单截图：标题栏 0..39，列表首行 y=40，行距 40。
 ROW_TOP, ROW_PITCH, ROW_H = 40, 40, 40
 HEADER_H = 40
@@ -63,75 +72,6 @@ ANCHORS = {
 }
 
 
-# ------------------------------------------------------------------ 固件行为模型
-def is_lead_byte(byte: int) -> bool:
-    """0xffe98051 判定：0x81..0x9F 或 0xE0..0xEF 为双字节前导。"""
-    return 0x81 <= byte <= 0x9F or 0xE0 <= byte < 0xF0
-
-
-def decode_next(buffer: bytes, index: int, mode: int = 1) -> tuple[int | None, int]:
-    """0xfff10f3a 字符解码。返回 (码值, 消耗字节数)。
-
-    mode != 0 为直通分支（日文/俄文显示分支走的路径）：双字节不做任何区间校验，
-    直接 (lead << 8) | trail。mode == 0 会把双字节统一折成 0x81AC，并对单字节
-    做 A1..DF -> 5F、5C -> A0 的映射。
-    """
-    if index >= len(buffer):
-        return None, 0
-    byte = buffer[index]
-    if not is_lead_byte(byte):
-        value = byte
-        if mode == 0 and 0xA1 <= byte <= 0xDF:
-            value = 0x5F
-        elif mode == 0 and byte == 0x5C:
-            value = 0xA0
-        return value, 1
-    if index + 1 >= len(buffer):
-        return None, 0                      # 结尾孤立的前导字节：解码器返回 0 字节
-    if mode == 0:
-        return 0x81AC, 2
-    return (byte << 8) | buffer[index + 1], 2
-
-
-def descriptor(font: dict, c4: bytes, code: int):
-    """0xfff120a8 字形描述符查表：返回 (width, top, bottom, height, pointer)。"""
-    for lo, hi, start in font["groups"]:
-        if lo <= code <= hi:
-            return GLYPH_RECORD.unpack_from(c4, start + (code - lo) * GLYPH_RECORD.size)
-    return None
-
-
-def zh_descriptor_pointer(font: dict, c4: bytes, code: int) -> int:
-    """该码位的字形指针；无该区间时返回 0。"""
-    desc = descriptor(font, c4, code)
-    return desc[4] if desc else 0
-
-
-def run_text(buffer: bytes, font: dict, c4: bytes, mode: int = 1) -> dict:
-    """0xfff122a3 测量循环：逐字符查表累加描述符首字节（宽度）。
-
-    缺字形时查表返回 0，该字符贡献 0 宽度——不占位、不报错、不留白。
-    """
-    events, index, advance = [], 0, 0
-    while index < len(buffer):
-        code, used = decode_next(buffer, index, mode)
-        if used == 0:
-            break
-        desc = descriptor(font, c4, code) if code is not None else None
-        width = desc[0] if desc else 0
-        events.append({
-            "index": index,
-            "bytes": buffer[index:index + used].hex(),
-            "code": None if code is None else f"0x{code:04x}",
-            "width_px": width,
-            "has_glyph": bool(desc and desc[4]),
-        })
-        advance += width
-        index += used
-    return {"advance_px": advance, "events": events, "consumed": index}
-
-
-# ------------------------------------------------------------------ 页面规格
 @dataclass
 class Row:
     key: str
@@ -211,67 +151,10 @@ def resolve_spec(spec: dict, c1: bytes) -> dict:
     return resolved
 
 
-# ------------------------------------------------------------------ 编码
-def is_hanzi(char: str) -> bool:
-    """中文词表里的汉字；标点、拉丁字母与数字仍走原有编码。"""
-    codepoint = ord(char)
-    return (0x3400 <= codepoint <= 0x4DBF or 0x4E00 <= codepoint <= 0x9FFF
-            or 0xF900 <= codepoint <= 0xFAFF or 0x20000 <= codepoint <= 0x2FA1F)
-
-
 def wordlist_hanzi(page: dict) -> list[str]:
     return sorted({ch for entry in page_items(page) for ch in entry["zh"] if is_hanzi(ch)})
 
 
-def encode_zh(text: str, mapping: dict[str, int]) -> tuple[bytes, list[str]]:
-    """按映射把中文编码成固件可解码的字节流；返回 (字节, 无法编码的字符)。"""
-    out, missing = bytearray(), []
-    for char in text:
-        if char in mapping:
-            code = mapping[char]
-            out += bytes((code >> 8, code & 0xFF))
-            continue
-        if is_hanzi(char):
-            missing.append(char)
-            continue
-        try:
-            out += char.encode("shift_jis")
-        except UnicodeEncodeError:
-            missing.append(char)
-    return bytes(out), missing
-
-
-def decode_text(buffer: bytes, mapping: dict[str, int] | None = None) -> str:
-    """按固件路径把字节流还原成文本：私有码位用映射反查，其余按 SJIS 逐字符解码。"""
-    reverse = {code: char for char, code in (mapping or {}).items()}
-    out, index = [], 0
-    while index < len(buffer):
-        code, used = decode_next(buffer, index)
-        if used == 0:
-            break
-        if code in reverse:
-            out.append(reverse[code])
-        else:
-            try:
-                out.append(buffer[index:index + used].decode("shift_jis"))
-            except UnicodeDecodeError:
-                out.append("\ufffd")
-        index += used
-    return "".join(out)
-
-
-def encode_stock(text: str, mapping: dict | None = None) -> tuple[bytes, list[str]]:
-    """不注入字形时的最佳努力：SJIS 能编的保留，编不了的直接丢弃。"""
-    out, dropped = bytearray(), []
-    for char in text:
-        try:
-            out += char.encode("shift_jis")
-        except UnicodeEncodeError:
-            dropped.append(char)
-    return bytes(out), dropped
-
-
-# ------------------------------------------------------------------ 画布 / PNG
 class Canvas:
     def __init__(self, width: int, height: int, background: str):
         self.width, self.height = width, height
@@ -339,10 +222,7 @@ def stock_image(c1: bytes, c4: bytes, role: int) -> tuple[int, int, bytes]:
 
 def row_text_rect(c1: bytes, parent_x: int, parent_y: int,
                   role: int = ROW_TEXT_ROLE) -> tuple[int, int, int, int]:
-    """返回原厂列表文字矩形的绝对 (x,y,width,height)。
-
-    父矩形原点由调用者提供；矩形表只证明局部坐标，避免把它误当屏幕坐标。
-    """
+    """将固件矩形表中的局部坐标叠加到父矩形原点。"""
     x0, y0, x1, y1 = struct.unpack_from(">4h", c1, UI_RECT_TABLE + role * 8)
     return parent_x + x0, parent_y + y0, x1 - x0 + 1, y1 - y0 + 1
 
@@ -409,9 +289,8 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
 def render_page(c1: bytes, c4: bytes, fonts: list[dict], title_font: int, row_font: int,
                 title_codes: list[int], rows: list[tuple[str, list[int]]],
                 selected: int = 0) -> tuple[bytes, dict]:
-    from stock_menu import render_stock_menu
-    # Firmware inventory confirms 24 SET > Display root entries and the stock
-    # viewport shows six rows; this first-page prototype therefore represents 1/4.
+    from .display.stock_menu import render_stock_menu
+    # The 24 Display entries occupy four pages of six rows.
     counter = [int(event["code"], 16) for event in run_text(
         b"1/4", fonts[PAGE_COUNTER_FONT], c4)["events"] if event["code"]]
     return render_stock_menu(c1, c4, fonts, title_codes, rows,
@@ -435,177 +314,6 @@ def render_row_local(c1: bytes, c4: bytes, font: dict, codes: list[int]) -> tupl
     }
 
 
-# ------------------------------------------------------------------ 字形注入
-def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
-              fill: float = 0.98, contrast: tuple[float, float] = (0.30, 0.52),
-              pixel_format: str = "gray4") -> dict:
-    """把字符栅格化成固件 2bpp 或 4bpp 点阵，高位优先，0=墨、满量程=底。
-
-    以“国”的墨迹框作为对齐基准：Noto CJK 的 ascent+descent 远大于表意字面框，
-    直接按行高度裁会整体缩小约 25%。先把“国”缩放到恰好等于单元格，再用同一
-    变换排其他字，才能与固件字形的字面大小、基线一致。
-      fill     —— 微调字面填充率；
-      contrast —— 抬高对比度，压掉中间灰，逼近原厂二进制的观感。
-    """
-    from PIL import Image, ImageDraw, ImageFont
-
-    chosen, best = 12, None
-    for size in range(10, 30):
-        box = ImageFont.truetype(font_path, size).getbbox("国")
-        delta = abs((box[3] - box[1]) - height)
-        if best is None or delta < best:
-            chosen, best = size, delta
-    size = chosen * oversample
-    font = ImageFont.truetype(font_path, size)
-    ref = font.getbbox("国")
-    pad = abs(ref[0]) + abs(ref[1]) + 8
-    canvas = Image.new("L", (ref[2] - ref[0] + 2 * pad, ref[3] - ref[1] + 2 * pad), 0)
-    ImageDraw.Draw(canvas).text((pad - ref[0], pad - ref[1]), char, font=font,
-                                fill=255, anchor="la")
-    ink_w, ink_h = ref[2] - ref[0], ref[3] - ref[1]
-    crop_w, crop_h = ink_w / fill, ink_h / fill
-    left = pad + (ink_w - crop_w) / 2
-    top = pad + (ink_h - crop_h) / 2
-    image = canvas.crop((left, top, left + crop_w, top + crop_h)).resize(
-        (width, height), Image.LANCZOS)
-
-    if pixel_format not in ("gray2", "gray4"):
-        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
-    bits = 2 if pixel_format == "gray2" else 4
-    levels = (1 << bits) - 1
-    low, span = contrast
-    values = []
-    for y in range(height):
-        for x in range(width):
-            alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
-            values.append(levels - min(levels, max(0, round(alpha * levels))))
-    rows = [values[y * width:(y + 1) * width] for y in range(height)]
-    packed = bytearray()
-    per_byte = 8 // bits
-    for row in rows:
-        for x in range(0, width, per_byte):
-            byte = 0
-            for slot in range(per_byte):
-                pixel = row[x + slot] if x + slot < width else levels
-                byte |= pixel << (8 - bits * (slot + 1))
-            packed.append(byte)
-    ink = sum(1 for level in values if level < 8)
-    return {"bitmap": bytes(packed), "ink_px": ink, "source_size_px": chosen,
-            "rows": rows, "pixel_format": pixel_format}
-
-
-def reference_metrics(font: dict, c4: bytes) -> tuple[int, int, int]:
-    """取同字体里现成汉字的 (width, top, height)，作为注入字形的单元格。"""
-    heights = {}
-    for char in "日設背光":
-        code = core.encode_sjis(char)
-        if code is None:
-            continue
-        desc = descriptor(font, c4, code)
-        if not desc or not desc[4]:
-            continue
-        widths, top, bottom, height = desc[0], desc[1], desc[2], desc[3]
-        heights[(widths, top, height)] = heights.get((widths, top, height), 0) + 1
-    if not heights:
-        raise ValueError("字体中找不到可用于对齐的参考汉字")
-    return max(heights.items(), key=lambda kv: kv[1])[0]
-
-
-def free_slots(font: dict, c4: bytes, limit: int | None = 64) -> list[int]:
-    """筛选非标准尾字节的候选空槽。仍需逐条验证菜单控制码和输入冲突。"""
-    for lo, hi, start in font["groups"]:
-        if lo == USER_AREA:
-            slots = []
-            for index in range(hi - lo + 1):
-                code = lo + index
-                trail = code & 0xFF
-                if 0x40 <= trail <= 0xFC:
-                    continue
-                if trail in (0x00, 0x0A, 0x0D, 0xFF):
-                    continue
-                width, top, bottom, height, pointer = GLYPH_RECORD.unpack_from(
-                    c4, start + index * 8)
-                if pointer == 0 and width == 0 and height == 0:
-                    slots.append(code)
-            return slots if limit is None else slots[:limit]
-    raise ValueError("字体中找不到 0xE040 外字区")
-
-
-def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
-           existing_mapping: dict[str, int] | None = None) -> tuple[bytes, dict]:
-    """把字符写入各字体的空槽与空闲像素区。返回 (patched c4, 记录)。"""
-    patched = bytearray(c4)
-    candidates = [set(free_slots(font, c4, limit=None)) for font in fonts]
-    shared = sorted(set.intersection(*candidates))
-    # 复用已分配的码位。新增码位避开控制字节，也不复用旧词表暂时未用的码。
-    previous = existing_mapping or {}
-    reserved = set(previous.values())
-    if len(reserved) != len(previous):
-        raise ValueError("已有映射含重复码位")
-    unavailable = sorted(reserved.difference(shared))
-    if unavailable:
-        raise ValueError("已有码位不在所有目标字体的空槽交集中: " +
-                         ", ".join(f"0x{code:04x}" for code in unavailable))
-    available = [code for code in shared if (code & 0xff) >= 0x20 and code not in reserved]
-    new_chars = [char for char in chars if char not in previous]
-    if len(available) < len(new_chars):
-        raise ValueError(f"共用空槽不足：需新增 {len(new_chars)} 字，可用 {len(available)} 个")
-    mapping = {char: previous[char] for char in chars if char in previous}
-    mapping.update(zip(new_chars, available))
-
-    if patched[GLYPH_ALLOC:GLYPH_ALLOC + 4096] != b"\xff" * 4096:
-        raise ValueError(f"注入区 0x{GLYPH_ALLOC:x} 不是已擦除的 0xFF 空间")
-
-    cursor = GLYPH_ALLOC
-    allocation_end = 0xEFFFF0  # Bank 1 marker sector is reserved.
-    records, total = {}, 0
-    for font in fonts:
-        width, top, height = reference_metrics(font, c4)
-        for char in chars:
-            pixel_format = font["pixel_format"]
-            raster = rasterize(char, font_path, width, height, pixel_format=pixel_format)
-            start = cursor + (4 - cursor % 4) % 4          # 4 字节对齐
-            expected_bytes = ((width * (2 if pixel_format == "gray2" else 4) + 7) // 8) * height
-            if len(raster["bitmap"]) != expected_bytes:
-                raise ValueError(f"{char} font {font['index']}: 点阵长度不符")
-            if start < GLYPH_ALLOC or start + len(raster["bitmap"]) > allocation_end:
-                raise ValueError(f"{char} font {font['index']}: 点阵超出 Bank 1 分配区")
-            patched[start:start + len(raster["bitmap"])] = raster["bitmap"]
-            desc = GLYPH_RECORD.pack(
-                width, top, font["line_height"] - top - height, height,
-                RESOURCE_BASE + start)
-            slot = mapping[char]
-            descriptor_offset = None
-            for lo, hi, group_start in font["groups"]:
-                if lo <= slot <= hi:
-                    offset = group_start + (slot - lo) * GLYPH_RECORD.size
-                    if offset < 0 or offset + GLYPH_RECORD.size > GLYPH_ALLOC:
-                        raise ValueError(f"{char} font {font['index']}: 描述符超出字库目录")
-                    if bytes(patched[offset:offset + GLYPH_RECORD.size]) != b"\0" * GLYPH_RECORD.size:
-                        raise ValueError(f"{char} font {font['index']}: 空描述符槽已被占用")
-                    patched[offset:offset + GLYPH_RECORD.size] = desc
-                    descriptor_offset = offset
-                    break
-            if descriptor_offset is None:
-                raise ValueError(f"{char} font {font['index']}: 共用码位不在字体目录内")
-            records.setdefault(char, {})[font["index"]] = {
-                "slot": f"0x{slot:04x}", "descriptor_offset": descriptor_offset,
-                "bitmap_offset": start, "bitmap_bytes": len(raster["bitmap"]),
-                "width": width, "top": top, "height": height,
-                "source_size_px": raster["source_size_px"], "ink_px": raster["ink_px"],
-            }
-            if pixel_format != "gray4":
-                records[char][font["index"]]["pixel_format"] = pixel_format
-            total += len(raster["bitmap"])
-            cursor = start + len(raster["bitmap"])
-    result = {"mapping": {c: f"0x{v:04x}" for c, v in mapping.items()},
-              "bytes_added": total, "alloc_base": GLYPH_ALLOC, "records": records}
-    if any(font["pixel_format"] == "gray2" for font in fonts):
-        result.update({"alloc_end": cursor, "slot_intersection_count": len(shared)})
-    return bytes(patched), result
-
-
-# ------------------------------------------------------------------ 命令
 def cmd_analyze(args) -> int:
     c1, c4 = core.load_components(Path(args.components))
     spec = load_spec(Path(args.spec))
@@ -774,7 +482,7 @@ def cmd_inject(args) -> int:
         mapping = {char: int(code, 0) for char, code in
                    json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
     all_chars = wordlist_hanzi(page)
-    # 先处理原来无法编码的字，再按相同规则为其他汉字生成中文专用字形。
+    # 按能否使用原厂编码分组排序，以固定单页原型的码位分配。
     chars = sorted(ch for ch in all_chars if core.encode_sjis(ch) is None)
     chars += sorted(ch for ch in all_chars if core.encode_sjis(ch) is not None)
     patched, record = inject(chars, [fonts[i] for i in args.fonts], c4, args.font,
@@ -822,8 +530,7 @@ def cmd_patch(args) -> int:
             buffer + b"\0" + b"\0" * (span - need)
         after = bytes(patched[entry["slot_offset"]:entry["slot_offset"] + span])
 
-        # 槽位所有权：确认没有别的对齐指针指向该区间内部
-        # 指针可以从图标前缀处或文本处开始，因此整条字符串区间都算
+        # 列表指针可以指向图标前缀或文本起点，扫描范围覆盖两者。
         low, high = BASE + entry["jp_offset"], BASE + entry["slot_offset"] + span
         owners = [offset for offset in range(0, len(c1) - 3, 4)
                   if struct.unpack_from(">I", c1, offset)[0] in range(low, high)]
@@ -868,28 +575,31 @@ def cmd_patch(args) -> int:
 
 
 def cmd_render_real(args) -> int:
-    """从改好的 component1 原始字节直接渲染：等同于固件读取该页时的输入。"""
+    """从改后的 component1 文本槽读取字节并渲染首屏。"""
     c1, c4 = core.load_components(Path(args.patched_dir))
     page_spec = load_spec(Path(args.spec))
     page = resolve_spec(page_spec, c1)
     fonts = core.read_fonts(c1, c4)
 
-    def codes_at(offset, font):
-        raw = read_cstr(c1, offset)
-        label, _ = strip_icon_prefix(raw)
-        run = run_text(label, font, c4)
-        return [int(e["code"], 16) for e in run["events"] if e["code"]], run
+    mapping = {char: int(code, 0) for char, code in
+               json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
 
-    title_codes, title_run = codes_at(page["title"]["slot_offset"], fonts[TITLE_FONT])
-    rows, report = [], {"title": {"bytes": read_cstr(c1, page["title"]["slot_offset"]).hex(),
-                                  "advance_px": title_run["advance_px"]}, "rows": []}
+    def read_entry(entry, font):
+        raw = read_cstr(c1, entry["slot_offset"])
+        run = run_text(raw, font, c4)
+        codes = [int(event["code"], 16) for event in run["events"] if event["code"]]
+        return codes, {"bytes": raw.hex(), "text": decode_text(raw, mapping),
+                       "expected_text": entry["zh"], "advance_px": run["advance_px"],
+                       "invisible": [event["code"] for event in run["events"] if not event["has_glyph"]]}
+
+    title_codes, title = read_entry(page["title"], fonts[TITLE_FONT])
+    rows, report = [], {"title": title, "rows": []}
     for entry in page["rows"]:
-        codes, run = codes_at(entry["slot_offset"], fonts[ROW_FONT])
-        rows.append((entry["zh"], codes))
-        report["rows"].append({"key": entry.get("key"), "bytes": read_cstr(c1, entry["slot_offset"]).hex(),
-                               "advance_px": run["advance_px"], "budget_px": TEXT_BUDGET,
-                               "over_budget": run["advance_px"] > TEXT_BUDGET,
-                               "invisible": [e["code"] for e in run["events"] if not e["has_glyph"]]})
+        codes, row = read_entry(entry, fonts[ROW_FONT])
+        rows.append((row["text"], codes))
+        row.update(key=entry["key"], budget_px=TEXT_BUDGET,
+                   over_budget=row["advance_px"] > TEXT_BUDGET)
+        report["rows"].append(row)
     png, layout = render_page(c1, c4, fonts, TITLE_FONT, ROW_FONT, title_codes, rows)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -899,10 +609,6 @@ def cmd_render_real(args) -> int:
         (out / "row_local_zh_real.png").write_bytes(local_png)
     report["layout"] = layout
     report["local_row_layout"] = local_layout
-    report["title"]["text"] = decode_text(read_cstr(c1, page["title"]["slot_offset"]),
-                                          {c: int(v, 0) for c, v in json.loads(
-                                              Path(args.mapping).read_text(
-                                                  encoding="utf-8"))["mapping"].items()})
     (out / "render_zh_real.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                              encoding="utf-8")
     print("写出", out / "page_zh_real.png")
@@ -943,7 +649,7 @@ def cmd_regress(args) -> int:
     mapping = {c: int(v, 0) for c, v in
                json.loads(Path(args.mapping).read_text(encoding="utf-8"))["mapping"].items()}
 
-    # 缺字行为：挑一个仍为空的外字区码位（未被映射占用）
+    # 使用仍为空的外字码位测量缺字时的宽度。
     used = set(mapping.values())
     probe = next(code for code in range(0xE0FD, 0xE13F + 1)
                  if code not in used
@@ -952,7 +658,6 @@ def cmd_regress(args) -> int:
                      + "試".encode("shift_jis"), fonts_patched[3], patched)
     invisible = [e for e in blank["events"] if not e["has_glyph"]]
 
-    # 改后固件的真实字节：英文页必须与原厂逐字节一致
     if args.patched_dir:
         pc1, pc4 = core.load_components(Path(args.patched_dir))
         pfonts = core.read_fonts(pc1, pc4)
@@ -992,7 +697,7 @@ def cmd_regress(args) -> int:
 
 
 def cmd_glyphsheet(args) -> int:
-    """并排对比：固件自带汉字 vs 注入字形，4 倍放大。"""
+    """将原厂和补充字形放大四倍并排显示。"""
     c1, c4 = core.load_components(Path(args.components))
     patched = Path(args.patched).read_bytes()
     fonts, fonts_patched = core.read_fonts(c1, c4), core.read_fonts(c1, patched)
@@ -1034,8 +739,90 @@ def cmd_glyphsheet(args) -> int:
     return 0
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
+def cmd_splice(args) -> int:
+    """并排输出主流程生成的三张原尺寸菜单图。"""
+    from PIL import Image
+
+    out = Path(args.out)
+    names = ("page_en.png", "page_jp.png", "page_zh_real.png")
+    result = Image.new("RGB", (PAGE_W * len(names), PAGE_H))
+    for index, name in enumerate(names):
+        path = out / name
+        with Image.open(path) as image:
+            if image.size != (PAGE_W, PAGE_H):
+                raise ValueError(f"{path} 尺寸为 {image.size}，预期 {(PAGE_W, PAGE_H)}")
+            result.paste(image.convert("RGB"), (index * PAGE_W, 0))
+    path = out / "page_en-jp-zh_splice.png"
+    result.save(path)
+    print(f"三语对照图：{path}")
+    return 0
+
+
+def run_preview() -> int:
+    """重建并验证 Display 单页原型，同时保留各步骤的日志。"""
+    from .research.screenshots import SCREENSHOT
+
+    root = Path(__file__).resolve().parents[2]
+    output = root / "build/zh"
+    output.mkdir(parents=True, exist_ok=True)
+    components = root / "build/127"
+    cli = [sys.executable, str(root / "tools/id52.py")]
+
+    with (output / "run.log").open("w", encoding="utf-8") as log:
+        def emit(message):
+            print(message, flush=True)
+            print(message, file=log, flush=True)
+
+        def run(*command):
+            emit("\n$ " + " ".join(command))
+            with subprocess.Popen([*command], cwd=root, stdout=subprocess.PIPE,
+                                  stderr=subprocess.STDOUT, text=True, encoding="utf-8") as task:
+                for line in task.stdout:
+                    emit(line.rstrip("\n"))
+                if status := task.wait():
+                    raise SystemExit(status)
+
+        required = ["component1.elf", *(f"component{i}.bin" for i in range(1, 5))]
+        if any(not (components / name).is_file() for name in required):
+            run(*cli, "unpack", "52E127.dat", "build/127")
+
+        for step in (
+            ("analyze",), ("baseline",), ("inject",),
+            ("render", "--variant", "zh_stock"),
+            ("render", "--variant", "zh", "--injected", "--patched", "build/zh/component4.patched.bin",
+             "--mapping", "build/zh/glyphs.json"),
+            ("glyphsheet", "--chars", *"显示设置背光定时器亮度暗屏"),
+            ("patch",), ("render-real",),
+        ):
+            run(*cli, "preview", *step)
+
+        run(*cli, "p1-render")
+        report = output / "menu-screen-validation.json"
+        if SCREENSHOT.is_file():
+            run(*cli, "screen-check", "--report", str(report), "--comparison-image",
+                str(output / "time_set_reference_vs_render.png"))
+        else:
+            payload = {
+                "status": "unverified",
+                "reason": "official TIME SET screenshot missing; no screenshot comparison was run",
+                "missing_reference": str(SCREENSHOT.relative_to(root)),
+            }
+            rendered = json.dumps(payload, ensure_ascii=False, indent=2)
+            report.write_text(rendered + "\n", encoding="utf-8")
+            emit(rendered)
+        run(*cli, "preview", "splice")
+        run(*cli, "preview", "regress", "--patched-dir", "build/zh/pack_input")
+        run(*cli, "pack", "--base", "52E127.dat", "--src", "build/zh/pack_input",
+            "--out", "build/zh/52E127-zh-proto-verify-only.dat")
+        run(sys.executable, "-m", "unittest", "discover", "-s", "tests")
+        emit(f"单页复现完成：{output}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    if argv == []:
+        return run_preview()
+    parser = argparse.ArgumentParser(prog="id52.py preview", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
@@ -1085,9 +872,9 @@ def main() -> int:
     command.add_argument("--chars", nargs="*", default=[])
     command.set_defaults(run=cmd_glyphsheet)
 
-    args = parser.parse_args()
+    command = commands.add_parser("splice", help="拼接英文、日文与汉化预览")
+    command.add_argument("--out", default="build/zh")
+    command.set_defaults(run=cmd_splice)
+
+    args = parser.parse_args(argv)
     return args.run(args)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

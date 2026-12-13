@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""Offline update selection and recovery checks for the ID-52E 1.27 UI prototype.
-
-This is a static software model based on the local firmware-update reverse-engineering
-notes. It does not create or emit firmware images and is not a hardware test.
-"""
+"""Model ID-52E 1.27 version selection and Bank 1 recovery in memory."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import id52_dat
+from . import dat as id52_dat
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 STOCK = ROOT / "52E127.dat"
 CANDIDATE = ROOT / "build/zh/52E127-zh-proto-verify-only.dat"
 BANKS = ((3, 0x1FFF0, 0, 0x20000), (4, 0xEFFFF0, 0x20000, 0xF00000),
@@ -135,8 +129,8 @@ def validate_font0_resources(resource_path: Path, stock_c4: bytes, c1: bytes,
     }
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="id52.py update-check", description=__doc__)
     ap.add_argument("--stock", type=Path, default=STOCK)
     ap.add_argument("--candidate", type=Path, default=CANDIDATE)
     ap.add_argument("--resources", type=Path,
@@ -146,16 +140,14 @@ def main() -> int:
                     help="glyph mapping/metrics JSON used to verify font-0 code compatibility")
     ap.add_argument("--prototype-glyph-map", type=Path, default=ROOT / "build/zh/glyphs.json",
                     help="prototype code map that font-0 mapping must match")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     stock_pairs, stock_meta = id52_dat.unpack(args.stock.read_bytes())
     stock = dict(stock_pairs)
     candidate_raw = args.candidate.read_bytes()
     cand_pairs, candidate_meta = id52_dat.unpack(candidate_raw)
     bad = describe(args.candidate, stock, candidate_raw, (cand_pairs, candidate_meta))
 
-    # Reproduce radio selection: installed Field 5 equals Bank 1 marker, so the
-    # candidate's changed glyph bytes are skipped even though component 4 differs.
-    # A hypothetical coordinated 3.32 marker/header bump is simulated in RAM only.
+    # The model changes all three Bank 1 version markers together to exercise the install path.
     cand_images = dict(cand_pairs)
     fixed_c1 = bytearray(cand_images["component1.bin"])
     fixed_c4 = bytearray(cand_images["component4.bin"])
@@ -163,8 +155,6 @@ def main() -> int:
     fixed_c4[0xEFFFF0:0xF00000] = marker("3.32")
     fixed_fields = list(candidate_meta["header_versions"])
     fixed_fields[4] = "3.32"
-    # Field 5 participates in Component 4's Autokey feedback. Repack the
-    # candidate with the revised field, preserving only unchanged comp2/3 streams.
     candidate_images = [cand_images[f"component{i}.bin"] for i in range(1, 5)]
     candidate_images[0] = bytes(fixed_c1)
     candidate_images[3] = bytes(fixed_c4)
@@ -182,6 +172,7 @@ def main() -> int:
     stored = []
     for i in (1, 2):
         stored.append(factory_blocks[i])
+    # Field 5 feeds the Autokey seed for component4, so its stored stream is regenerated.
     repacked = id52_dat.pack(candidate_images, fixed_fields,
                              preserved=[None, *stored, None])
     roundtrip_pairs, roundtrip_meta = id52_dat.unpack(repacked)
@@ -192,8 +183,7 @@ def main() -> int:
         stock_state, stock_meta["header_versions"], candidate_images, roundtrip_meta["header_versions"])
     recovered_state, recovered_versions = apply_update(
         simulated_installed, installed_versions, stock_state, stock_meta["header_versions"])
-    # Negative control: if an installed Bank 1 marker falsely remains at 3.31,
-    # the factory 3.31 recovery package skips that bank and leaves modified bytes.
+    # A false 3.31 marker exercises the same-version branch of the recovery check.
     false_same_version_state = list(simulated_installed)
     false_same_version_c4 = bytearray(false_same_version_state[3])
     false_same_version_c4[0xEFFFF8:0xF00000] = b"3.31    "
@@ -272,7 +262,3 @@ def main() -> int:
     if args.resources:
         good = good and proposal["font0_resource"]["mapping_compatible"] and proposal["font0_resource"]["diff_confined_to_bank1"]
     return 0 if good else 1
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

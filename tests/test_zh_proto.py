@@ -1,7 +1,4 @@
-"""ID-52 简体中文单页原型的离线测试。全部不依赖网络，不修改原厂固件。
-
-固件相关用例在 build/127 缺失时自动跳过。
-"""
+"""复核 Display 首屏的字符解码、字库与原位写回。"""
 
 from __future__ import annotations
 
@@ -14,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import id52_dat as core                    # noqa: E402
-import id52_zh_proto as zh                 # noqa: E402
+from _id52 import dat as core                    # noqa: E402
+from _id52 import preview as zh                 # noqa: E402
 
 COMPONENTS = ROOT / "build" / "127"
 SPEC = ROOT / "wordlists" / "zh_cn_display.json"
@@ -36,7 +33,7 @@ class DecoderModelTests(unittest.TestCase):
             self.assertFalse(zh.is_lead_byte(byte), hex(byte))
 
     def test_double_byte_is_unvalidated_passthrough(self):
-        # 0xE0FD 的尾字节不是合法 SJIS 值，固件仍原样拼成 0xE0FD
+        # 固件的直通模式保留 0xE0FD 的两个字节。
         self.assertEqual(zh.decode_next(bytes.fromhex("e0fd"), 0), (0xE0FD, 2))
         self.assertEqual(zh.decode_next(bytes.fromhex("8440"), 0), (0x8440, 2))
 
@@ -74,7 +71,7 @@ class SpecTests(unittest.TestCase):
         rows = page["rows"]
         self.assertEqual([(f"0x{r['en_offset']:x}", r["en_text"], r["jp_text"],
                            f"0x{r['jp_ptr_word']:x}") for r in rows], self.EXPECTED_ROWS)
-        # 独立于 spec resolver，从原始 component1 文件偏移核验原文和顺序。
+        # 用原厂文件偏移作为顺序与原文的复核基准。
         c1, _ = core.load_components(COMPONENTS)
         spec = zh.load_spec(SPEC)
         for row, (offset, english, japanese, pointer_word) in zip(spec["rows"], self.EXPECTED_ROWS):
@@ -88,7 +85,6 @@ class SpecTests(unittest.TestCase):
             self.assertEqual(row["jp_ptr_word"], int(pointer_word, 0))
             self.assertEqual(struct.unpack_from(">I", c1, int(pointer_word, 0))[0] - zh.BASE,
                              jp_start)
-        # 中文每个汉字都有独立映射，且映射码位一一对应。
         glyph_mapping = ROOT / "build/zh/glyphs.json"
         if not glyph_mapping.exists():
             self.skipTest("缺少注入映射，无法验证汉字码位的一一映射")
@@ -205,7 +201,7 @@ class SlotTests(unittest.TestCase):
 
 @unittest.skipUnless(PATCHED.exists() and MAPPING.exists(), "缺少注入产物")
 class InjectionTests(unittest.TestCase):
-    """需要先运行 tools/id52_zh_proto.py inject。"""
+    """需要先运行 tools/id52.py preview inject。"""
 
     @classmethod
     def setUpClass(cls):

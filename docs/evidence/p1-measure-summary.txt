@@ -8,7 +8,7 @@ ID-52E 1.27 · SET > Display 首屏测宽
 ## PCode 测量
 
 ```sh
-python3 tools/measure_p1.py --row-font 0 \
+python3 tools/id52.py p1-measure --row-font 0 \
   --c1 build/zh/component1.patched.bin \
   --c4 build/zh/component4.patched.bin
 ```

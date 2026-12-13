@@ -1,33 +1,11 @@
 #!/usr/bin/env python3
-"""Icom ID-52A/E 官方固件 (.dat) 容器编解码 / 字库 / 字符串工具 —— 纯标准库，无第三方依赖。
-
-针对 ID-52E 1.27 (52E127.dat) 实测通过，也适用于同族 1.23/1.25/1.26 容器（decode 路径一致）。
-
-用法：
-    python3 tools/id52_dat.py info     52E127.dat
-    python3 tools/id52_dat.py unpack   52E127.dat build/127
-    python3 tools/id52_dat.py verify   52E127.dat
-    python3 tools/id52_dat.py swap     build/127/component1.bin build/127/component1_swapped.bin
-    python3 tools/id52_dat.py fonts    build/127
-    python3 tools/id52_dat.py coverage build/127 --text "菜单 设置 频率 信道"
-    python3 tools/id52_dat.py glyphs   build/127 --font 3 --out build/127/glyphs
-    python3 tools/id52_dat.py strings  build/127/component1.bin --min 5
-    python3 tools/id52_dat.py pack     --base 52E127.dat --components build/127 --out build/52E127mod.dat
-
-容器格式（全部大端）：
-    0x00  4B   magic 33 88 66 77
-    0x04  56B  7 个 8 字节 ASCII 版本字段（空格右填充），即 0x04..0x3b
-    0x3c  32B  4 组 (stored_size, decoded_size)，各 BE uint32
-    0x5c  ...  4 段存储流，每段后紧跟 16 字节 MD5（对该段「存储字节」计算）
-    EOF-2  2B  trailer 38 67（非校验和，是机型 ID "3867"）
-"""
+"""ID-52A/E DAT 编解码、字库查询和字符串扫描。"""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import struct
-import sys
 import unicodedata
 import zlib
 from pathlib import Path
@@ -43,12 +21,11 @@ COMPONENT_ROLES = (
     ("TI C55x DSP", "数字信号处理，菜单汉化保留原块", (3,)),
     ("外部 NOR 资源", "界面图像、字形描述符与点阵等，补字位于 Bank 1", (4, 5, 6, 7)),
 )
+COMPONENT1_BASE = 0xFFE00000        # component1 映射基址
 RESOURCE_BASE = 0x05000000          # component4 映射基址
 FONT_DIRECTORY = 0x4D010            # component1 内 9 条字库记录
 FONT_RECORD = struct.Struct(">BBBBHHHHIII")
 GLYPH_RECORD = struct.Struct(">BBBBI")
-
-# ---------------------------------------------------------------- 编解码核心
 
 
 def autokey_decode(block: bytes, feedback: int) -> bytes:
@@ -115,10 +92,7 @@ def lzss_decompress(data: bytes, length: int) -> bytes:
 
 
 def lzss_compress(data: bytes, depth: int = 48) -> bytes:
-    """贪心 LZSS 压缩，3 字节前缀哈希链 + 最近优先，语义与解码器严格对称。
-
-    首组固定全字面量，保证 Autokey 首字节锚点 (compressed[0] == 0xFF) 成立。
-    """
+    """用最近匹配优先的 LZSS 编码。首组使用字面量，满足 Autokey 的 0xFF 锚点。"""
     n = len(data)
     if not 0 < n <= 32 * 1024 * 1024:
         raise ValueError(f"输入长度异常: {n}")
@@ -158,9 +132,6 @@ def lzss_compress(data: bytes, depth: int = 48) -> bytes:
                     table.setdefault(data[i:i + 3], []).append(i)
             pos += step
     return bytes(out)
-
-
-# ---------------------------------------------------------------- 容器读写
 
 
 def header_feedbacks(fields: list[bytes]) -> list[int]:
@@ -235,7 +206,7 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
 
 def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None] | None = None,
          trailer: bytes = TRAILER) -> bytes:
-    """重新封装。preserved[i] 给定时复用原始存储段（该组件未改动），避免体积膨胀。"""
+    """复用未改组件的原始存储流，使其封装字节保持一致。"""
     if len(images) != 4 or len(versions) != FIELD_COUNT:
         raise ValueError("需要 4 个组件与 7 个版本字段")
     fields = []
@@ -259,7 +230,6 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
         if stream[0] != 0xFF:
             raise ValueError(f"component{index + 1}: 压缩流首字节不是 0xFF")
         block = autokey_encode(stream, feedbacks[index])
-        # 自检：改包必须能解回原图
         if lzss_decompress(autokey_decode(block, feedbacks[index]), len(image)) != image:
             raise ValueError(f"component{index + 1}: 编解码往返校验失败")
         blocks.append(block)
@@ -294,9 +264,6 @@ def read_source(source: Path) -> bytes:
                 raise ValueError(f"zip 内应恰好有 1 个 .dat，实际 {len(entries)} 个")
             return archive.read(entries[0])
     return source.read_bytes()
-
-
-# ---------------------------------------------------------------- 字库
 
 
 def load_components(root: Path) -> tuple[bytes, bytes]:
@@ -387,9 +354,6 @@ def glyph_png(rows: list[list[int]], bits: int) -> bytes:
             + chunk(b"IDAT", zlib.compress(b"".join(lines))) + chunk(b"IEND", b""))
 
 
-# ---------------------------------------------------------------- 字符串扫描
-
-
 def scan_strings(data: bytes, min_len: int = 5) -> list[dict]:
     """扫描 ASCII 与双字节 Shift-JIS 文本段，给出文件偏移与文本。"""
     hits: list[dict] = []
@@ -433,9 +397,6 @@ def scan_strings(data: bytes, min_len: int = 5) -> list[dict]:
         else:
             i += 1
     return hits
-
-
-# ---------------------------------------------------------------- CLI
 
 
 def cmd_info(args) -> int:
@@ -623,15 +584,14 @@ def cmd_pack(args) -> int:
     changed = [i + 1 for i in range(4) if images[i] != base_images[i][1]]
     print(f"改动组件: {changed or '无'}")
     print(f"输出 {args.out}: {len(out)} 字节 (原 {len(base_raw)}, {len(out) - len(base_raw):+d})")
-    # 回读校验
     check, rep = unpack(out)
     ok = all(check[i][1] == images[i] for i in range(4))
     print("回读校验:", "通过" if ok else "失败")
     return 0 if ok else 1
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="id52.py dat", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     p = sub.add_parser("info", help="打印头部表与组件偏移")
@@ -682,9 +642,5 @@ def main() -> int:
     p.add_argument("--limit", type=int, default=60)
     p.set_defaults(func=cmd_strings)
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     return args.func(args)
-
-
-if __name__ == "__main__":
-    sys.exit(main())

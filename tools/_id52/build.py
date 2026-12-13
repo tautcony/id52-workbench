@@ -1,0 +1,432 @@
+#!/usr/bin/env python3
+"""从 ID-52E 1.27 原厂 DAT 构建简体中文离线回读包。"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+from . import dat as core
+from . import text as firmware_text
+from . import catalog as catalog_tool
+from .display.layout import TEXT_BUDGET
+
+TARGET_FONTS = (0, 3, 4)         # 菜单正文所用字体；三套共用同一组外字码位
+ROOT = Path(__file__).resolve().parents[2]
+DEFAULT_OUT = Path("build/zh/menu")
+DEFAULT_CATALOG = Path("build/zh/menu_catalog.json")
+
+
+class BuildError(RuntimeError):
+    pass
+
+
+def load_translations(path: Path) -> dict[str, str]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    table = data.get("translations")
+    if not isinstance(table, dict):
+        raise BuildError(f"{path} 缺少 translations 字典")
+    for key, value in table.items():
+        if not isinstance(key, str) or not isinstance(value, str):
+            raise BuildError(f"{path} 的 translations 必须是字符串到字符串")
+    return table
+
+
+def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, dict]:
+    """按偏移合并写回目标，因为同一字符串可由多处菜单引用。"""
+    targets: dict[int, dict] = {}
+
+    def add(offset: int, size: int, zh: str, ref: dict, icon: int) -> None:
+        record = targets.get(offset)
+        if record is None:
+            targets[offset] = {"offset": offset, "size": size, "zh": zh,
+                               "string_start": offset - (1 if icon else 0),
+                               "refs": [ref]}
+            return
+        if record["zh"] != zh:
+            raise BuildError(
+                f"同一字符串被译成两种文本：0x{offset:x} "
+                f"{record['zh']!r} / {zh!r}（{record['refs'][0]['where']} 与 {ref['where']}）")
+        record["refs"].append(ref)
+
+    for page in catalog["pages"]:
+        for field in ("jp_title", "jp_label"):
+            source = page[field]
+            zh = translations.get(source)
+            if not zh or not source or zh == source:
+                continue
+            offset = int(page["offsets"][field], 16)
+            add(offset, page["sizes"][field], zh,
+                {"where": f"page[{page['index']}].{field}", "jp": source,
+                 "en": page[field.replace("jp_", "en_")]},
+                page["icon"] if field == "jp_label" else 0)
+
+    for item in catalog["items"]:
+        source = item["jp"]
+        zh = translations.get(source)
+        if not zh or not source or zh == source:
+            continue
+        if item["shared_text"]:
+            continue  # 英文分支也从这个槽位读取。
+        add(int(item["jp_offset"], 16), item["jp_size"], zh,
+            {"where": f"item[{item['index']}]", "jp": source, "en": item["en"]}, 0)
+
+    for option in catalog["options"]:
+        if option["lang"] != "jp":
+            continue
+        source = option["text"]
+        zh = translations.get(source)
+        if not zh or zh == source:
+            continue
+        add(int(option["offset"], 16), option["size"], zh,
+            {"where": f"option[{option['table']}]", "jp": source, "en": None}, 0)
+
+    return targets
+
+
+def pointer_owners(component1: bytes, start: int, end: int) -> list[int]:
+    """列出落在 [start, end) 这段字符串字节上的所有 32 位指针（运行地址）。"""
+    low, high = core.COMPONENT1_BASE + start, core.COMPONENT1_BASE + end
+    return [word for word in range(0, len(component1) - 3, 4)
+            if low <= int.from_bytes(component1[word:word + 4], "big") < high]
+
+
+def is_text_boundary(raw: bytes, delta: int) -> bool:
+    """delta 是否落在 CP932 的字符边界上（0 表示串首）。"""
+    index = 0
+    while index < len(raw):
+        if index == delta:
+            return True
+        index += 2 if firmware_text.is_lead_byte(raw[index]) else 1
+    return index == delta
+
+
+def stray_owners(component1: bytes, record: dict) -> list[int]:
+    """筛出共用后缀的引用。后缀起点必须位于原始文本的字符边界。"""
+    offset, span = record["offset"], record["size"]
+    raw = bytes(component1[offset:offset + span - 1])
+    allowed = {core.COMPONENT1_BASE + record["string_start"], core.COMPONENT1_BASE + offset}
+    risky = []
+    for word in pointer_owners(component1, record["string_start"], offset + span):
+        value = int.from_bytes(component1[word:word + 4], "big")
+        if value in allowed:
+            continue
+        delta = value - (core.COMPONENT1_BASE + offset)
+        if delta < 0 or delta > len(raw):
+            continue
+        if is_text_boundary(raw, delta):
+            risky.append(word)
+    return risky
+
+
+def apply_patches(component1: bytearray, targets: dict[int, dict],
+                  mapping: dict[str, int]) -> tuple[list[dict], list[dict]]:
+    """在原槽位内写入译文并返回写入与跳过记录。共用后缀的槽位保留原文。"""
+    written, skipped = [], []
+    for offset in sorted(targets):
+        record = targets[offset]
+        zh = record["zh"]
+        buffer, missing = firmware_text.encode_zh(zh, mapping)
+        need = len(buffer) + 1
+        span = record["size"]
+        owners = pointer_owners(component1, record["string_start"], offset + span)
+        entry = {"offset": f"0x{offset:x}", "size": span, "zh": zh,
+                 "jp": record["refs"][0]["jp"], "en": record["refs"][0]["en"],
+                 "refs": [ref["where"] for ref in record["refs"]],
+                 "bytes_written": need, "spare": span - need,
+                 "pointer_owners": len(owners)}
+        if missing:
+            entry["skip"] = "无法编码：" + "".join(missing)
+            skipped.append(entry)
+            continue
+        if need > span:
+            entry["skip"] = f"超出槽位（需 {need} 字节，槽位 {span} 字节）"
+            skipped.append(entry)
+            continue
+        stray = stray_owners(component1, record)
+        if stray:
+            entry["skip"] = f"存在指向文本中段的字符边界指针（{len(stray)} 处）"
+            skipped.append(entry)
+            continue
+        if not owners:
+            entry["skip"] = "没有任何指针指向该字符串"
+            skipped.append(entry)
+            continue
+        before = bytes(component1[offset:offset + span])
+        component1[offset:offset + span] = buffer + b"\0" * (span - need + 1)
+        entry["before_hex"] = before.hex()
+        entry["after_hex"] = bytes(component1[offset:offset + span]).hex()
+        written.append(entry)
+    return written, skipped
+
+
+def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
+                      build_report: dict) -> Path:
+    """生成人工复核用的《文案清单》：原文 + 译文 + 处理状态。"""
+    written = {int(entry["offset"], 16) for entry in build_report["written_entries"]}
+    skipped = {int(entry["offset"], 16): entry["skip"]
+               for entry in build_report["skipped_entries"]}
+
+    def status(offset: int, jp: str) -> str:
+        if offset in skipped:
+            return "跳过：" + skipped[offset]
+        if offset in written:
+            return "已写入"
+        return "保留原文（未收录）" if jp not in translations else "保留原文"
+
+    def table_row(*cells: object) -> str:
+        escaped = [str(cell).replace("|", r"\|") if cell is not None else "" for cell in cells]
+        return "| " + " | ".join(escaped) + " |"
+
+    source = catalog["source"]
+    lines = ["# ID-52E 1.27 界面文案清单", "",
+             f"来源固件 `{source['dat']}`（SHA-256 `{source['dat_sha256']}`），",
+             f"component1 SHA-256 `{source['component1_sha256']}`。", "",
+             "日文列是固件日文显示分支的原文（CP932），中文列是本轮译文，状态列说明写回结果。"
+             "「保留原文」包含未收录的数字/方位/格式模板等条目。", ""]
+
+    lines += ["## 页面标题与入口标签（%d 页）" % len(catalog["pages"]), "",
+              "| # | 类型 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|"]
+    for page in catalog["pages"]:
+        for field, label in (("title", "标题"), ("label", "入口")):
+            jp = page[f"jp_{field}"]
+            offset = int(page["offsets"][f"jp_{field}"], 16)
+            lines.append(table_row(page["index"], label, page[f"en_{field}"], jp,
+                                   translations.get(jp, ""), status(offset, jp)))
+
+    lines += ["", "## 设置项标签（%d 条）" % len(catalog["items"]), "",
+              "| # | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|"]
+    for item in catalog["items"]:
+        jp = item["jp"]
+        offset = int(item["jp_offset"], 16)
+        note = status(offset, jp)
+        if item["shared_text"]:
+            note = "保留原文（英文分支共用该字符串）"
+        lines.append(table_row(item["index"], item["en"], jp, translations.get(jp, ""), note))
+
+    options = {}
+    for option in catalog["options"]:
+        if option["lang"] == "jp":
+            jp = option["text"]
+            note = status(int(option["offset"], 16), jp)
+            options.setdefault((jp, note), translations.get(jp, ""))
+    lines += ["", "## 选项字符串（%d 条，按原文及状态去重）" % len(options), "",
+              "| 日文原文 | 中文 | 状态 |", "|---|---|---|"]
+    for (jp, note), zh in options.items():
+        lines.append(table_row(jp, zh, note))
+
+    path = out / "wordlist.md"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def verify(out: Path) -> dict:
+    """回读校验：改后字节能否按固件路径解码回目标译文、字形是否齐全、宽度是否超预算。"""
+    component1 = (out / "component1.patched.bin").read_bytes()
+    component4 = (out / "component4.patched.bin").read_bytes()
+    glyphs = json.loads((out / "glyphs.json").read_text(encoding="utf-8"))
+    mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
+    build_report = json.loads((out / "build.json").read_text(encoding="utf-8"))
+    fonts = core.read_fonts(component1, component4)
+    menu_font = fonts[0]
+
+    failures, over_budget, rows = [], [], []
+    injected = set(mapping.values())
+    for entry in build_report["written_entries"]:
+        offset = int(entry["offset"], 16)
+        span = entry["size"]
+        raw = component1[offset:offset + span]
+        encoded = raw.split(b"\0")[0]
+        decoded = firmware_text.decode_text(encoded, mapping)
+        run = firmware_text.run_text(encoded, menu_font, component4)
+        # 原厂码位可以没有字形描述符，零宽空格就是一例。
+        invisible = [event["code"] for event in run["events"]
+                     if not event["has_glyph"] and int(event["code"], 16) in injected]
+        row = {"offset": entry["offset"], "zh": entry["zh"], "decoded": decoded,
+               "advance_px": run["advance_px"], "invisible": invisible,
+               "refs": entry["refs"][:2]}
+        rows.append(row)
+        if decoded != entry["zh"]:
+            failures.append({"offset": entry["offset"], "expected": entry["zh"],
+                             "decoded": decoded, "reason": "回读文本不符"})
+        if invisible:
+            failures.append({"offset": entry["offset"], "expected": entry["zh"],
+                             "reason": "缺字形", "codes": invisible})
+        if run["advance_px"] > TEXT_BUDGET:
+            over_budget.append({"offset": entry["offset"], "zh": entry["zh"],
+                                "advance_px": run["advance_px"],
+                                "budget_px": TEXT_BUDGET})
+
+    kept = [entry for entry in build_report["skipped_entries"]]
+    report = {
+        "schema": "id52-zh-full-verify-v1",
+        "checked": len(rows),
+        "failures": failures,
+        "over_budget": over_budget,
+        "kept_original": len(kept),
+        "max_advance_px": max((row["advance_px"] for row in rows), default=0),
+        "font": {"index": menu_font["index"], "line_height": menu_font["line_height"]},
+        "rows": rows,
+    }
+    (out / "verify.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+    return report
+
+
+def build(dat: Path, components: Path | None, catalog_path: Path | None, words: Path,
+          out: Path, pack: bool) -> dict:
+    raw = core.read_source(dat)
+    pairs, stock = core.unpack(raw)
+    images = dict(pairs)
+    if components is not None:
+        for name, original in images.items():
+            if (components / name).read_bytes() != original:
+                raise BuildError(f"{components / name} 与基准固件 {dat} 不一致")
+
+    component1 = images["component1.bin"]
+    component4 = images["component4.bin"]
+    dat_sha256 = stock["input_sha256"]
+    component1_sha256 = stock["components"][0]["decoded_sha256"]
+    if catalog_path is None:
+        catalog = catalog_tool.build_catalog(component1, dat, dat_sha256)
+        generated_catalog = DEFAULT_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
+        catalog_tool.write_catalog(generated_catalog, catalog)
+        print(f"原厂文案清单：{generated_catalog}")
+    else:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        source = catalog["source"]
+        if (source["dat_sha256"], source["component1_sha256"]) != (dat_sha256, component1_sha256):
+            raise BuildError(f"{catalog_path} 与基准固件 {dat} 不一致")
+    translations = load_translations(words)
+
+    targets = collect_targets(catalog, translations)
+    texts = sorted({record["zh"] for record in targets.values()})
+    hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
+
+    fonts = [font for font in core.read_fonts(component1, component4)
+             if font["index"] in TARGET_FONTS]
+    if len(fonts) != len(TARGET_FONTS):
+        raise BuildError("字库目录里找不到字体 0/3/4")
+    patched_c4, glyphs = firmware_text.inject(hanzi, fonts, component4,
+                                      str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"))
+    mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
+
+    patched_c1 = bytearray(component1)
+    written, skipped = apply_patches(patched_c1, targets, mapping)
+
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "component1.patched.bin").write_bytes(bytes(patched_c1))
+    (out / "component4.patched.bin").write_bytes(patched_c4)
+    (out / "glyphs.json").write_text(json.dumps(glyphs, ensure_ascii=False, indent=2) + "\n",
+                                     encoding="utf-8")
+    pack_input = out / "pack_input"
+    pack_input.mkdir(exist_ok=True)
+    (pack_input / "component1.bin").write_bytes(bytes(patched_c1))
+    for name in ("component2.bin", "component3.bin"):
+        (pack_input / name).write_bytes(images[name])
+    (pack_input / "component4.bin").write_bytes(patched_c4)
+
+    english_untouched = True
+    for page in catalog["pages"]:
+        for field in ("en_title", "en_label"):
+            offset = int(page["offsets"][field], 16)
+            size = page["sizes"][field]
+            if component1[offset:offset + size] != bytes(patched_c1[offset:offset + size]):
+                english_untouched = False
+    for item in catalog["items"]:
+        offset, size = int(item["en_offset"], 16), item["en_size"]
+        if component1[offset:offset + size] != bytes(patched_c1[offset:offset + size]):
+            english_untouched = False
+
+    report = {
+        "schema": "id52-zh-full-build-v1",
+        "source": catalog["source"],
+        "wordlist": {"file": str(words), "entries": len(translations)},
+        "targets": len(targets),
+        "written": len(written),
+        "skipped": len(skipped),
+        "hanzi": {"count": len(hanzi), "characters": "".join(hanzi)},
+        "glyphs": {"fonts": list(TARGET_FONTS), "bytes_added": glyphs["bytes_added"],
+                   "alloc_base": f"0x{glyphs['alloc_base']:x}",
+                   "alloc_end": f"0x{glyphs.get('alloc_end', 0):x}"},
+        "component1_sha256": {
+            "before": component1_sha256,
+            "after": hashlib.sha256(bytes(patched_c1)).hexdigest()},
+        "component4_sha256": {
+            "before": hashlib.sha256(component4).hexdigest(),
+            "after": hashlib.sha256(patched_c4).hexdigest()},
+        "english_branch_untouched": english_untouched,
+        "written_entries": written,
+        "skipped_entries": skipped,
+    }
+
+    if pack:
+        dat_out = out / "52E127-zh-full-verify-only.dat"
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "tools/id52.py"), "pack", "--base", str(dat),
+             "--src", str(pack_input), "--out", str(dat_out), "--prefer", "bin"],
+            capture_output=True, text=True)
+        report["pack"] = {"command": result.args, "returncode": result.returncode,
+                          "stdout": result.stdout, "stderr": result.stderr,
+                          "output": str(dat_out) if result.returncode == 0 else None}
+        if result.returncode != 0:
+            raise BuildError(f"装包失败：\n{result.stdout}\n{result.stderr}")
+
+    (out / "build.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
+                                    encoding="utf-8")
+    print(f"译文复核清单：{write_review_list(out, catalog, translations, report)}")
+    return report
+
+
+def print_summary(report: dict) -> None:
+    print(f"清单条目 : {report['targets']} 个可写目标")
+    print(f"已写入   : {report['written']} 条")
+    print(f"跳过     : {report['skipped']} 条")
+    print(f"汉字     : {report['hanzi']['count']} 个")
+    print(f"字形字节 : {report['glyphs']['bytes_added']:,} B "
+          f"(0x{int(report['glyphs']['alloc_base'], 16):x} 起)")
+    if report["skipped_entries"]:
+        print("\n跳过明细：")
+        for entry in report["skipped_entries"]:
+            print(f"  {entry['jp']!r:24s} -> {entry['zh']!r:20s} {entry['skip']}")
+    if "pack" in report:
+        tail = [line for line in report["pack"]["stdout"].splitlines()
+                if line.startswith(("输出", "回读", "结论", "component"))]
+        print("\n装包：")
+        for line in tail:
+            print("  " + line)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="id52.py build", description="ID-52 全量界面汉化构建")
+    parser.add_argument("--dat", type=Path, default=Path("52E127.dat"))
+    parser.add_argument("--components", type=Path, help="核对已有的原厂组件目录")
+    parser.add_argument("--catalog", type=Path, help="使用已有的原厂文案清单")
+    parser.add_argument("--words", type=Path, default=Path("wordlists/zh_cn_menu.json"))
+    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--no-pack", action="store_true", help="只生成组件，不装包")
+    parser.add_argument("--verify", action="store_true", help="构建后回读校验")
+    args = parser.parse_args(argv)
+
+    report = build(args.dat, args.components, args.catalog, args.words,
+                   args.out, not args.no_pack)
+    print_summary(report)
+    if args.verify:
+        check = verify(args.out)
+        print("\n回读校验：")
+        print(f"  检查条目 : {check['checked']} 条")
+        print(f"  文本不符 : {len(check['failures'])} 条")
+        print(f"  缺字形   : {sum(1 for f in check['failures'] if f['reason'] == '缺字形')} 条")
+        print(f"  超宽条目 : {len(check['over_budget'])} 条（正文区 {TEXT_BUDGET} px）")
+        print(f"  最宽一行 : {check['max_advance_px']} px")
+        print(f"  保留原文 : {check['kept_original']} 条")
+        for failure in check["failures"]:
+            print(f"    {failure}")
+        for entry in check["over_budget"]:
+            print(f"    超宽 {entry['zh']!r} {entry['advance_px']}px")
+        return 0 if not check["failures"] else 1
+    return 0

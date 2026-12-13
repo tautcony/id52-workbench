@@ -36,7 +36,7 @@ public class P1Loop extends GhidraScript {
         int count = Integer.parseInt(a[9]);
         EmulatorHelper e = new EmulatorHelper(currentProgram);
         try {
-            // Restore the selected font directory to RX little-endian representation.
+            // PCode reads font records and descriptor pointers in RX little-endian order.
             for (int fontIndex : new int[] {font}) {
             int fo = 0x4D010 + 24 * fontIndex;
             byte[] f = java.util.Arrays.copyOfRange(c1, fo, fo + 24);
@@ -48,7 +48,6 @@ public class P1Loop extends GhidraScript {
             }
             e.writeMemory(toAddr(0xFFE4D010L + 24 * fontIndex), fl);
 
-            // Convert descriptor pointers in this font's three glyph tables before loading C4.
             for (int group = 0; group < 3; group++) {
                 int lo, hi, po = 12 + group * 4;
                 if (group == 0) { lo = f[2] & 255; hi = f[3] & 255; }
@@ -65,7 +64,6 @@ public class P1Loop extends GhidraScript {
             }
             }
 
-            // Load the already converted external glyph resource and prepare palette/CPU RAM.
             e.writeMemory(toAddr(0x05000000L), c4);
             e.writeMemory(toAddr(0xFFA7C3L), new byte[] {0});
             byte[] pal = e.readMemory(toAddr(0xFFE41790L), 0x2000), fixed = new byte[pal.length];
@@ -110,7 +108,7 @@ public class P1Loop extends GhidraScript {
                 e.writeRegister(e.getPCRegister(), 0xFFF10FAEL);
                 boolean ok = e.run(monitor);
                 long pc = e.getExecutionAddress().getOffset();
-                // Text renderer returns the final cursor, including its initial x.
+                // R1 holds the final cursor, so the advance is relative to the initial x.
                 long width = e.readRegister("R1").longValue() - x;
                 long expectedWidth = Long.parseLong(expected[item]);
                 println("item=" + item + " bytes=" + length + " ok=" + ok + " pc=" +

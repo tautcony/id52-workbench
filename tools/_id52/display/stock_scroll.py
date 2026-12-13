@@ -1,15 +1,10 @@
-"""Renderer for the stock ID-52 vertical menu scrollbar.
-
-Geometry and colors come from the original C1/C4 resource tables. The positions
-mirror FUN_fff12f6d and its piecewise integer interpolation helper
-FUN_fffebf0ba, checked against the official SET (2/3) screen.
-"""
+"""Render the SET scrollbar using FUN_fff12f6d and the stock resource tables."""
 
 from __future__ import annotations
 
 import struct
 
-import id52_zh_proto as proto
+from .. import preview as proto
 
 
 SCROLL_RECT_ROLES = {
@@ -37,21 +32,14 @@ def _fill_rgb(canvas, x0: int, y0: int, x1: int, y1: int,
 
 def scrollbar_layout(c1: bytes, scroll_state: tuple[int, int],
                      rect_role: int = SCROLL_RECT_ROLES["full"]) -> dict:
-    """Return stock inclusive rectangles for ``(current page, total pages)``.
-
-    The caller should omit the scrollbar for an unpaginated screen such as
-    TIME SET's 1/1 page. Stock menu callers invoke the painter only when the
-    total page count exceeds one.
-    """
+    """Return inclusive scrollbar rectangles for a menu with at least two pages."""
     current_page, total_pages = scroll_state
     if total_pages < 2 or not 1 <= current_page <= total_pages:
         raise ValueError("scroll_state must be a valid page in a multi-page menu")
     left, top, right, bottom = struct.unpack_from(">4h", c1,
                                                   proto.UI_RECT_TABLE + rect_role * 8)
     thumb_height = max(11, (((total_pages >> 1) + bottom - 17 - top) // total_pages))
-    # FUN_fff12f6d passes knots [0, pages - 1] and [0, doubled travel] to
-    # FUN_fffebf0ba, which linearly interpolates at current_page - 1. The caller
-    # then converts the doubled result with (result + 1) >> 1.
+    # FUN_fff12f6d doubles the travel to preserve precision in integer interpolation.
     doubled_travel = (bottom - (thumb_height + 17) - top) * 2
     scaled = ((current_page - 1) * doubled_travel) // (total_pages - 1)
     offset = (scaled + 1) // 2
@@ -85,8 +73,7 @@ def draw_scrollbar(canvas, c1: bytes, c4: bytes,
     bounds = layout["bounds_inclusive"]
     left, top, right, bottom = bounds
 
-    # FUN_fff12f6d first clears the full frame with color 0x16, then draws the
-    # end caps and the track/thumb from the three C1 style entries.
+    # Palette entry 0x16 supplies the background behind the track and end caps.
     _fill_rgb(canvas, left, top, right + 1, bottom, _style_color(c1, palette_group, 0x16))
     for layer in layout["layers"]:
         if "role" in layer:

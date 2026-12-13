@@ -1,39 +1,19 @@
 #!/usr/bin/env python3
-"""ID-52A/E 固件打包器：改好的 ELF（或裸镜像）-> 合规 .dat 固件。
-
-这是装包方向的唯一入口，与 id52_unpack.py 严格互逆：
-    原包 -> unpack -> pack（不改任何字节）必须逐字节还原原包，脚本每次都会自检并报出结果。
-
-做了什么：
-  1. 读基准 .dat，取得头部版本字段 / trailer / 四段原始存储流；
-  2. 逐个组件的首选输入是 ELF，退回 .bin；ELF 里若标记了 4 字节翻转会自动翻回来；
-  3. 只有内容改变的组件才重新压缩，未改动的组件复用原始存储段（比特级不变）；
-  4. 重算每段 MD5、重写尺寸表、保留 trailer，产出符合电台更新程序要求的 .dat；
-  5. 回读校验：重新解包新包，逐组件比对 SHA-256，并报告改动字节区间。
-
-用法：
-    python3 tools/id52_pack.py --base 52E127.dat --src build/127 --out out/52E127mod.dat
-    python3 tools/id52_pack.py --base 52E127.dat --src build/127 --out out/x.dat --allow-size-change
-"""
+"""用裸镜像或 ELF 装包。复用未改组件的存储流以保留原包字节。"""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import json
 import struct
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import id52_dat as codec  # noqa: E402
+from . import dat as codec
 
 EM_RX = 173
 EM_ARM = 40
 METADATA_SECTION = ".id52.meta"
 BASES = (0xFFE00000, 0x08000000, None, None)   # 1/2 有固定载入地址，3/4 无
-
-
-# ------------------------------------------------------------------ ELF 解析
 
 
 def parse_elf(blob: bytes) -> dict:
@@ -104,7 +84,7 @@ def image_from_elf(path: Path, index: int, expected_size: int, base_addr: int | 
     meta = info["meta"]
     swapped = meta.get("rx_word_swap")
     if swapped is None:
-        # 兜底：主控真身是大端镜像；ELF 若声明小端 + RX 机器码，说明是翻转形态
+        # 小端 RX ELF 以 4 字节为单位交换；DAT 存放大端裸镜像。
         swapped = (info["machine"] == EM_RX and not info["big_endian"])
     if swapped:
         payload = codec.word_swap(payload)
@@ -112,9 +92,6 @@ def image_from_elf(path: Path, index: int, expected_size: int, base_addr: int | 
     return payload, {"source": path.name, "machine": "RX" if info["machine"] == EM_RX else
                      ("ARM" if info["machine"] == EM_ARM else str(info["machine"])),
                      "swapped": bool(swapped), "entry": f"0x{info['entry']:08x}"}
-
-
-# ------------------------------------------------------------------ 差异统计
 
 
 def diff_ranges(old: bytes, new: bytes, limit: int = 6) -> list[str]:
@@ -138,11 +115,8 @@ def diff_ranges(old: bytes, new: bytes, limit: int = 6) -> list[str]:
     return out + [f"合计 {total} 字节不同"] if total else ["无差异"]
 
 
-# ---------------------------------------------------------------------- main
-
-
-def main() -> int:
-    ap = argparse.ArgumentParser(description=__doc__,
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="id52.py pack", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True, help="官方基准 .dat（提供头部、trailer 与未改动组件）")
     ap.add_argument("--src", required=True, help="存放 component1.elf / component*.bin 的目录")
@@ -152,7 +126,7 @@ def main() -> int:
     ap.add_argument("--prefer", choices=("auto", "elf", "bin"), default="auto",
                     help="同一组件同时存在 .elf 与 .bin 时用哪个；auto=内容一致才通过，"
                          "不一致则报错要求明确选择")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     base_raw = codec.read_source(Path(args.base))
     base_images, base_report = codec.unpack(base_raw)
@@ -199,7 +173,6 @@ def main() -> int:
 
     out = codec.pack(images, base_report["header_versions"], preserved=preserved)
 
-    # ---- 强制回读校验 ----
     check_images, check_report = codec.unpack(out)
     ok = True
     for i, image in enumerate(images):
@@ -235,7 +208,3 @@ def main() -> int:
     if all(d["unchanged"] for d in details) and out == base_raw:
         print("结论 : 未做任何改动，输出与官方原包逐字节相同")
     return 0 if ok else 1
-
-
-if __name__ == "__main__":
-    sys.exit(main())

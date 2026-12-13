@@ -7,9 +7,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-import id52_dat as core
-import id52_unpack as unpacker
-import id52_zh_proto as zh
+from _id52 import dat as core
+from _id52 import unpack as unpacker
+from _id52 import preview as zh
 
 
 class Stock127Tests(unittest.TestCase):
