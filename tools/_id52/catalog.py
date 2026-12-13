@@ -9,7 +9,11 @@ import json
 import struct
 from pathlib import Path
 
-from .dat import COMPONENT1_BASE as BASE, read_source
+from .dat import COMPONENT1_BASE as BASE, read_source, unpack
+
+STOCK_DAT = Path("52E127.dat")
+STOCK_CATALOG = Path("wordlists/id52e_127_menu_catalog.json")
+BUILD_CATALOG = Path("build/zh/menu_catalog.json")
 
 ITEM_TABLE = 0x2AF84              # 条目表起点（FUN_ffe22823：&UNK_ffe2af84 + idx*0x44 + lang*0xc）
 ITEM_STRIDE = 0x44
@@ -86,9 +90,9 @@ def string_slot(data: bytes, slot_word: int) -> dict:
 
 
 def iter_pages(data: bytes) -> tuple[list[dict], list[dict]]:
-    """按 0x0C 的语言步长配对页面三元组，单独返回仅有英文三元组的页面。
+    """按记录位置配对页面三元组，单独返回未配对的记录。
 
-    每个三元组依次包含语言标志、标题指针和入口指针。
+    第一组三元组是英文，紧接的 0x0C 字节处是日文。两组允许指向同一文本槽。
     """
     triples: dict[int, dict] = {}
     for offset in range(NODE_START, NODE_END, 4):
@@ -103,30 +107,28 @@ def iter_pages(data: bytes) -> tuple[list[dict], list[dict]]:
         triples[offset] = {"triple_offset": offset, "flag": flag,
                            "title": title, "label": label}
 
-    pages, en_only = [], []
-    for offset in sorted(triples):
-        triple = triples[offset]
-        jp_like = decode(triple["title"]["raw"], "ascii") is None
-        if not jp_like:
+    pages, unpaired = [], []
+    used = set()
+    for offset, triple in triples.items():
+        if offset in used:
             continue
-        paired = triples.get(offset - LANG_STRIDE)
-        if paired is None or decode(paired["title"]["raw"], "ascii") is None:
-            continue
-        pages.append(build_page(len(pages), paired, triple))
-
-    used = {int(page["en_triple"], 0) for page in pages}
-    for offset in sorted(triples):
-        if offset not in used:
-            triple = triples[offset]
-            if decode(triple["title"]["raw"], "ascii") is None:
-                continue
-            _icon, label = split_icon(triple["label"]["raw"])
-            en_only.append({
+        jp_offset = offset + LANG_STRIDE
+        paired = triples.get(jp_offset)
+        if paired is not None:
+            pages.append(build_page(len(pages), triple, paired))
+            used.add(jp_offset)
+        else:
+            icon, label = split_icon(triple["label"]["raw"])
+            unpaired.append({
                 "triple": hexs(offset),
                 "en_title": decode(triple["title"]["raw"], "ascii"),
                 "en_label": decode(label, "ascii"),
+                "offsets": {
+                    "en_title": hexs(triple["title"]["offset"]),
+                    "en_label": hexs(triple["label"]["offset"] + int(bool(icon))),
+                },
             })
-    return pages, en_only
+    return pages, unpaired
 
 
 def build_page(index: int, en: dict, jp: dict) -> dict:
@@ -258,8 +260,47 @@ def unique_texts(entries: list[dict], key: str) -> list[str]:
     return out
 
 
+def index_japanese_texts(catalog: dict) -> dict[str, list[dict]]:
+    english_offsets = {
+        page["offsets"][field] for page in catalog["pages"] for field in ("en_title", "en_label")
+    }
+    english_offsets.update(offset for page in catalog.get("unpaired_pages", ())
+                           for offset in page.get("offsets", {}).values())
+    english_offsets.update(item["en_offset"] for item in catalog["items"])
+    english_offsets.update(option["offset"] for option in catalog["options"] if option["lang"] == "en")
+    index: dict[str, list[dict]] = {}
+
+    def add(text, where, pointer, offset, size, *, english=None, icon=0):
+        if text:
+            index.setdefault(text, []).append({
+                "where": where,
+                "en": english,
+                "pointer_offset": pointer,
+                "text_offset": offset,
+                "text_address": hexs(BASE + int(offset, 16)),
+                "slot_bytes": size,
+                "icon_prefix_bytes": int(bool(icon)),
+                "ascii_only": text.isascii(),
+                "shared_with_english": offset in english_offsets,
+            })
+
+    for page in catalog["pages"]:
+        for field in ("title", "label"):
+            jp = f"jp_{field}"
+            add(page[jp], f"page[{page['index']}].{jp}", page["slots"][jp],
+                page["offsets"][jp], page["sizes"][jp], english=page[f"en_{field}"],
+                icon=page["icon"] if field == "label" else 0)
+    for item in catalog["items"]:
+        add(item["jp"], f"item[{item['index']}]", item["jp_slot"], item["jp_offset"],
+            item["jp_size"], english=item["en"])
+    for option in catalog["options"]:
+        if option["lang"] == "jp":
+            add(option["text"], f"option[{option['table']}]", option["slot"], option["offset"], option["size"])
+    return dict(sorted(index.items()))
+
+
 def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None) -> dict:
-    pages, en_only = iter_pages(component1)
+    pages, unpaired = iter_pages(component1)
     items = iter_items(component1)
     options = iter_options(component1, items)
 
@@ -268,12 +309,13 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
         return {"entries": len(entries), "unique": len(texts)}
 
     catalog = {
-        "schema": "id52-text-catalog-v1",
+        "schema": "id52-text-catalog-v3",
         "source": {
             "dat": source.name,
             "dat_sha256": dat_sha256 or hashlib.sha256(read_source(source)).hexdigest(),
             "component1_sha256": hashlib.sha256(component1).hexdigest(),
             "component1_size": len(component1),
+            "component1_base": hexs(BASE),
         },
         "tables": {
             "item_table": {"offset": hexs(ITEM_TABLE), "stride": hexs(ITEM_STRIDE),
@@ -281,7 +323,7 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
             "page_table": {"offset": hexs(NODE_START), "end": hexs(NODE_END)},
         },
         "pages": pages,
-        "en_only_pages": en_only,
+        "unpaired_pages": unpaired,
         "items": items,
         "options": options,
         "stats": {
@@ -292,12 +334,14 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
                         "unique_jp": len({o["text"] for o in options if o["lang"] == "jp"})},
         },
     }
+    catalog["japanese_texts"] = index_japanese_texts(catalog)
     return catalog
 
 
 def print_summary(catalog: dict) -> None:
     stats = catalog["stats"]
-    print(f"页面      : {stats['pages']['entries']} 条（唯一日文标题 {stats['pages']['unique']}）")
+    print(f"页面配对  : {stats['pages']['entries']} 组（唯一非空日文标题 {stats['pages']['unique']}）")
+    print(f"未配对记录: {len(catalog['unpaired_pages'])}")
     print(f"设置项    : {stats['item_labels']['entries']} 条"
           f"（唯一日文标签 {stats['item_labels']['unique']}）")
     print(f"选项字符串: {stats['options']['entries']} 条"
@@ -316,14 +360,20 @@ def write_catalog(path: Path, catalog: dict) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52.py catalog", description="ID-52 固件文案清单提取")
-    parser.add_argument("--dat", type=Path, default=Path("52E127.dat"))
-    parser.add_argument("--components", type=Path, default=Path("build/127"))
-    parser.add_argument("--out", type=Path, default=Path("build/zh/menu_catalog.json"))
+    parser.add_argument("--dat", type=Path, default=STOCK_DAT)
+    parser.add_argument("--components", type=Path, help="核对已有目录中的原厂 component1.bin")
+    parser.add_argument("--out", type=Path, help=f"默认输出 {STOCK_CATALOG}")
     args = parser.parse_args(argv)
 
-    component1 = (args.components / "component1.bin").read_bytes()
-    catalog = build_catalog(component1, args.dat)
-    write_catalog(args.out, catalog)
+    images, report = unpack(read_source(args.dat))
+    component1 = dict(images)["component1.bin"]
+    if args.components is not None:
+        path = args.components / "component1.bin"
+        if path.read_bytes() != component1:
+            parser.error(f"{path} 与原厂固件 {args.dat} 的 component1 不一致")
+    catalog = build_catalog(component1, args.dat, report["input_sha256"])
+    out = args.out or (STOCK_CATALOG if args.dat.resolve() == STOCK_DAT.resolve() else BUILD_CATALOG)
+    write_catalog(out, catalog)
     print_summary(catalog)
-    print(f"输出: {args.out}")
+    print(f"输出: {out}")
     return 0

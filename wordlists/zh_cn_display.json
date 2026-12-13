@@ -1,6 +1,6 @@
 {
   "page": "set.display",
-  "description": "ID-52A/E 1.27 SET > Display 起始连续六项词表。title 是页头，list_item 是父菜单入口；rows 按原厂设置项记录顺序列出，不宣称实机 viewport 行数。",
+  "description": "SET > Display 单页离线验证用的固定样本。title 和 list_item 定位页头与父菜单入口，rows 按固件顺序定位首屏六项，zh 提供 PCode 测宽与原位写回的期望译文。",
   "title": {
     "jp_ptr_word": "0x27580",
     "en": "DISPLAY",

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,8 @@ from _id52 import build as menu      # noqa: E402
 from _id52 import preview as proto    # noqa: E402
 
 WORDS = ROOT / "wordlists" / "zh_cn_menu.json"
+STOCK = ROOT / cat.STOCK_DAT
+STOCK_CATALOG = ROOT / cat.STOCK_CATALOG
 
 
 def predicted_bytes(text: str) -> int:
@@ -36,24 +39,56 @@ def has_kana(text: str) -> bool:
 class MenuCatalogTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        images, _report = core.unpack((ROOT / "52E127.dat").read_bytes())
+        images, report = core.unpack(STOCK.read_bytes())
         cls.main = images[0][1]
         cls.nor = images[3][1]
-        cls.pages, cls.en_only = cat.iter_pages(cls.main)
-        cls.items = cat.iter_items(cls.main)
-        cls.options = cat.iter_options(cls.main, cls.items)
+        cls.catalog = cat.build_catalog(cls.main, STOCK, report["input_sha256"])
+        cls.pages = cls.catalog["pages"]
+        cls.items = cls.catalog["items"]
+        cls.options = cls.catalog["options"]
         cls.translations = menu.load_translations(WORDS)
-        cls.targets = menu.collect_targets(
-            {"pages": cls.pages, "items": cls.items, "options": cls.options},
-            cls.translations)
+        cls.targets = menu.collect_targets(cls.catalog, cls.translations)
 
-    def test_page_table_pairs_every_japanese_triple(self):
-        self.assertEqual(len(self.pages), 174)
+    def test_stock_catalog_is_reproducible_and_matches_firmware_pointers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            generated = Path(directory) / STOCK_CATALOG.name
+            cat.write_catalog(generated, self.catalog)
+            self.assertEqual(generated.read_bytes(), STOCK_CATALOG.read_bytes())
+        for source, slots in self.catalog["japanese_texts"].items():
+            for slot in slots:
+                self.assertIs(slot["ascii_only"], source.isascii())
+                offset = int(slot["text_offset"], 16)
+                address = int(slot["text_address"], 16)
+                pointer = cat.read_u32(self.main, int(slot["pointer_offset"], 16))
+                self.assertEqual(address, core.COMPONENT1_BASE + offset)
+                self.assertEqual(pointer, address - slot["icon_prefix_bytes"])
+                self.assertEqual(self.main[offset:offset + slot["slot_bytes"]], source.encode("cp932") + b"\0")
+
+    def test_catalog_with_edited_address_is_rejected(self):
+        saved = json.loads(STOCK_CATALOG.read_text(encoding="utf-8"))
+        saved["japanese_texts"]["ディスプレイ設定"][0]["text_address"] = "0xffe5508d"
+        with tempfile.TemporaryDirectory() as directory:
+            modified = Path(directory) / STOCK_CATALOG.name
+            cat.write_catalog(modified, saved)
+            with self.assertRaisesRegex(menu.BuildError, "文案清单不一致"):
+                menu.check_catalog(modified, self.catalog, STOCK)
+
+    def test_unknown_translation_key_is_rejected(self):
+        with self.assertRaisesRegex(menu.BuildError, "原厂清单未收录"):
+            menu.collect_targets(self.catalog, {"不存在的原文": "译文"})
+
+    def test_page_table_pairs_triples_by_position(self):
+        self.assertEqual(len(self.pages), 193)
+        self.assertEqual(self.catalog["unpaired_pages"], [])
         for page in self.pages:
-            self.assertTrue(page["jp_title"], f"页面 {page['index']} 日文标题为空")
+            self.assertEqual(int(page["jp_triple"], 16) - int(page["en_triple"], 16), cat.LANG_STRIDE)
+            self.assertIsNotNone(page["jp_title"])
             self.assertIsNotNone(page["en_title"])
             self.assertFalse(page["icon_mismatch"])
-            self.assertGreater(page["sizes"]["jp_title"], 1)
+        lcd = self.pages[-1]
+        self.assertEqual((lcd["en_title"], lcd["jp_title"], lcd["jp_label"]), ("", "", "LCDチェック"))
+        self.assertEqual(self.catalog["japanese_texts"]["LCDチェック"][0]["text_address"], "0xffe55aa4")
+        self.assertTrue(all(slot["shared_with_english"] for slot in self.catalog["japanese_texts"]["REFLECTOR"]))
 
     def test_item_table_starts_at_documented_offset_and_stops_at_table_end(self):
         self.assertEqual(self.items[0]["record_offset"], "0x2af84")
@@ -105,6 +140,25 @@ class MenuCatalogTests(unittest.TestCase):
     def test_shared_english_strings_are_not_retargeted(self):
         shared = {int(item["jp_offset"], 16) for item in self.items if item["shared_text"]}
         self.assertFalse(shared & set(self.targets))
+        slots = self.catalog["japanese_texts"]["OFF"]
+        shared_options = {int(slot["text_offset"], 16) for slot in slots
+                          if slot["where"].startswith("option[") and slot["shared_with_english"]}
+        self.assertTrue(shared_options)
+        self.assertFalse(shared_options & set(menu.collect_targets(self.catalog, {"OFF": "关闭"})))
+
+    def test_ascii_source_can_be_written_to_an_independent_slot(self):
+        component = bytearray(8)
+        component.extend(b"Check\0")
+        component[:4] = (core.COMPONENT1_BASE + 8).to_bytes(4, "big")
+        source = {"japanese_texts": {"Check": [{
+            "text_offset": "0x8", "slot_bytes": 6, "where": "page[0].jp_label",
+            "en": "Check", "icon_prefix_bytes": 0, "shared_with_english": False,
+        }]}}
+        targets = menu.collect_targets(source, {"Check": "检查"})
+        written, skipped = menu.apply_patches(component, targets, {"检": 0xE020, "查": 0xE021})
+        self.assertEqual(len(written), 1)
+        self.assertEqual(skipped, [])
+        self.assertEqual(component[8:], bytes.fromhex("e020e0210000"))
 
     def test_glyph_slots_cover_all_hanzi(self):
         fonts = [font for font in core.read_fonts(self.main, self.nor)
@@ -137,6 +191,13 @@ class WordlistFileTests(unittest.TestCase):
         data = json.loads(WORDS.read_text(encoding="utf-8"))
         for key, value in data["translations"].items():
             self.assertFalse(has_kana(value), f"{key} 的译文仍含假名：{value}")
+
+    def test_duplicate_translation_keys_are_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            words = Path(directory) / WORDS.name
+            words.write_text('{"translations":{"オート":"自动","オート":"自适应"}}', encoding="utf-8")
+            with self.assertRaisesRegex(menu.BuildError, "重复键"):
+                menu.load_translations(words)
 
 
 if __name__ == "__main__":

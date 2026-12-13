@@ -18,7 +18,6 @@ from .display.layout import TEXT_BUDGET
 TARGET_FONTS = (0, 3, 4)         # 菜单正文所用字体；三套共用同一组外字码位
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = Path("build/zh/menu")
-DEFAULT_CATALOG = Path("build/zh/menu_catalog.json")
 
 
 class BuildError(RuntimeError):
@@ -26,8 +25,16 @@ class BuildError(RuntimeError):
 
 
 def load_translations(path: Path) -> dict[str, str]:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    table = data.get("translations")
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise BuildError(f"{path} 含重复键：{key!r}")
+            result[key] = value
+        return result
+
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    table = data.get("translations") if isinstance(data, dict) else None
     if not isinstance(table, dict):
         raise BuildError(f"{path} 缺少 translations 字典")
     for key, value in table.items():
@@ -38,6 +45,12 @@ def load_translations(path: Path) -> dict[str, str]:
 
 def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, dict]:
     """按偏移合并写回目标，因为同一字符串可由多处菜单引用。"""
+    sources = catalog.get("japanese_texts")
+    if sources is None:
+        sources = catalog_tool.index_japanese_texts(catalog)
+    unknown = translations.keys() - sources.keys()
+    if unknown:
+        raise BuildError("原厂清单未收录的译文键：" + "、".join(map(repr, sorted(unknown))))
     targets: dict[int, dict] = {}
 
     def add(offset: int, size: int, zh: str, ref: dict, icon: int) -> None:
@@ -53,37 +66,14 @@ def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, di
                 f"{record['zh']!r} / {zh!r}（{record['refs'][0]['where']} 与 {ref['where']}）")
         record["refs"].append(ref)
 
-    for page in catalog["pages"]:
-        for field in ("jp_title", "jp_label"):
-            source = page[field]
-            zh = translations.get(source)
-            if not zh or not source or zh == source:
-                continue
-            offset = int(page["offsets"][field], 16)
-            add(offset, page["sizes"][field], zh,
-                {"where": f"page[{page['index']}].{field}", "jp": source,
-                 "en": page[field.replace("jp_", "en_")]},
-                page["icon"] if field == "jp_label" else 0)
-
-    for item in catalog["items"]:
-        source = item["jp"]
-        zh = translations.get(source)
-        if not zh or not source or zh == source:
-            continue
-        if item["shared_text"]:
-            continue  # 英文分支也从这个槽位读取。
-        add(int(item["jp_offset"], 16), item["jp_size"], zh,
-            {"where": f"item[{item['index']}]", "jp": source, "en": item["en"]}, 0)
-
-    for option in catalog["options"]:
-        if option["lang"] != "jp":
-            continue
-        source = option["text"]
-        zh = translations.get(source)
+    for source, zh in translations.items():
         if not zh or zh == source:
             continue
-        add(int(option["offset"], 16), option["size"], zh,
-            {"where": f"option[{option['table']}]", "jp": source, "en": None}, 0)
+        for slot in sources[source]:
+            if slot["shared_with_english"]:
+                continue
+            add(int(slot["text_offset"], 16), slot["slot_bytes"], zh,
+                {"where": slot["where"], "jp": source, "en": slot["en"]}, slot["icon_prefix_bytes"])
 
     return targets
 
@@ -170,10 +160,14 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
     written = {int(entry["offset"], 16) for entry in build_report["written_entries"]}
     skipped = {int(entry["offset"], 16): entry["skip"]
                for entry in build_report["skipped_entries"]}
+    shared = {int(slot["text_offset"], 16) for slots in catalog["japanese_texts"].values()
+              for slot in slots if slot["shared_with_english"]}
 
     def status(offset: int, jp: str) -> str:
         if offset in skipped:
             return "跳过：" + skipped[offset]
+        if offset in shared:
+            return "保留原文（英文分支共用该字符串）"
         if offset in written:
             return "已写入"
         return "保留原文（未收录）" if jp not in translations else "保留原文"
@@ -181,6 +175,9 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
     def table_row(*cells: object) -> str:
         escaped = [str(cell).replace("|", r"\|") if cell is not None else "" for cell in cells]
         return "| " + " | ".join(escaped) + " |"
+
+    def address(offset: int) -> str:
+        return f"`0x{core.COMPONENT1_BASE + offset:x}`"
 
     source = catalog["source"]
     lines = ["# ID-52E 1.27 界面文案清单", "",
@@ -190,34 +187,29 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
              "「保留原文」包含未收录的数字/方位/格式模板等条目。", ""]
 
     lines += ["## 页面标题与入口标签（%d 页）" % len(catalog["pages"]), "",
-              "| # | 类型 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|"]
+              "| # | 类型 | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|---|"]
     for page in catalog["pages"]:
         for field, label in (("title", "标题"), ("label", "入口")):
             jp = page[f"jp_{field}"]
             offset = int(page["offsets"][f"jp_{field}"], 16)
-            lines.append(table_row(page["index"], label, page[f"en_{field}"], jp,
+            lines.append(table_row(page["index"], label, address(offset), page[f"en_{field}"], jp,
                                    translations.get(jp, ""), status(offset, jp)))
 
     lines += ["", "## 设置项标签（%d 条）" % len(catalog["items"]), "",
-              "| # | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|"]
+              "| # | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|"]
     for item in catalog["items"]:
         jp = item["jp"]
         offset = int(item["jp_offset"], 16)
-        note = status(offset, jp)
-        if item["shared_text"]:
-            note = "保留原文（英文分支共用该字符串）"
-        lines.append(table_row(item["index"], item["en"], jp, translations.get(jp, ""), note))
+        lines.append(table_row(item["index"], address(offset), item["en"], jp,
+                               translations.get(jp, ""), status(offset, jp)))
 
-    options = {}
-    for option in catalog["options"]:
-        if option["lang"] == "jp":
-            jp = option["text"]
-            note = status(int(option["offset"], 16), jp)
-            options.setdefault((jp, note), translations.get(jp, ""))
-    lines += ["", "## 选项字符串（%d 条，按原文及状态去重）" % len(options), "",
-              "| 日文原文 | 中文 | 状态 |", "|---|---|---|"]
-    for (jp, note), zh in options.items():
-        lines.append(table_row(jp, zh, note))
+    options = [option for option in catalog["options"] if option["lang"] == "jp"]
+    lines += ["", "## 选项字符串（%d 个文本槽）" % len(options), "",
+              "| 文本地址 | 日文原文 | 中文 | 状态 |", "|---|---|---|---|"]
+    for option in options:
+        jp = option["text"]
+        offset = int(option["offset"], 16)
+        lines.append(table_row(address(offset), jp, translations.get(jp, ""), status(offset, jp)))
 
     path = out / "wordlist.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -277,6 +269,15 @@ def verify(out: Path) -> dict:
     return report
 
 
+def check_catalog(path: Path, generated: dict, dat: Path) -> None:
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    source = {**generated["source"], "dat": saved.get("source", {}).get("dat")}
+    expected = {**generated, "source": source}
+    if saved != expected:
+        raise BuildError(f"{path} 与原厂固件 {dat} 的文案清单不一致。"
+                         f"请用 id52.py catalog --dat {dat} --out {path} 重建。")
+
+
 def build(dat: Path, components: Path | None, catalog_path: Path | None, words: Path,
           out: Path, pack: bool) -> dict:
     raw = core.read_source(dat)
@@ -291,19 +292,17 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     component4 = images["component4.bin"]
     dat_sha256 = stock["input_sha256"]
     component1_sha256 = stock["components"][0]["decoded_sha256"]
+    catalog = catalog_tool.build_catalog(component1, dat, dat_sha256)
+    if catalog_path is not None:
+        check_catalog(catalog_path, catalog, dat)
+    elif dat.resolve() == ROOT / catalog_tool.STOCK_DAT:
+        check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
+    translations = load_translations(words)
+    targets = collect_targets(catalog, translations)
     if catalog_path is None:
-        catalog = catalog_tool.build_catalog(component1, dat, dat_sha256)
-        generated_catalog = DEFAULT_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
+        generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
-    else:
-        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
-        source = catalog["source"]
-        if (source["dat_sha256"], source["component1_sha256"]) != (dat_sha256, component1_sha256):
-            raise BuildError(f"{catalog_path} 与基准固件 {dat} 不一致")
-    translations = load_translations(words)
-
-    targets = collect_targets(catalog, translations)
     texts = sorted({record["zh"] for record in targets.values()})
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
 
@@ -412,8 +411,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify", action="store_true", help="构建后回读校验")
     args = parser.parse_args(argv)
 
-    report = build(args.dat, args.components, args.catalog, args.words,
-                   args.out, not args.no_pack)
+    try:
+        report = build(args.dat, args.components, args.catalog, args.words,
+                       args.out, not args.no_pack)
+    except (BuildError, FileNotFoundError, json.JSONDecodeError) as error:
+        parser.error(str(error))
     print_summary(report)
     if args.verify:
         check = verify(args.out)
