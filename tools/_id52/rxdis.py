@@ -10,8 +10,8 @@ anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 
 from __future__ import annotations
 
-from .memory import MemoryBus
-from .rxops import EXT_ALU
+from emu.memory import MemoryBus
+from emu.rxops import EXT_ALU
 
 CC = ("EQ", "NE", "GEU", "LTU", "GTU", "LEU", "PZ", "N",
       "GE", "LT", "GT", "LE", "O", "NO", "", "")
@@ -446,15 +446,15 @@ def disasm_range(mem: MemoryBus, start: int, end: int) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``id52.py disasm 0xFFE00A84 0xFFE00B25``"""
+    """``id52 disasm 0xFFE00A84 0xFFE00B25``"""
     import argparse
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description="解码 RX 固件区间（MDE=0，指令按 32 位字翻转）")
+    parser = argparse.ArgumentParser(prog="id52 disasm", description="解码 RX 固件区间（MDE=0，指令按 32 位字翻转）")
     parser.add_argument("start", type=lambda v: int(v, 0), help="起始地址，如 0xFFE00A84")
     parser.add_argument("end", type=lambda v: int(v, 0), help="结束地址（不含）")
     parser.add_argument("--rom", type=Path,
-                        default=Path(__file__).resolve().parents[1] / "build/127/component1.bin",
+                        default=Path(__file__).resolve().parents[2] / "build/127/component1.bin",
                         help="component1 裸镜像")
     args = parser.parse_args(argv)
     if not args.rom.exists():

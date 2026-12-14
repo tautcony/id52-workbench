@@ -136,7 +136,7 @@ ff e2 9d 90  选项表指针（+0x14）
 
 重复执行构建得到逐字节相同的包（同一 SHA-256），构建过程不含时间戳或随机量。
 
-更新路径模拟（`tools/id52.py update-check`，参数需同时给 `--glyph-map` 与 `--prototype-glyph-map`，两者都指向本轮的 `glyphs.json`）：
+更新路径模拟（`id52 update check`，参数需同时给 `--glyph-map` 与 `--prototype-glyph-map`，两者都指向本轮的 `glyphs.json`）：
 
 - verify-only 包沿用 Bank 1 `3.31` 标记，主控审计标记与 component4 标记相符，最低版本检查通过；但**同版本规则会跳过 Bank 1**（`changed_bank1_payload_would_be_skipped = true`），88,944 个改动字节不会被安装。
 - 内存候选把头部字段 5、主控审计标记、Bank 1 标记联动到 `3.32` 后，更新会选择 Bank 1，写入扇区 `102–106` 与 marker sector `119`，共 6 个扇区，与候选差异扇区一致；回滚与恢复均能把四组件逐字节还原为原包。

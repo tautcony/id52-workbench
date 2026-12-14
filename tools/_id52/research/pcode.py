@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[3]
 GHIDRA_SCRIPTS = ROOT / "tools/analysis"
 
 PATCH = ROOT / "build/zh/patch.json"
-P1 = ROOT / "build/p1_render"
+GLYPH_DIR = ROOT / "build/p1_render"
 FB_WIDTH, FB_HEIGHT, FB_STRIDE = 320, 280, 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
 
@@ -74,15 +74,15 @@ def prepare(c1, c4, row_font=0):
             x += advance
         if not is_title:
             row_index += 1
-    P1.mkdir(parents=True, exist_ok=True)
-    (P1 / "spec.txt").write_text(";".join(specs) + "\n")
+    GLYPH_DIR.mkdir(parents=True, exist_ok=True)
+    (GLYPH_DIR / "spec.txt").write_text(";".join(specs) + "\n")
     print(
         f"prepared {len(entries)} strings, {len(specs)} glyphs from patched c1/c4; real advances summed from descriptors"
     )
 
 
 def render_expected(c1, c4):
-    specs = (P1 / "spec.txt").read_text().strip().split(";")
+    specs = (GLYPH_DIR / "spec.txt").read_text().strip().split(";")
     expected = bytearray(FB_SIZE)
     for spec in specs:
         off, width, height, stride, top, x, ramp = map(int, spec.split(","))
@@ -116,42 +116,73 @@ def verify_frame(frame, c1, c4):
 
 
 def render_main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(prog="id52.py p1-render")
-    parser.add_argument("--component1", default="build/zh/component1.patched.bin")
-    parser.add_argument("--component4", default="build/zh/component4.patched.bin")
-    parser.add_argument("--verify", type=Path, help="verify an existing framebuffer")
-    parser.add_argument("--prepare-only", action="store_true", help="write the glyph plan without running the analysis environment")
-    parser.add_argument("--ghidra", default=os.environ.get("GHIDRA", "analyzeHeadless"))
+    parser = argparse.ArgumentParser(prog="id52 text render-glyphs", description="生成字形清单，逐字绘制菜单并核对参考帧")
+    parser.add_argument("--backend", choices=("emu", "ghidra"), default="ghidra",
+                        help="使用 RX 模拟器或 Ghidra PCode（默认 ghidra）")
+    parser.add_argument("--component1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
+    parser.add_argument("--component4", "--ext", type=Path, default=ROOT / "build/zh/component4.patched.bin")
     parser.add_argument("--row-font", type=int, default=0)
+    parser.add_argument("--prepare-only", action="store_true", help="仅根据中文组件生成字形清单")
+    ghidra = parser.add_argument_group("Ghidra")
+    ghidra.add_argument("--verify", type=Path, help="验证已有的小端 RGB565 帧，跳过 Ghidra 执行")
+    ghidra.add_argument("--ghidra", help="analyzeHeadless 路径")
+    emu = parser.add_argument_group("RX 模拟器")
+    emu.add_argument("--rom", type=Path, help="执行绘制函数的 ROM，默认使用原厂 component1")
+    emu.add_argument("--spec", type=Path, help="使用已有字形清单，跳过清单生成")
+    emu.add_argument("--out", type=Path, help="大端 RGB565 输出路径")
+    emu.add_argument("--compare", type=Path, help="小端参考帧，默认在 text.bin 存在时比对")
     args = parser.parse_args(argv)
-    c1 = Path(args.component1).read_bytes()
-    c4 = Path(args.component4).read_bytes()
-    prepare(c1, c4, args.row_font)
+    if args.backend == "ghidra" and any((args.rom, args.spec, args.out, args.compare)):
+        parser.error("--rom、--spec、--out 和 --compare 仅用于 --backend emu")
+    if args.backend == "emu" and (args.verify or args.ghidra):
+        parser.error("--verify 和 --ghidra 仅用于 --backend ghidra")
+    if args.prepare_only and (args.spec or args.verify or args.out or args.compare):
+        parser.error("--prepare-only 不能同时指定清单输入、渲染输出或参考帧")
+    if args.compare and not args.compare.is_file():
+        parser.error(f"找不到参考帧 {args.compare}")
+
+    c4 = args.component4.read_bytes()
+    if not args.spec:
+        c1 = args.component1.read_bytes()
+        prepare(c1, c4, args.row_font)
     if args.prepare_only:
         return 0
+    if args.backend == "emu":
+        from .glyphs import render_frame
 
-    frame_path = args.verify
-    if frame_path is None:
-        frame_path = P1 / "text.bin"
-        frame_path.unlink(missing_ok=True)
-        specs = (P1 / "spec.txt").read_text().strip()
-        log_path = P1 / "text.log"
-        with tempfile.TemporaryDirectory(prefix="id52-p1-render-") as project:
+        reference = GLYPH_DIR / "text.bin"
+        return render_frame(
+            args.rom or ROOT / "build/127/component1.bin", c4,
+            args.spec or GLYPH_DIR / "spec.txt", args.out or GLYPH_DIR / "emu_text.bin",
+            args.compare or (reference if reference.is_file() else None),
+        )
+
+    if args.verify:
+        frame = args.verify.read_bytes()
+    else:
+        ghidra = args.ghidra or os.environ.get("GHIDRA", "analyzeHeadless")
+        if not shutil.which(ghidra):
+            parser.error("找不到 analyzeHeadless，请指定 --ghidra 或使用 --backend emu")
+        specs = (GLYPH_DIR / "spec.txt").read_text().strip()
+        log_path = GLYPH_DIR / "text.log"
+        with tempfile.TemporaryDirectory(prefix="id52-glyphs-") as project:
+            frame_path = Path(project) / "text.bin"
             with log_path.open("w") as log:
                 run = subprocess.run(
-                    [args.ghidra, project, "p1", "-import", str(ROOT / "build/127/component1.elf"),
+                    [ghidra, project, "glyphs", "-import", str(ROOT / "build/127/component1.elf"),
                      "-noanalysis", "-scriptPath", str(GHIDRA_SCRIPTS / "pcode"),
                      "-postScript", "PcodeRunLine.java", "0", str(frame_path), specs,
                      str(Path(args.component4).resolve())],
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                 )
-        if run.returncode or not frame_path.is_file() or frame_path.stat().st_size != FB_SIZE:
-            raise SystemExit(f"PCode rendering failed. See {log_path}")
+            if run.returncode or not frame_path.is_file():
+                raise SystemExit(f"PCode rendering failed. See {log_path}")
+            frame = frame_path.read_bytes()
 
-    frame = frame_path.read_bytes()
     count = verify_frame(frame, c1, c4)
     if args.verify is None:
-        write_frame_png(frame, P1 / "text.png")
+        (GLYPH_DIR / "text.bin").write_bytes(frame)
+        write_frame_png(frame, GLYPH_DIR / "text.png")
     print(f"pixel verification passed: original per-state ramps, "
           f"{FB_WIDTH}x{FB_HEIGHT}, ink_pixels={count}, text pixels match")
     return 0
@@ -166,7 +197,7 @@ def write_frame_png(raw: bytes, out: Path) -> None:
 
 
 def frame_png_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py frame-png", description="将 320×280 RGB565 帧缓冲转成 PNG")
+    parser = argparse.ArgumentParser(prog="id52 frame-png", description="将 320×280 RGB565 帧缓冲转成 PNG")
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args(argv)
@@ -179,7 +210,7 @@ def frame_png_main(argv: list[str] | None = None) -> int:
 
 
 def measure_main(argv: list[str] | None = None):
-    ap = argparse.ArgumentParser(prog="id52.py p1-measure")
+    ap = argparse.ArgumentParser(prog="id52 text measure-width", description="测量菜单标题和各行文字的像素宽度")
     ap.add_argument("--c1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
     ap.add_argument("--c4", type=Path, default=ROOT / "build/zh/component4.patched.bin")
     ap.add_argument("--row-font", type=int, default=0, help="font index for the title and menu rows")
@@ -278,7 +309,7 @@ def measure_main(argv: list[str] | None = None):
 
 
 def loop_main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(prog="id52.py p1-loop")
+    parser = argparse.ArgumentParser(prog="id52 text render-lines", description="执行固件的整行文字绘制循环")
     parser.add_argument("--c1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
     parser.add_argument("--c4", type=Path, default=ROOT / "build/zh/component4.patched.bin")
     parser.add_argument("--font", type=int, default=0, help="font index for title and menu rows")

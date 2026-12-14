@@ -1,14 +1,10 @@
-"""CLI helpers for the Python ID-52 UI Emulator."""
+"""Run the firmware pixel writer on the RX emulator."""
 
-from __future__ import annotations
-
-import argparse
 from pathlib import Path
 
-from .cpu import RxCpu
-from .memory import MemoryBus
+from emu.cpu import RxCpu
+from emu.memory import MemoryBus
 
-ROOT = Path(__file__).resolve().parents[1]
 SENTINEL = 0x0000B000
 STACK_TOP = 0x00038000
 FB_BASE = 0x0000B8DC
@@ -17,7 +13,7 @@ FB_HEIGHT = 280
 FB_STRIDE = 0x280
 
 
-def run_p1_spec(
+def render_glyphs(
     rom: bytes,
     ext_flash: bytes,
     spec_text: str,
@@ -51,27 +47,20 @@ def run_p1_spec(
     return mem.read_bytes(FB_BASE, FB_STRIDE * FB_HEIGHT), cpu.steps
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="用纯 Python RX 模拟器执行 P1 字形绘制")
-    parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
-    parser.add_argument("--ext", type=Path, default=ROOT / "build/zh/component4.patched.bin")
-    parser.add_argument("--spec", type=Path, default=ROOT / "build/p1_render/spec.txt")
-    parser.add_argument("--out", type=Path, default=ROOT / "build/p1_render/emu_text.bin")
-    parser.add_argument("--compare", type=Path, default=ROOT / "build/p1_render/text.bin")
-    args = parser.parse_args(argv)
+def render_frame(rom: Path, flash: bytes, spec: Path, out: Path, reference: Path | None) -> int:
+    fb, steps = render_glyphs(rom.read_bytes(), flash, spec.read_text())
+    if reference is not None and out.resolve() == reference.resolve():
+        raise SystemExit("Output and reference must be different files")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(fb)
+    print(f"render-glyphs: {steps} steps, fb_non_zero={len(fb) - fb.count(0)} bytes -> {out}")
 
-    fb, steps = run_p1_spec(args.rom.read_bytes(), args.ext.read_bytes(), args.spec.read_text())
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_bytes(fb)
-    nz = sum(1 for b in fb if b != 0)
-    print(f"emu-p1: {steps} steps, fb_non_zero={nz} bytes -> {args.out}")
-
-    if args.compare.exists():
-        ref = args.compare.read_bytes()
+    if reference is not None:
+        # RX writes big-endian RGB565. Ghidra's reference stores little-endian words.
         fb_le16 = bytearray(len(fb))
         fb_le16[0::2] = fb[1::2]
         fb_le16[1::2] = fb[0::2]
-        if bytes(fb_le16) != ref:
-            raise SystemExit(f"Pixel mismatch against {args.compare}")
-        print(f"emu-p1: exact 16-bit pixel match with {args.compare}")
+        if fb_le16 != reference.read_bytes():
+            raise SystemExit(f"Pixel mismatch against {reference}")
+        print(f"render-glyphs: exact 16-bit pixel match with {reference}")
     return 0

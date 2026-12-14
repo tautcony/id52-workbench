@@ -359,7 +359,7 @@ def write_catalog(path: Path, catalog: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py catalog", description="ID-52 固件文案清单提取")
+    parser = argparse.ArgumentParser(prog="id52 catalog", description="ID-52 固件文案清单提取")
     parser.add_argument("--dat", type=Path, default=STOCK_DAT)
     parser.add_argument("--components", type=Path, help="核对已有目录中的原厂 component1.bin")
     parser.add_argument("--out", type=Path, help=f"默认输出 {STOCK_CATALOG}")

@@ -143,7 +143,7 @@ def validate_font0_resources(resource_path: Path, stock_c4: bytes, c1: bytes,
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="id52.py update-check", description=__doc__)
+    ap = argparse.ArgumentParser(prog="id52 update check", description=__doc__)
     ap.add_argument("--stock", type=Path, default=STOCK)
     ap.add_argument("--candidate", type=Path, default=CANDIDATE)
     ap.add_argument("--resources", type=Path,

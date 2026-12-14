@@ -9,14 +9,7 @@ if [ "${1-}" = --python ]; then
 fi
 
 case "${1-}" in
-    ui|p1) command=id52-emu-$1; shift ;;
-    disasm) command=id52-disasm; shift ;;
-    -h|--help)
-        echo "Usage: ./emu.sh [--python VERSION] [ui|p1|disasm] [ARGS...]"
-        echo "Defaults: pypy3.11, ui. Use ./emu.sh ui --help for UI options."
-        exit 0 ;;
-    ''|-*) command=id52-emu-ui ;;
-    *) echo "Unknown emulator command: $1 (expected ui, p1 or disasm)" >&2; exit 2 ;;
+    -h|--help) echo '用法: ./emu.sh [--python VERSION] [界面参数...]（默认 PyPy 3.11）' ;;
 esac
 
-exec uv run --project "$root" --locked --isolated --python "$python" "$command" "$@"
+exec uv run --project "$root" --locked --isolated --python "$python" id52-emu "$@"

@@ -116,7 +116,7 @@ def diff_ranges(old: bytes, new: bytes, limit: int = 6) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="id52.py pack", description=__doc__,
+    ap = argparse.ArgumentParser(prog="id52 pack", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", required=True, help="官方基准 .dat（提供头部、trailer 与未改动组件）")
     ap.add_argument("--src", required=True, help="存放 component1.elf / component*.bin 的目录")

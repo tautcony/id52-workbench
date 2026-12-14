@@ -275,7 +275,7 @@ def check_catalog(path: Path, generated: dict, dat: Path) -> None:
     expected = {**generated, "source": source}
     if saved != expected:
         raise BuildError(f"{path} 与原厂固件 {dat} 的文案清单不一致。"
-                         f"请用 id52.py catalog --dat {dat} --out {path} 重建。")
+                         f"请用 id52 catalog --dat {dat} --out {path} 重建。")
 
 
 def build(dat: Path, components: Path | None, catalog_path: Path | None, words: Path,
@@ -401,7 +401,7 @@ def print_summary(report: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py build", description="ID-52 全量界面汉化构建")
+    parser = argparse.ArgumentParser(prog="id52 build", description="ID-52 全量界面汉化构建")
     parser.add_argument("--dat", type=Path, default=Path("52E127.dat"))
     parser.add_argument("--components", type=Path, help="核对已有的原厂组件目录")
     parser.add_argument("--catalog", type=Path, help="使用已有的原厂文案清单")

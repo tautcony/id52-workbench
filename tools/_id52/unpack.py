@@ -176,7 +176,7 @@ def component4_map(image: bytes) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(prog="id52.py unpack", description=__doc__,
+    ap = argparse.ArgumentParser(prog="id52 unpack", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("dat", help="官方 .dat，或只含一个 .dat 的 .zip")
     ap.add_argument("outdir", help="输出目录，例如 build/127")

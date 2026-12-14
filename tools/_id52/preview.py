@@ -796,10 +796,10 @@ def run_preview() -> int:
         ):
             run(*cli, "preview", *step)
 
-        run(*cli, "p1-render")
+        run(*cli, "text", "render-glyphs")
         report = output / "menu-screen-validation.json"
         if SCREENSHOT.is_file():
-            run(*cli, "screen-check", "--report", str(report), "--comparison-image",
+            run(*cli, "screenshot", "check", "--report", str(report), "--comparison-image",
                 str(output / "time_set_reference_vs_render.png"))
         else:
             payload = {
@@ -822,7 +822,7 @@ def run_preview() -> int:
 def main(argv: list[str] | None = None) -> int:
     if argv == []:
         return run_preview()
-    parser = argparse.ArgumentParser(prog="id52.py preview", description=__doc__,
+    parser = argparse.ArgumentParser(prog="id52 preview", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 

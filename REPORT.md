@@ -21,7 +21,7 @@
 
 单页渲染覆盖页头、父菜单入口和首屏六行，共 8 个文本槽、13 个汉字。英、日、中文 320×280 预览的非文字区域 72,695/72,695 像素一致。Display 页没有对应的官方实屏图，布局使用固件坐标及同类菜单的官方截图。见[词条证据](docs/evidence/display-items.md)、[坐标证据](docs/evidence/display-coordinates.md)和[背景证据](docs/evidence/menu-background.md)。
 
-字体 0 的标题与六行由虚拟机执行固件自身的绘制与测宽代码得出，结果与字库查表测宽一致。完整 320×280 帧的 4,016 个非背景像素与字形点阵重建结果一致。单页 DAT 回读通过，SHA-256 为 `ffcba56cfacf22596817ef8663324112d0c310c6ee7d70fc7aba81728d60678b`。见 [P1 测宽](docs/evidence/p1-measure-summary.txt) 和 [P1 绘制](docs/evidence/p1-render.txt)。
+字体 0 的标题与六行由虚拟机执行固件自身的绘制与测宽代码得出，结果与字库查表测宽一致。完整 320×280 帧的 4,016 个非背景像素与字形点阵重建结果一致。单页 DAT 回读通过，SHA-256 为 `ffcba56cfacf22596817ef8663324112d0c310c6ee7d70fc7aba81728d60678b`。见 [菜单文字测宽](docs/evidence/p1-measure-summary.txt) 和 [菜单字形绘制](docs/evidence/p1-render.txt)。
 
 TIME SET 官方 PDF 截图与固件渲染的原始 RGB 精确匹配率为 69.54%，平均每通道差 0.956、最大差 7。按 PDF 的 RGB565 导出模型清除低位后，89,600/89,600 像素一致。SET (2/3) 官方截图的滚动条区域 2,151/2,151 像素一致。缺少官方截图时，单页流程仍生成三语预览，截图报告标记为 `unverified`。见[背景证据](docs/evidence/menu-background.md)。
 
