@@ -203,7 +203,58 @@ FFE82090  R14 = 0x88001 ; BCLR #1, [R14] ; RTS   ; 清外设标志
   1. 找到扫描 `0x9480` 起第二个位图的调度入口（时基中断里尚未定位）；
   2. 找到槽池的弹队者（清 `buf[head]` 并推进 head 的那段代码），看任务 11 为什么不走它。
 - 在调度修好之前，`0xFFEC8176` 的输入（`0x4BExx`、`0x4506x`、`0x8C041`/`0x8C044`）
-  不可能变化，继续增加步数没有意义。
+  不可能变化，继续增加步数没有意义。返回值的精确来源见下一节。
+
+## 八、开机轮询返回值的精确来源
+
+`0xFFEC8176` 的返回值不是从 `0x4BExx` 标志位直接算出来的，而是三层转手：
+
+```asm
+; 0xFFEC8176 尾部
+FFEC81A3  MOV.L R1, R7          ; R7 = 0xFFEC793B()
+FFEC81A7  MOV.L R7, 4[R0]       ; 存进栈帧 local[4]
+...
+FFEC8767  MOV.L 4[R0], R6
+FFEC876C  MOVU.W R6, R1         ; 返回值 = local[4] & 0xFFFF
+FFEC8770  BRA.W 0xFFEC7CA5
+```
+
+```asm
+; 0xFFEC793B：先看 UI 状态机
+FFEC793B  MOV.L #0x403A8, R14
+FFEC7941  MOVU.B 72[R14], R14   ; u8[0x403F0]：0 走事件路径，非 0 直接返回 0
+FFEC7947  BRA.A 0xFFE97DB5
+```
+
+```asm
+; 0xFFE97DB5：真正的事件计数
+FFE97DB5  MOV.L #0x4B21A, R14
+FFE97DBB  MOVU.B 40[R14], R15   ; u8[0x4B242]
+FFE97DBE  SHLL #0x7, R15
+FFE97DC0  ADD.L 164[R14], R15   ; + u32[0x4B2BE]
+FFE97DC3  MOVU.W R15, R1        ; 截成 16 位
+```
+
+即 `返回值 = ((u8[0x4B242] << 7) + u32[0x4B2BE]) & 0xFFFF`。
+
+实测（3M 步，无注入）：
+
+```text
+u8[0x403F0]  = 0x00
+u8[0x4B242]  = 0x00
+u32[0x4B2BE] = 0x00000000   ->  返回值 0
+```
+
+6M 步内 `0x4B242` 与 `0x4B2BE` **从未被写**（`0x4B200..0x4B400` 的写热点只有
+`0x4B3F8`，8885 次）。也就是说这条计数器没有生产者，返回值恒为 0，
+`0x4BE0A` 的状态机（`0xFFEB8C64` 里 `CMP #1` / `CMP #2`）永远停在 0。
+
+这解释了为什么此前把 `0xFFEC8176` 的返回值硬改成 1 能让循环前进：该函数只是转发这个
+计数，把上游补上等价于伪造事件。真正要补的是这个计数器的写入者。
+
+> 上述反汇编已用 binutils `rx-elf` 的 `objdump` 逐条对齐（此前 `rxdis.py` 把
+> `0xFFEC818C` 的 `sceq.b 20[r6]` 解成了 `SCEQ.B R6` + 幽灵 `BEQ.S`）。校验方法与
+> 其它 4 处修正见 [RX 解码器对照校验](rx-decode-audit.md)。
 
 新增工具：`tools/_id52/emu/rxdis.py`（RX MDE=0 反汇编，与 `cpu.py` 同一套编码）。
 `tests/test_emu_rx.py::TestRxDisassembler` 用 3 段已知地址的指令文本 + 20 000 步真实执行流
