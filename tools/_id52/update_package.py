@@ -9,7 +9,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import build, catalog, dat, text, update
+from . import build, catalog, dat, menu_tiles, text, update
 from .research import radio_update
 
 STOCK_SHA256 = "e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce"
@@ -31,23 +31,37 @@ def validate_translation_payload(directory: Path, original: list[bytes], patched
     slots = {(int(slot["text_offset"], 16), slot["slot_bytes"]): source
              for source, records in firmware_catalog["japanese_texts"].items()
              for slot in records if not slot["shared_with_english"]}
-    expected_c1 = bytearray(original[0])
+    fonts = [font for font in dat.read_fonts(original[0], original[3])
+             if font["index"] in build.TARGET_FONTS]
+    stock = build.stock_codes(glyphs.get("stock_mapping", {}), fonts, original[3])
+    if {c: hex(code) for c, code in stock.items()} != glyphs.get("stock_mapping", {}):
+        raise ValueError("复用字形与原厂码位不符")
+    extra = build.ui_targets(original[0]) if report["wordlist"].get("ui_slots") else {}
+    slots.update({(k, v["size"]): v["refs"][0]["jp"] for k, v in extra.items()})
+    targets = {}
     for entry in report["written_entries"]:
         start, size = int(entry["offset"], 16), entry["size"]
         end = start + size
-        encoded, missing = text.encode_zh(entry["zh"], mapping)
         if (slots.get((start, size)) != entry["jp"] or start < 0x30 or end > 0x1FE000
-                or missing or len(encoded) >= size
                 or original[0][start:end] != bytes.fromhex(entry["before_hex"])):
             raise ValueError(f"汉化写回记录与原厂文本槽不符：0x{start:x}")
-        expected_c1[start:end] = encoded.ljust(size, b"\0")
-    if expected_c1 != patched[0]:
+        targets[start] = {"offset": start, "size": size, "string_start": start,
+                          "zh": entry["zh"], "refs": [{"jp": entry["jp"], "en": "", "where": "audit"}]}
+    for records in firmware_catalog["japanese_texts"].values():
+        for slot in records:
+            offset = int(slot["text_offset"], 16)
+            if offset in targets and slot["icon_prefix_bytes"]:
+                targets[offset]["string_start"] = offset - 1
+    expected_c1 = bytearray(original[0])
+    _, skipped = build.apply_patches(expected_c1, targets, mapping | stock)
+    if skipped or expected_c1 != patched[0]:
         raise ValueError("主控组件含有译文槽位以外的差异")
 
-    fonts = [font for font in dat.read_fonts(original[0], original[3])
-             if font["index"] in build.TARGET_FONTS]
     font_path = build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
     expected_c4, expected_glyphs = text.inject(sorted(mapping), fonts, original[3], str(font_path))
+    if extra:
+        font = next(f for f in fonts if f["index"] == 3)
+        expected_c4 = menu_tiles.render(expected_c4, font, mapping | stock)
     if expected_c4 != patched[3] or expected_glyphs["mapping"] != glyphs["mapping"]:
         raise ValueError("资源组件与原厂字库及汉字点阵重建结果不一致")
     if (patched[3][:update.BANK1_START] != original[3][:update.BANK1_START]
@@ -62,7 +76,7 @@ def validate_translation_payload(directory: Path, original: list[bytes], patched
     if not check["checked"] or check["failures"] or check["over_budget"]:
         raise ValueError("汉化回读存在文本、字形或宽度问题")
     return {"checked_strings": check["checked"], "max_advance_px": check["max_advance_px"],
-            "hanzi": len(mapping)}
+            "hanzi": len(mapping | stock)}
 
 
 def reference_simulation(checkout: Path, factory: bytes, candidate: bytes,

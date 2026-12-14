@@ -37,6 +37,21 @@ class Font0InjectionTests(unittest.TestCase):
             chars, [cls.fonts[i] for i in (0, 3, 4)], cls.c4, str(FONT),
             existing_mapping=cls.old_mapping)
 
+    def test_stroke_weight_matches_stock_kanji(self):
+        for index in (0, 3, 4):
+            font = self.fonts[index]
+            levels = 3 if index == 0 else 15
+            width, _, height = zh.reference_metrics(font, self.c4)
+            for char in "表示背光日":
+                stock = core.glyph_raster(font, self.c4, core.encode_sjis(char))
+                new = zh.rasterize(char, str(FONT), width, height,
+                                   pixel_format=font["pixel_format"])
+                def ink(rows):
+                    return sum(levels - value for row in rows for value in row)
+
+                self.assertAlmostEqual(ink(new["rows"]) / ink(stock), 1, delta=0.16,
+                                       msg=f"font {index} {char}")
+
     def test_two_bit_packing_is_row_padded_and_compact(self):
         raster = zh.rasterize("设", str(FONT), 25, 24, pixel_format="gray2")
         self.assertEqual(len(raster["bitmap"]), 7 * 24)
