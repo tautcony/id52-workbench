@@ -127,7 +127,7 @@ def encode_stock(text: str, mapping: dict | None = None) -> tuple[bytes, list[st
 
 
 def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
-              fill: float = 0.98, contrast: tuple[float, float] = (0.30, 0.52),
+              fill: float = 0.98, contrast: tuple[float, float] = (0.25, 0.52),
               pixel_format: str = "gray4") -> dict:
     """按固件格式栅格化字形，高位优先，零值表示墨色。
 
@@ -147,7 +147,7 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     pad = abs(ref[0]) + abs(ref[1]) + 8
     canvas = Image.new("L", (ref[2] - ref[0] + 2 * pad, ref[3] - ref[1] + 2 * pad), 0)
     ImageDraw.Draw(canvas).text((pad - ref[0], pad - ref[1]), char, font=font,
-                                fill=255, anchor="la")
+                                fill=255, anchor="la", stroke_width=round(width * oversample * 0.0115))
     ink_w, ink_h = ref[2] - ref[0], ref[3] - ref[1]
     crop_w, crop_h = ink_w / fill, ink_h / fill
     left = pad + (ink_w - crop_w) / 2
@@ -175,7 +175,7 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
                 pixel = row[x + slot] if x + slot < width else levels
                 byte |= pixel << (8 - bits * (slot + 1))
             packed.append(byte)
-    ink = sum(1 for level in values if level < 8)
+    ink = sum(1 for level in values if level <= levels // 2)
     return {"bitmap": bytes(packed), "ink_px": ink, "source_size_px": chosen,
             "rows": rows, "pixel_format": pixel_format}
 

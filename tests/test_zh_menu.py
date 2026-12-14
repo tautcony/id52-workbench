@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from _id52 import dat as core          # noqa: E402
 from _id52 import catalog as cat  # noqa: E402
 from _id52 import build as menu      # noqa: E402
+from _id52 import menu_tiles
 from _id52 import preview as proto    # noqa: E402
 
 WORDS = ROOT / "wordlists" / "zh_cn_menu.json"
@@ -108,7 +109,7 @@ class MenuCatalogTests(unittest.TestCase):
     def test_every_kana_string_in_catalog_has_a_translation(self):
         needed = set()
         for page in self.pages:
-            needed.add(page["jp_title"])
+            needed.update((page["jp_title"], page["jp_label"] or ""))
         for item in self.items:
             if item["jp"]:
                 needed.add(item["jp"])
@@ -171,11 +172,60 @@ class MenuCatalogTests(unittest.TestCase):
                  for char in record["zh"] if proto.is_hanzi(char)}
         self.assertGreaterEqual(len(shared), len(hanzi))
 
-    def test_only_shared_suffix_pages_are_left_unwritten(self):
-        """后缀指针依赖原始字符边界，因此这两个槽位保留原文。"""
-        blocked = {record["refs"][0]["jp"] for record in self.targets.values()
-                   if menu.stray_owners(self.main, record)}
-        self.assertEqual(sorted(blocked), ["グループリンク", "ｽｸﾘｰﾝｷｬﾌﾟﾁｬ 保存形式"])
+    def test_ui_slots_include_return_prompts_and_active_log(self):
+        extra = menu.ui_targets(self.main)
+        self.assertFalse(extra.keys() & self.targets.keys())
+        for offset, label in {0x5b9c4: "是", 0x5b9c9: "否", 0x5b9dd: "确认取消编辑",
+                              0x5e4c1: "以下功能正在运行", 0x5e4eb: "  通联日志",
+                              0x54485: "语音发送"}.items():
+            self.assertEqual(extra[offset]["zh"], label)
+        fonts = [f for f in core.read_fonts(self.main, self.nor) if f["index"] in menu.TARGET_FONTS]
+        labels = [r["zh"] for r in extra.values()] + list(filter(None, menu_tiles.LABELS))
+        chars = sorted({c for label in labels for c in label if proto.is_hanzi(c)})
+        stock = menu.stock_codes(chars, fonts, self.nor)
+        injected = sorted(set(chars) - stock.keys())
+        shared = set.intersection(*(set(proto.free_slots(f, self.nor, None)) for f in fonts))
+        available = sorted(code for code in shared if code & 255 >= 32)
+        self.assertLessEqual(len(injected), len(available))
+        mapping = stock | dict(zip(injected, available))
+        patched = bytearray(self.main)
+        written, skipped = menu.apply_patches(patched, extra, mapping)
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(written), len(extra))
+        for offset, record in extra.items():
+            raw = bytes(patched[offset:patched.index(0, offset)])
+            self.assertEqual(proto.decode_text(raw, mapping), record["zh"])
+
+    def test_menu_tiles_preserve_english_gps_and_selection_frame(self):
+        font = core.read_fonts(self.main, self.nor)[3]
+        labels = list(filter(None, menu_tiles.LABELS))
+        mapping = {c: core.encode_sjis("日") for c in "".join(labels) if proto.is_hanzi(c)}
+        result = menu_tiles.render(self.nor, font, mapping)
+        for first in (347, 357, 735, 745):
+            for i in range(10):
+                start = menu_tiles.tile_offset(self.nor, first + i)
+                end = start + 106 * 24 * 2
+                if menu_tiles.LABELS[i]:
+                    self.assertNotEqual(result[start:end], self.nor[start:end])
+                else:
+                    self.assertEqual(result[start:end], self.nor[start:end])
+                self.assertEqual(result[start:start + 8], self.nor[start:start + 8])
+                en = menu_tiles.tile_offset(self.nor, first + i - 20)
+                self.assertEqual(result[en:en + 5088], self.nor[en:en + 5088])
+
+    def test_shared_suffix_is_preserved_and_overlaps_are_rejected(self):
+        component = bytearray(8) + bytearray(b"abcdef\0")
+        for word, delta in ((0, 0), (4, 4)):
+            component[word:word + 4] = (core.COMPONENT1_BASE + 8 + delta).to_bytes(4, "big")
+        record = {"offset": 8, "string_start": 8, "size": 7, "zh": "ABCD",
+                  "refs": [{"jp": "abcdef", "en": "", "where": "test"}]}
+        written, skipped = menu.apply_patches(component, {8: record}, {})
+        self.assertEqual(len(skipped), 1)
+        self.assertEqual(component[8:], b"abcdef\0")
+        record["zh"] = "ABC"
+        written, skipped = menu.apply_patches(component, {8: record}, {})
+        self.assertEqual(len(written), 1)
+        self.assertEqual(component[8:], b"ABC\0ef\0")
 
 
 class WordlistFileTests(unittest.TestCase):

@@ -6,11 +6,13 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
 
 from . import dat as core
+from . import menu_tiles
 from . import text as firmware_text
 from . import catalog as catalog_tool
 from .display.layout import TEXT_BUDGET
@@ -78,11 +80,39 @@ def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, di
     return targets
 
 
-def pointer_owners(component1: bytes, start: int, end: int) -> list[int]:
-    """列出落在 [start, end) 这段字符串字节上的所有 32 位指针（运行地址）。"""
-    low, high = core.COMPONENT1_BASE + start, core.COMPONENT1_BASE + end
-    return [word for word in range(0, len(component1) - 3, 4)
-            if low <= int.from_bytes(component1[word:word + 4], "big") < high]
+UI_WORDS = ROOT / "wordlists/zh_cn_ui.json"
+
+
+def ui_targets(component1: bytes) -> dict[int, dict]:
+    """独立菜单和弹窗按地址区分同名字符串及分行片段。"""
+    targets = {}
+    for key, (jp, zh) in json.loads(UI_WORDS.read_text(encoding="utf-8")).items():
+        offset = int(key, 16)
+        raw = jp.encode("cp932") + b"\0"
+        if not jp or not zh or not component1.startswith(raw, offset) or offset in targets:
+            raise BuildError(f"扩展文案与原厂地址不符：{key}")
+        targets[offset] = {"offset": offset, "string_start": offset, "size": len(raw),
+                           "zh": zh, "refs": [{"where": "ui", "jp": jp, "en": ""}]}
+    return targets
+
+
+def stock_codes(chars, fonts, component4):
+    """仅复用三套字体都有字形且能原样解码的汉字。"""
+    result = {}
+    for char in chars:
+        code = core.encode_sjis(char)
+        if code and all(firmware_text.zh_descriptor_pointer(f, component4, code) for f in fonts):
+            result[char] = code
+    return result
+
+
+def pointer_index(component1: bytes) -> dict[int, list[int]]:
+    index = {}
+    for i, (value,) in enumerate(struct.iter_unpack(">I", component1[:len(component1) // 4 * 4])):
+        offset = value - core.COMPONENT1_BASE
+        if 0 <= offset < len(component1):
+            index.setdefault(offset, []).append(i * 4)
+    return index
 
 
 def is_text_boundary(raw: bytes, delta: int) -> bool:
@@ -95,13 +125,13 @@ def is_text_boundary(raw: bytes, delta: int) -> bool:
     return index == delta
 
 
-def stray_owners(component1: bytes, record: dict) -> list[int]:
+def stray_owners(component1: bytes, record: dict, owners: list[int]) -> list[int]:
     """筛出共用后缀的引用。后缀起点必须位于原始文本的字符边界。"""
     offset, span = record["offset"], record["size"]
     raw = bytes(component1[offset:offset + span - 1])
     allowed = {core.COMPONENT1_BASE + record["string_start"], core.COMPONENT1_BASE + offset}
     risky = []
-    for word in pointer_owners(component1, record["string_start"], offset + span):
+    for word in owners:
         value = int.from_bytes(component1[word:word + 4], "big")
         if value in allowed:
             continue
@@ -115,15 +145,17 @@ def stray_owners(component1: bytes, record: dict) -> list[int]:
 
 def apply_patches(component1: bytearray, targets: dict[int, dict],
                   mapping: dict[str, int]) -> tuple[list[dict], list[dict]]:
-    """在原槽位内写入译文并返回写入与跳过记录。共用后缀的槽位保留原文。"""
+    """在原槽位内写入译文并返回写入与跳过记录。保留指针引用的原始后缀。"""
     written, skipped = [], []
+    pointers = pointer_index(component1)
     for offset in sorted(targets):
         record = targets[offset]
         zh = record["zh"]
         buffer, missing = firmware_text.encode_zh(zh, mapping)
         need = len(buffer) + 1
         span = record["size"]
-        owners = pointer_owners(component1, record["string_start"], offset + span)
+        owners = [word for pos in range(record["string_start"], offset + span)
+                  for word in pointers.get(pos, ())]
         entry = {"offset": f"0x{offset:x}", "size": span, "zh": zh,
                  "jp": record["refs"][0]["jp"], "en": record["refs"][0]["en"],
                  "refs": [ref["where"] for ref in record["refs"]],
@@ -137,17 +169,20 @@ def apply_patches(component1: bytearray, targets: dict[int, dict],
             entry["skip"] = f"超出槽位（需 {need} 字节，槽位 {span} 字节）"
             skipped.append(entry)
             continue
-        stray = stray_owners(component1, record)
-        if stray:
+        stray = stray_owners(component1, record, owners)
+        writable = min((int.from_bytes(component1[word:word + 4], "big")
+                        - core.COMPONENT1_BASE - offset for word in stray), default=span)
+        entry["spare"] = writable - need
+        if need > writable:
             entry["skip"] = f"存在指向文本中段的字符边界指针（{len(stray)} 处）"
             skipped.append(entry)
             continue
-        if not owners:
+        if not pointers.get(record["string_start"]) and not pointers.get(offset):
             entry["skip"] = "没有任何指针指向该字符串"
             skipped.append(entry)
             continue
         before = bytes(component1[offset:offset + span])
-        component1[offset:offset + span] = buffer + b"\0" * (span - need + 1)
+        component1[offset:offset + writable] = buffer + b"\0" * (writable - need + 1)
         entry["before_hex"] = before.hex()
         entry["after_hex"] = bytes(component1[offset:offset + span]).hex()
         written.append(entry)
@@ -211,6 +246,12 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
         offset = int(option["offset"], 16)
         lines.append(table_row(address(offset), jp, translations.get(jp, ""), status(offset, jp)))
 
+    lines += ["", "## 独立菜单与弹窗", "", "| 地址 | 原文 | 译文 | 状态 |", "|---|---|---|---|"]
+    for entry in build_report["written_entries"] + build_report["skipped_entries"]:
+        if "ui" in entry["refs"]:
+            offset = int(entry["offset"], 16)
+            lines.append(table_row(address(offset), entry["jp"], entry["zh"], status(offset, entry["jp"])))
+
     path = out / "wordlist.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
@@ -222,6 +263,7 @@ def verify(out: Path) -> dict:
     component4 = (out / "component4.patched.bin").read_bytes()
     glyphs = json.loads((out / "glyphs.json").read_text(encoding="utf-8"))
     mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
+    mapping.update({c: int(v, 0) for c, v in glyphs.get("stock_mapping", {}).items()})
     build_report = json.loads((out / "build.json").read_text(encoding="utf-8"))
     fonts = core.read_fonts(component1, component4)
     menu_font = fonts[0]
@@ -299,21 +341,33 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
         check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
     translations = load_translations(words)
     targets = collect_targets(catalog, translations)
+    extra = ui_targets(component1) if words.resolve() == ROOT / "wordlists/zh_cn_menu.json" else {}
+    if targets.keys() & extra.keys():
+        raise BuildError("独立文案与菜单目标重复")
+    targets.update(extra)
     if catalog_path is None:
         generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
     texts = sorted({record["zh"] for record in targets.values()})
+    if extra:
+        texts.extend(label for label in menu_tiles.LABELS if label)
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
 
     fonts = [font for font in core.read_fonts(component1, component4)
              if font["index"] in TARGET_FONTS]
     if len(fonts) != len(TARGET_FONTS):
         raise BuildError("字库目录里找不到字体 0/3/4")
-    patched_c4, glyphs = firmware_text.inject(hanzi, fonts, component4,
+    stock_mapping = stock_codes(hanzi, fonts, component4)
+    injected = sorted(set(hanzi) - stock_mapping.keys())
+    patched_c4, glyphs = firmware_text.inject(injected, fonts, component4,
                                       str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"))
     mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
 
+    glyphs["stock_mapping"] = {c: hex(code) for c, code in stock_mapping.items()}
+    mapping.update(stock_mapping)
+    if extra:
+        patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
     patched_c1 = bytearray(component1)
     written, skipped = apply_patches(patched_c1, targets, mapping)
 
@@ -344,7 +398,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     report = {
         "schema": "id52-zh-full-build-v1",
         "source": catalog["source"],
-        "wordlist": {"file": str(words), "entries": len(translations)},
+        "wordlist": {"file": str(words), "entries": len(translations), "ui_slots": len(extra)},
         "targets": len(targets),
         "written": len(written),
         "skipped": len(skipped),
