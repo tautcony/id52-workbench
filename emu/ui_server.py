@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import webbrowser
+from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +22,7 @@ from PIL import Image
 from .cpu import RxCpu, RxTrap
 from .hooks import HookManager
 from .memory import MemoryBus
+from .rtc import CalendarClock
 
 ROOT = Path(__file__).resolve().parents[1]
 FB_BASE = 0x0000B8DC
@@ -138,6 +140,8 @@ class EmuSession:
     def _reset(self) -> None:
         self.mem = MemoryBus(self.rom, self.ext_flash)
         self.hooks = HookManager()
+        self.rtc = CalendarClock(datetime.now())
+        self.rtc.install(self.hooks, self.mem, lambda: self.ticks)
         self.mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
         self.mem.mmio_reads[0x00080006] = lambda a, s: 0xFFFF
         self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
