@@ -11,7 +11,7 @@ anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 from __future__ import annotations
 
 from emu.memory import MemoryBus
-from emu.rxops import EXT_ALU
+from emu.rxops import EXT_ALU, mov_imm_destination
 
 CC = ("EQ", "NE", "GEU", "LTU", "GTU", "LEU", "PZ", "N",
       "GE", "LT", "GT", "LE", "O", "NO", "", "")
@@ -118,7 +118,7 @@ class RxDisassembler:
             return f"{name} 0x{(pc + _s16(self.le16(pc + 1))) & 0xFFFFFFFF:08X}", 3
         if 0x3C <= op <= 0x3E:
             b1, imm = self.f8(pc + 1), self.f8(pc + 2)
-            rd, dsp = (b1 >> 4) & 0xF, (b1 & 0xF) * (1 << (op - 0x3C))
+            rd, dsp = mov_imm_destination(b1, op - 0x3C)
             return f"MOV.{SZNAME[op - 0x3C]} #0x{imm:X}, {dsp}[R{rd}]", 3
         if op == 0x3F:
             b1 = self.f8(pc + 1)
@@ -393,7 +393,7 @@ class RxDisassembler:
             if (b1 & 3) == 3:
                 return f"MVTC #0x{imm & 0xFFFFFFFF:X}, CR{b2 & 0xF}", 3 + ilen
             op_hi, rd = (b2 >> 4) & 0xF, b2 & 0xF
-            name = {0x4: "MAX", 0x5: "MIN", 0x6: "EMUL", 0x7: "EMULU", 0x8: "DIV",
+            name = {0x2: "ADC", 0x4: "MAX", 0x5: "MIN", 0x6: "EMUL", 0x7: "EMULU", 0x8: "DIV",
                     0x9: "DIVU", 0xC: "TST", 0xD: "XOR", 0xE: "STZ", 0xF: "STNZ"}.get(
                         op_hi, f"?{op_hi:X}")
             return f"{name} #0x{imm & 0xFFFFFFFF:X}, R{rd}", 3 + ilen

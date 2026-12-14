@@ -11,6 +11,7 @@ import threading
 import time
 import webbrowser
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -127,6 +128,16 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
     return max(low, min(high, number))
 
 
+@dataclass
+class InterruptSource:
+    vector: int
+    ipl: int
+    pending: bool = False
+    delivered: int = 0
+    deferred: int = 0
+    merged: int = 0
+
+
 class EmuSession:
     """Thread-safe emulator session running real firmware Cold Boot (no mock UI)."""
 
@@ -144,7 +155,6 @@ class EmuSession:
         self.eeprom_writes = 0
         self.seq = 0
         self.ticks = 0
-        self.tick_irq = 0
         self.exec_wall_ms = 0.0
         self.status = "init"
         self._png: bytes | None = None
@@ -161,6 +171,14 @@ class EmuSession:
         self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
         self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
         self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        # FFED7EDA waits for bit 16 to follow both writes before task 26
+        # can finish initialization and release 0x4BE02.
+        def write_control(addr: int, size: int, value: int) -> None:
+            self._control_8a510 = value
+
+        self._control_8a510 = 0
+        self.mem.mmio_reads[0x8A510] = lambda a, size: self._control_8a510
+        self.mem.mmio_writes[0x8A510] = write_control
         self._active_key: tuple[int, int] | None = None
         self._key_events = deque()
         self._key_ready = 0
@@ -230,23 +248,24 @@ class EmuSession:
         self.hooks.register(0xFFE975CA, lambda c, m: (self.hooks.ret(c, m, 1), True)[1])
         # 解除 0x442F6 bit5 锁键拦截，允许 0xFFEB0049 正常分发 UI 按键
         self.hooks.register(0xFFE6D40A, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
-        # 总线/ADC 轮询等待：返回 0 表示完成
-        self.hooks.register(0xFFE97095, lambda c, m: self.hooks.ret(c, m, 0))
+        def complete_adc(c: RxCpu, m: MemoryBus) -> None:
+            # Publish idle/ready together for FFE97592 and FFE97600.
+            m.write_u8(0x44E82, m.read_u8(0x44E82) & 0xFE)
+            m.write_u8(0x44E84, m.read_u8(0x44E84) | 1)
+            self.hooks.ret(c, m, 0)
+
+        self.hooks.register(0xFFE97095, complete_adc)
         # 电源/电池检测：返回 1 表示供电正常
         self.hooks.register(0xFFEB6D94, lambda c, m: self.hooks.ret(c, m, 1))
         # 清除外设初始化自检超时/错误状态标志
         self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
-        self.hooks.register(0xFFEB80FE, lambda c, m: (m.write_u8(0x0004BE03, 0), False)[1])
-        self.hooks.register(0xFFEB823A, lambda c, m: (m.write_u8(c.r[13], 0), False)[1])
         self.hooks.register(0xFFEB6DF7, lambda c, m: (m.write_u8(0x0004BA68, 0), False)[1])
 
         self.cpu = RxCpu(self.mem, self.hooks)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.ticks = 0
-        self.tick_irq = 0
-        self.tick_deferred = 0
-        self.tick_pending = False
-        self.tick_merged = 0
+        self.rtos = InterruptSource(164, 1)
+        self.timer = InterruptSource(144, 2)
         self.exec_wall_ms = 0.0
         self._png = None
         self._png_seq = -1
@@ -255,29 +274,33 @@ class EmuSession:
     def _run_steps(self, count: int, *, tick: bool = False) -> None:
         try:
             if tick:
-                count = self._deliver_tick(count)
-            if count:
+                # Provisional 1 kHz timer, staggered after the RTOS tick.
+                timer_budget = count * 3 // 10
+                self._deliver_tick(self.rtos, count - timer_budget)
+                if timer_budget and self.status in ("max_steps", "waiting"):
+                    self._deliver_tick(self.timer, timer_budget)
+            elif count:
                 self.status = self.cpu.run(max_steps=count)
         except RxTrap as exc:
             self.status = f"trap: {exc}"
         self.seq += 1
 
-    def _deliver_tick(self, budget: int) -> int:
-        """Return the remaining steps after waiting for vector 164 to be unmasked."""
-        if self.tick_pending:
-            self.tick_merged += 1
-        self.tick_pending = True
+    def _deliver_tick(self, source: InterruptSource, budget: int) -> None:
+        """Latch one request per source and charge masked retries to its slice."""
+        if source.pending:
+            source.merged += 1
+        source.pending = True
         for remaining in range(budget, 0, -1):
-            if self.cpu.trigger_interrupt(164, ipl=1):
-                self.tick_pending = False
-                self.tick_irq += 1
-                return remaining
+            if self.cpu.trigger_interrupt(source.vector, ipl=source.ipl):
+                source.pending = False
+                source.delivered += 1
+                self.status = self.cpu.run(max_steps=remaining)
+                return
             if remaining == budget:
-                self.tick_deferred += 1
+                source.deferred += 1
             self.status = self.cpu.run(max_steps=1)
             if self.status != "max_steps":
-                break
-        return 0
+                return
 
     def schedule_key(self, action: dict[str, Any]) -> None:
         """Queue a pulse on the guest timeline without jumping ahead of real time."""
@@ -304,22 +327,6 @@ class EmuSession:
         self._active_key = key
         if key is not None:
             self.mem.write_u8(0x4BE0C, 0)
-
-    def _tick_message_timer(self) -> None:
-        # Vector 144 is not delivered by the session. Its ISR increments
-        # this counter every fourth tick (0xFFEA5453, 0xFFEA5734).
-        if self.ticks % 4 == 1 and self.mem.read_u32(MESSAGE_ID):
-            elapsed = self.mem.read_u16(MESSAGE_ELAPSED)
-            timeout = self.mem.read_u16(MESSAGE_TIMEOUT)
-            if 0 < timeout < 0xFFFF and elapsed <= timeout:
-                self.mem.write_u16(MESSAGE_ELAPSED, elapsed + 1)
-        # Vector 144 (0xFFEA510F..0xFFEA512B) also increments the 1-byte
-        # inter-detent timers at 0x4BA11..0x4BA12 (clamped to 0xFF) so
-        # encoder acceleration decays naturally between clicks.
-        for addr in (0x4BA11, 0x4BA12):
-            val = self.mem.read_u8(addr)
-            if val < 0xFF:
-                self.mem.write_u8(addr, val + 1)
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
         self._encoders[idx] = (self._encoders[idx] + delta) & 0xFF
@@ -348,7 +355,7 @@ class EmuSession:
         self._encoder_events.append((self.ticks, idx, delta))
 
     def _advance_ticks(self, count: int) -> None:
-        """Latch vector 164 until unmasked, charging retries to the same tick budget."""
+        """Advance RTOS and software timer interrupts on the guest timeline."""
         for _ in range(count):
             while self._key_events and self._key_events[0][0] <= self.ticks:
                 _, key = self._key_events.popleft()
@@ -356,7 +363,6 @@ class EmuSession:
             while self._encoder_events and self._encoder_events[0][0] <= self.ticks:
                 _, idx, delta = self._encoder_events.popleft()
                 self._apply_encoder(idx, delta)
-            self._tick_message_timer()
             self._run_steps(STEPS_PER_TICK, tick=True)
             self.ticks += 1
             if self.status.startswith("trap") or self.status == "breakpoint":
@@ -450,10 +456,14 @@ class EmuSession:
                 "emulated_ms": self.ticks,
                 "wall_ms": round(self.exec_wall_ms, 1),
                 "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
-                "tick_irq": self.tick_irq,
-                "tick_deferred": self.tick_deferred,
-                "tick_pending": self.tick_pending,
-                "tick_merged": self.tick_merged,
+                "tick_irq": self.rtos.delivered,
+                "tick_deferred": self.rtos.deferred,
+                "tick_pending": self.rtos.pending,
+                "tick_merged": self.rtos.merged,
+                "timer_irq": self.timer.delivered,
+                "timer_pending": self.timer.pending,
+                "timer_deferred": self.timer.deferred,
+                "timer_merged": self.timer.merged,
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,

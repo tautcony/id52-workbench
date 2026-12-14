@@ -7,7 +7,7 @@ import struct
 
 from .hooks import HookManager
 from .memory import MemoryBus
-from .rxops import EXT_ALU
+from .rxops import EXT_ALU, mov_imm_destination
 
 
 class RxTrap(Exception):
@@ -420,7 +420,6 @@ class RxCpu:
             return
 
         # 0x38..0x3F: BRA.W (0x38), BSR.W (0x39), BEQ.W (0x3A), BNE.W (0x3B),
-        # MOV.B/W/L dsp5[Rd], Rs? Wait: 0x3C/0x3D/0x3E/0x3F
         if op == 0x38:  # BRA.W
             disp = _s16(self._f_le16(pc + 1))
             self.pc = (pc + disp) & 0xFFFFFFFF
@@ -438,28 +437,10 @@ class RxCpu:
             disp = _s16(self._f_le16(pc + 1))
             self.pc = ((pc + disp) if self._cond_rx(1) else (pc + 3)) & 0xFFFFFFFF
             return
-        if op == 0x3C:  # MOV.B #uimm8, dsp4[Rd]
-            b1 = self._f8(pc + 1)
-            imm = self._f8(pc + 2)
-            rd = (b1 >> 4) & 0xF
-            dsp = b1 & 0xF
-            self.mem.write_u8((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-        if op == 0x3D:  # MOV.W #uimm8, dsp4[Rd]
-            b1 = self._f8(pc + 1)
-            imm = self._f8(pc + 2)
-            rd = (b1 >> 4) & 0xF
-            dsp = (b1 & 0xF) * 2
-            self.mem.write_u16((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-        if op == 0x3E:  # MOV.L #uimm8, dsp4[Rd]
-            b1 = self._f8(pc + 1)
-            imm = self._f8(pc + 2)
-            rd = (b1 >> 4) & 0xF
-            dsp = (b1 & 0xF) * 4
-            self.mem.write_u32((self.r[rd] + dsp) & 0xFFFFFFFF, imm)
+        if 0x3C <= op <= 0x3E:  # MOV.B/W/L #uimm8, dsp5[Rd]
+            size = op - 0x3C
+            rd, dsp = mov_imm_destination(self._f8(pc + 1), size)
+            self._write_sz((self.r[rd] + dsp) & 0xFFFFFFFF, size, self._f8(pc + 2))
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
         if op == 0x3F:  # RTSD #imm8, Rdest-Rdest2
@@ -1453,6 +1434,10 @@ class RxCpu:
                 return
             op_hi = (b2 >> 4) & 0xF
             rd = b2 & 0xF
+            if op_hi == 0x2:  # ADC #imm, Rd
+                self.r[rd] = self._add32(self.r[rd], imm & 0xFFFFFFFF, self.psw & PSW_C)
+                self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
+                return
             if op_hi == 0x4:  # MAX #imm, Rd
                 if imm > _s32(self.r[rd]):
                     self.r[rd] = imm & 0xFFFFFFFF
