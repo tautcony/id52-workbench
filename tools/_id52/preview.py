@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""复现 SET > Display 首屏的原厂渲染、中文预览和离线回读。"""
+"""默认生成并打开 SET > Display 首屏的英、日、中文对照图。"""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import json
 import struct
 import subprocess
 import sys
+import webbrowser
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -758,8 +759,8 @@ def cmd_splice(args) -> int:
     return 0
 
 
-def run_preview() -> int:
-    """重建并验证 Display 单页原型，同时保留各步骤的日志。"""
+def run_preview(*, verify: bool = False, show: bool = True) -> int:
+    """生成三语对照图，仅在 verify 模式执行完整验证。"""
     from .research.screenshots import SCREENSHOT
 
     root = Path(__file__).resolve().parents[2]
@@ -770,7 +771,8 @@ def run_preview() -> int:
 
     with (output / "run.log").open("w", encoding="utf-8") as log:
         def emit(message):
-            print(message, flush=True)
+            if verify:
+                print(message, flush=True)
             print(message, file=log, flush=True)
 
         def run(*command):
@@ -780,21 +782,32 @@ def run_preview() -> int:
                 for line in task.stdout:
                     emit(line.rstrip("\n"))
                 if status := task.wait():
+                    if not verify:
+                        print(f"预览失败，详见 {log.name}", file=sys.stderr)
                     raise SystemExit(status)
 
         required = ["component1.elf", *(f"component{i}.bin" for i in range(1, 5))]
         if any(not (components / name).is_file() for name in required):
             run(*cli, "unpack", "52E127.dat", "build/127")
 
-        for step in (
-            ("analyze",), ("baseline",), ("inject",),
-            ("render", "--variant", "zh_stock"),
-            ("render", "--variant", "zh", "--injected", "--patched", "build/zh/component4.patched.bin",
-             "--mapping", "build/zh/glyphs.json"),
-            ("glyphsheet", "--chars", *"显示设置背光定时器亮度暗屏"),
-            ("patch",), ("render-real",),
-        ):
-            run(*cli, "preview", *step)
+        if verify:
+            run(*cli, "preview", "analyze")
+        run(*cli, "preview", "baseline")
+        run(*cli, "preview", "inject")
+        if verify:
+            run(*cli, "preview", "render", "--variant", "zh_stock")
+            run(*cli, "preview", "render", "--variant", "zh", "--injected",
+                "--patched", "build/zh/component4.patched.bin", "--mapping", "build/zh/glyphs.json")
+            run(*cli, "preview", "glyphsheet", "--chars", *"显示设置背光定时器亮度暗屏")
+        for step in ("patch", "render-real", "splice"):
+            run(*cli, "preview", step)
+
+        image = output / "page_en-jp-zh_splice.png"
+        print(f"Display 英 / 日 / 中对照图：{image}")
+        if not verify:
+            if show:
+                webbrowser.open(image.as_uri())
+            return 0
 
         run(*cli, "text", "render-glyphs")
         report = output / "menu-screen-validation.json"
@@ -810,7 +823,6 @@ def run_preview() -> int:
             rendered = json.dumps(payload, ensure_ascii=False, indent=2)
             report.write_text(rendered + "\n", encoding="utf-8")
             emit(rendered)
-        run(*cli, "preview", "splice")
         run(*cli, "preview", "regress", "--patched-dir", "build/zh/pack_input")
         run(*cli, "pack", "--base", "52E127.dat", "--src", "build/zh/pack_input",
             "--out", "build/zh/52E127-zh-proto-verify-only.dat")
@@ -820,11 +832,11 @@ def run_preview() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if argv == []:
-        return run_preview()
     parser = argparse.ArgumentParser(prog="id52 preview", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    commands = parser.add_subparsers(dest="command", required=True)
+    parser.add_argument("--no-open", action="store_true", help="只生成三语对照图，不自动打开")
+    commands = parser.add_subparsers(dest="command")
+    commands.add_parser("verify", help="运行完整验证，包括 Ghidra、回归、打包与单元测试")
 
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--components", default="build/127")
@@ -877,4 +889,8 @@ def main(argv: list[str] | None = None) -> int:
     command.set_defaults(run=cmd_splice)
 
     args = parser.parse_args(argv)
+    if args.command is None:
+        return run_preview(show=not args.no_open)
+    if args.command == "verify":
+        return run_preview(verify=True)
     return args.run(args)

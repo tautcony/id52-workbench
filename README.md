@@ -42,7 +42,7 @@ uv run --locked id52 build --verify
 指定日文 EEPROM 镜像，并将 ROM 与外部资源同时指向 `build/zh/menu/` 下的补丁产物：
 
 ```sh
-./emu.sh --eeprom 52_JPN_250909.icf \
+./emu.sh --icf 52_JPN_250909.icf \
   --rom build/zh/menu/component1.patched.bin \
   --ext build/zh/menu/component4.patched.bin
 ```
@@ -51,8 +51,18 @@ uv run --locked id52 build --verify
 
 ```sh
 uv run --locked id52 unpack 52E127.dat build/127
-./emu.sh --eeprom 52_JPN_250909.icf
+./emu.sh --icf 52_JPN_250909.icf
 ```
+
+`--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件，建议使用副本。省略两者时仅使用内存。
+
+```sh
+uv run --locked id52 icf 52_JPN_250909.icf build/eeprom.bin
+./emu.sh --eeprom build/eeprom.bin
+uv run --locked id52 icf build/eeprom.bin build/export.icf
+```
+
+转换命令按扩展名判断方向，拒绝覆盖已有文件。BIN 为 256 KiB，空缺处填充 `0xFF`。导出使用日版样例的固定文件头，重新计算 `#CD`，不保留自定义注释。若 `0x3EA40` 起有非 `0xFF` 数据，导出完整 EEPROM 以便无损回读，这种扩展文件未验证真机兼容性。
 
 > **运行环境说明**：`./emu.sh` 默认调用 **PyPy 3.11** 运行 `id52-emu`。可通过 `--python 3.12` 切换为 CPython，更多参数见 `./emu.sh --help`。
 
@@ -106,7 +116,8 @@ uv run --locked id52 unpack 52E127.dat build/127
 | 全量汉化构建与回读校验 | `id52 build --verify` |
 | 从原厂固件提取文案与偏移清单 | `id52 catalog` |
 | 固件解包 / 装包与 DAT 容器检查 | `id52 unpack` / `id52 pack` / `id52 dat` |
-| Display 单页预览（含对照图） | `id52 preview` |
+| 生成并打开 Display 三语对照图 | `id52 preview`（仅生成可加 `--no-open`） |
+| Display 完整验证、打包与测试 | `id52 preview verify` |
 | 官方手册截图核对与字体匹配 | `id52 screenshot check` / `id52 screenshot match-font` |
 | 文字测宽、字形与行绘制验证 | `id52 text measure-width` / `render-glyphs` / `render-lines` |
 | RX 固件反汇编 | `id52 disasm` |
@@ -115,7 +126,7 @@ uv run --locked id52 unpack 52E127.dat build/127
 
 ### 进阶验证与测试
 
-- **Display 单页与截图基准**：[zh_cn_display.json](wordlists/zh_cn_display.json) 与 [time_set_reference.json](wordlists/time_set_reference.json) 分别用于 Display 首屏写回测试与 TIME SET 官方截图比对。运行完整 `id52 preview`（Ghidra PCode 路径）需预先配置 RX 处理器模块、`analyzeHeadless`（位于 `PATH` 中或通过 `GHIDRA` 环境变量指定）及 JDK 21。
+- **Display 单页与截图基准**：[zh_cn_display.json](wordlists/zh_cn_display.json) 与 [time_set_reference.json](wordlists/time_set_reference.json) 分别用于 Display 首屏写回测试与 TIME SET 官方截图比对。运行完整验证 `id52 preview verify`（Ghidra PCode 路径）需预先配置 RX 处理器模块、`analyzeHeadless`（位于 `PATH` 中或通过 `GHIDRA` 环境变量指定）及 JDK 21。
 - **双后端字形渲染对照**：`id52 text render-glyphs --backend emu` 可直接调用内置虚拟机生成大端帧 `build/p1_render/emu_text.bin`（无需依赖 Ghidra）；`--backend ghidra` 则生成小端参考帧 `build/p1_render/text.bin`。当参考帧存在时，`emu` 后端会自动执行字节序转换并比对一致性。
 - **指令解码交叉校验**：`build/verify-disasm.py` 支持调用 `rx-elf-objdump` 逐条核对虚拟机执行过的指令长度与助记符，详细审计记录见 [docs/evidence/rx-decode-audit.md](docs/evidence/rx-decode-audit.md)。
 - **运行测试套件**：

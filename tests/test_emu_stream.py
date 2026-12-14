@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
-from emu.stream import EmulatorStream, RealtimePacer
+from emu.stream import EmulatorStream, FrameCommitter, RealtimePacer
 from emu.ui_server import EmuSession, KEY_MATRIX, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
 
 
@@ -66,6 +66,35 @@ class HoldTests(unittest.TestCase):
 
 
 class StreamTests(unittest.TestCase):
+    def test_pending_frame_rechecked_before_refresh_deadline(self):
+        session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
+        session.state_dict.return_value = {}
+        stream = EmulatorStream(session)
+        ws = Mock()
+
+        def messages(*args):
+            yield '{"type":"run"}'
+            for tick in (5, 10, 15, 20, 25):
+                session.ticks = tick
+                yield '{"type":"encoder"}' if tick == 5 else None
+
+        session.frame_raw.side_effect = [b"A", b"A", b"partial", b"B", b"B", b"B", b"B"]
+        with patch.object(stream, "messages", messages), patch("emu.stream.time.monotonic", return_value=0):
+            stream.serve(Mock(), ws)
+        sent = [call.args[0] for call in ws.send.call_args_list]
+        self.assertEqual([e.data for e in sent if isinstance(e, events.BytesMessage)], [b"A", b"B"])
+
+    def test_animation_timeout_and_pause(self):
+        frames = FrameCommitter()
+        for tick in range(0, 150, 5):
+            self.assertIsNone(frames.observe(bytes([tick]), tick, True))
+        self.assertEqual(frames.observe(b"latest", 150, True), b"latest")
+        self.assertIsNone(frames.observe(b"partial", 151, True))
+        self.assertIsNone(frames.observe(b"latest", 152, True))
+        self.assertIsNone(frames.pending)
+        self.assertEqual(frames.observe(b"debug", 153, False), b"debug")
+
+
     def test_frame_and_state_deadlines_are_independent(self):
         session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
         session.state_dict.return_value = {"status": "max_steps"}

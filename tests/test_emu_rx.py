@@ -4,7 +4,7 @@ import sys
 import unittest
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -68,6 +68,7 @@ class TestEmulatorCLI(unittest.TestCase):
         with (
             patch.object(ui_server, "sys") as runtime,
             patch.dict(sys.modules, {"pypyjit": Mock()}),
+            patch.object(Path, "open", mock_open(read_data=b"abc")),
             patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash"]),
             patch.object(ui_server, "EmuSession", side_effect=[warm, live]),
             patch.object(ui_server, "make_handler") as handler,
@@ -75,7 +76,9 @@ class TestEmulatorCLI(unittest.TestCase):
             patch("builtins.print"),
         ):
             runtime.implementation.name = "pypy"
-            ui_server.main(["--no-browser"])
+            ui_server.main(["--no-browser", "--eeprom", "test.bin"])
+        self.assertNotIn("eeprom_path", vars(warm))
+        self.assertEqual(live.eeprom_path, Path("test.bin"))
         warm.handle_action.assert_called_once_with({"type": "tick", "count": 600})
         live.handle_action.assert_not_called()
         handler.assert_called_once_with(live)

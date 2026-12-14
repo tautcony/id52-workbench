@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from PIL import Image
 
 from .cpu import RxCpu, RxTrap
+from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .memory import MemoryBus
 from .rtc import CalendarClock
@@ -37,7 +38,6 @@ FB_SIZE = FB_STRIDE * FB_HEIGHT
 STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
-EEPROM_SIZE = 0x40000
 
 # ID-52E 1.27 timed message state, read by 0xFFE8215E and 0xFFE82537.
 MESSAGE_ID = 0x3F4BC
@@ -86,33 +86,16 @@ KEY_MATRIX: dict[str, tuple[int, int]] = {
 }
 
 
-def parse_icf(text: str) -> bytes:
-    """Parse an Icom Clone Format (.icf) ASCII hex file into a 256 KB EEPROM image."""
-    buf = bytearray(b"\xff" * EEPROM_SIZE)
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if len(line) == 8:
-            int(line, 16)  # model/header line, e.g. 38670001
-            continue
-        if len(line) < 10:
-            raise ValueError(f"无效的 ICF 数据行：{line!r}")
-        addr = int(line[:8], 16)
-        length = int(line[8:10], 16)
-        data = bytes.fromhex(line[10:])
-        if len(data) != length:
-            raise ValueError(f"ICF 行长度不匹配：0x{addr:08X} 声明 {length} B，实际 {len(data)} B")
-        if addr + length > EEPROM_SIZE:
-            raise ValueError(f"ICF 地址超出 256 KB EEPROM 范围：0x{addr:08X}+{length}")
-        buf[addr:addr + length] = data
-    return bytes(buf)
+def _is_icf(path: Path, raw: bytes) -> bool:
+    return path.suffix.lower() == ".icf" or raw.lstrip().startswith(
+        (b"38670001\r", b"38670001\n", b"#Comment=", b"#MapRev=")
+    )
 
 
 def load_eeprom_file(path: Path) -> bytes:
     """Load either a raw binary EEPROM dump (<=256 KB) or an Icom .icf text file."""
     raw = path.read_bytes()
-    if path.suffix.lower() == ".icf" or raw.lstrip().startswith((b"3867", b"#Comment=", b"#MapRev=")):
+    if _is_icf(path, raw):
         return parse_icf(raw.decode("ascii"))
     return raw
 
@@ -145,9 +128,10 @@ class EmuSession:
         self.lock = threading.RLock()
         self.rom = rom
         self.ext_flash = ext_flash
-        if len(eeprom) > 0x40000:
+        self.eeprom_path: Path | None = None
+        if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
-        self.eeprom = bytearray(eeprom.ljust(0x40000, b"\xff"))
+        self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
         # 0x3F943 为工厂/校准模式标志（0xFF 表示未校准的工程模式，会出现 REF1:81/SLO 并屏蔽常规按键）；
         # .icf 文件通常不包含该偏移，默认置 0x00 以正常用户双段待机模式开机。
         if self.eeprom[0x3F943] == 0xFF:
@@ -216,7 +200,15 @@ class EmuSession:
             if c.pc == 0xFFF01A80:
                 m.write_bytes(buf, bytes(self.eeprom[offset:end]))
             else:
-                self.eeprom[offset:end] = m.read_bytes(buf, length)
+                data = m.read_bytes(buf, length)
+                if self.eeprom_path is not None and length:
+                    with self.eeprom_path.open("r+b") as file:
+                        size = file.seek(0, 2)
+                        if offset > size:
+                            file.write(b"\xff" * (offset - size))
+                        file.seek(offset)
+                        file.write(data)
+                self.eeprom[offset:end] = data
                 self.eeprom_writes += length
             self.hooks.ret(c, m, 0)
 
@@ -588,7 +580,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
     parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
     parser.add_argument("--ext", type=Path, default=ROOT / "build/127/component4.bin")
-    parser.add_argument("--eeprom", type=Path, default=None, help="可选 256 KB EEPROM 镜像文件")
+    images = parser.add_mutually_exclusive_group()
+    images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
+    images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--no-browser", default=True, action="store_true")
@@ -601,7 +595,19 @@ def main(argv: list[str] | None = None) -> int:
         # Shorter traces reduce compilation cost in the branch-heavy RX decoder.
         pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
 
-    eeprom = load_eeprom_file(args.eeprom) if args.eeprom is not None else b""
+    eeprom = b""
+    try:
+        if args.icf:
+            eeprom = parse_icf(args.icf.read_text(encoding="ascii"))
+        elif args.eeprom:
+            with args.eeprom.open("r+b") as file:
+                eeprom = file.read(EEPROM_SIZE + 1)
+            if _is_icf(args.eeprom, eeprom):
+                parser.error("ICF 文件请使用 --icf，--eeprom 会写回原始 BIN")
+            if len(eeprom) > EEPROM_SIZE:
+                parser.error("EEPROM 镜像超过 256 KiB")
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
     rom, ext = args.rom.read_bytes(), args.ext.read_bytes()
     if use_jit:
         started = time.perf_counter()
@@ -610,6 +616,7 @@ def main(argv: list[str] | None = None) -> int:
         EmuSession(rom, ext, eeprom=eeprom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
     session = EmuSession(rom, ext, eeprom=eeprom)
+    session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     print(f"ID-52 UI Emulator listening at {url}")
