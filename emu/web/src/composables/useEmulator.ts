@@ -16,9 +16,12 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
 
   const chunkTicks = ref(5)
   const refreshInterval = ref(250)
+  const drawFps = ref<number | null>(null)
+  let drawCount = 0
+  let drawTimer: number
+  let drawStart = 0
   const autoRefresh = ref(true)
   const realtime = ref(true)
-  const rawSteps = ref(50000)
 
   // Smoothed execution speed (steps/sec) using a >= 450ms sampling window + EMA
   // to completely eliminate the flashing/jitter caused by per-request delta=0 collisions.
@@ -74,6 +77,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       }
     }
     ctx.putImageData(imageData, 0, 0)
+    drawCount++
   }
 
   function updateSpeed(s: EmulatorState, now: number) {
@@ -118,6 +122,14 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     socket = new WebSocket(`${scheme}://${location.host}/api/ws`)
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
+      drawStart = performance.now()
+      drawCount = 0
+      drawTimer = window.setInterval(() => {
+        const now = performance.now()
+        drawFps.value = drawCount * 1000 / (now - drawStart)
+        drawCount = 0
+        drawStart = now
+      }, 1000)
       setNote('')
       configure()
     }
@@ -144,6 +156,8 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       }
     }
     socket.onclose = () => {
+      clearInterval(drawTimer)
+      drawFps.value = null
       pressed.value = null
       running.value = false
       state.value = null
@@ -182,21 +196,6 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       }
     } catch (err) {
       setNote(`推进失败：${(err as Error).message}`, 'error')
-    } finally {
-      busy.value = false
-    }
-  }
-
-  async function rawStep() {
-    if (busy.value) return
-    const count = Math.max(1, Math.min(5000000, Math.round(rawSteps.value) || 1))
-    rawSteps.value = count
-    busy.value = true
-    try {
-      await postAction({ type: 'steps', count })
-      setNote(`已裸跑 ${count.toLocaleString('en-US')} 条指令（未注入中断）`, 'info')
-    } catch (err) {
-      setNote(`裸跑失败：${(err as Error).message}`, 'error')
     } finally {
       busy.value = false
     }
@@ -348,6 +347,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     document.removeEventListener('visibilitychange', onVisibilityChange)
     cancelPress()
     disposed = true
+    clearInterval(drawTimer)
     clearTimeout(reconnect)
     socket.close()
   })
@@ -373,14 +373,13 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     noteType,
     chunkTicks,
     refreshInterval,
+    drawFps,
     autoRefresh,
     realtime,
-    rawSteps,
     speed,
     statusMeta,
     toggleRun,
     tick,
-    rawStep,
     keyBindings,
     sendEncoder,
     doReset,

@@ -11,6 +11,34 @@ from wsproto.extensions import PerMessageDeflate
 from wsproto.utilities import ProtocolError
 
 
+class FrameCommitter:
+    """Wait for a quiet framebuffer in guest time, even on a slow host."""
+
+    STABLE_TICKS = 15
+    MAX_WAIT_TICKS = 150
+
+    def __init__(self):
+        self.displayed = None
+        self.pending = None
+        self.started = self.changed = 0
+
+    def observe(self, frame: bytes, ticks: int, running: bool) -> bytes | None:
+        if frame == self.displayed:
+            self.pending = None
+            return None
+        if running:
+            if self.pending is None:
+                self.started = ticks
+            if frame != self.pending:
+                self.pending = frame
+                self.changed = ticks
+            if ticks - self.changed < self.STABLE_TICKS and ticks - self.started < self.MAX_WAIT_TICKS:
+                return None
+        self.pending = None
+        self.displayed = frame
+        return frame
+
+
 class RealtimePacer:
     """Schedule batches against absolute deadlines, including execution and I/O time."""
 
@@ -110,7 +138,8 @@ class EmulatorStream:
         interval = 0.25
         auto = True
         pacer = RealtimePacer()
-        last_frame = last_running = None
+        frames = FrameCommitter()
+        last_running = None
         next_check = next_state = 0
         # Send the initial snapshot before waiting for the first command.
         for message in chain([None], self.messages(sock, ws, pacer)):
@@ -187,11 +216,9 @@ class EmulatorStream:
                 now = time.monotonic()
                 force = message is not None or running != last_running
                 frame = None
-                if force or (auto and now >= next_check):
+                if force or (auto and now >= next_check) or frames.pending is not None:
                     next_check = now + interval
-                    current = session.frame_raw()
-                    if current != last_frame:
-                        frame = current
+                    frame = frames.observe(session.frame_raw(), session.ticks, running)
                 send_state = force or (running and now >= next_state)
                 if send_state:
                     if running != last_running or now >= next_state:
@@ -200,7 +227,6 @@ class EmulatorStream:
                     self._update_ratio(reply["state"], running, session.ticks)
             if frame is not None:
                 sock.sendall(ws.send(events.BytesMessage(data=frame)))
-                last_frame = frame
             if send_state:
                 sock.sendall(ws.send(events.TextMessage(data=json.dumps(reply))))
             last_running = running

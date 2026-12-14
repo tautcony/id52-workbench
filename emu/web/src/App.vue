@@ -2,27 +2,28 @@
 import { computed, ref } from 'vue'
 import {
   darkTheme,
+  useOsTheme,
   NButton,
   NCard,
-  NCheckbox,
+  NSwitch,
   NConfigProvider,
-  NDescriptions,
-  NDescriptionsItem,
   NGlobalStyle,
   NIcon,
-  NInputNumber,
   NSelect,
-  NSpace,
   NTag,
   NText,
 } from 'naive-ui'
 import {
+  RadioOutline,
+  DesktopOutline,
+  SpeedometerOutline,
   Pause,
   Play,
   Refresh,
 } from '@vicons/ionicons5'
 import { useEmulator } from './composables/useEmulator'
 
+const osTheme = useOsTheme()
 const canvasRef = ref<HTMLCanvasElement | null>(null)
 const {
   state,
@@ -34,14 +35,13 @@ const {
   noteType,
   chunkTicks,
   refreshInterval,
+  drawFps,
   autoRefresh,
   realtime,
-  rawSteps,
   speed,
   statusMeta,
   toggleRun,
   tick,
-  rawStep,
   keyBindings,
   sendEncoder,
   doReset,
@@ -60,12 +60,10 @@ const chunkOptions = [
   { label: '10 tick', value: 10 },
 ]
 
-const intervalOptions = [
-  { label: '~8 fps', value: 120 },
-  { label: '4 fps', value: 250 },
-  { label: '2 fps', value: 500 },
-  { label: '1 fps', value: 1000 },
-]
+const intervalOptions = [50, 100, 120, 250, 500, 1000].map(value => ({
+  label: `${value} ms`, value,
+}))
+const checkRate = computed(() => Number((1000 / refreshInterval.value).toFixed(2)))
 
 const fmt = (n: number | undefined) => (n ?? 0).toLocaleString('en-US')
 
@@ -85,48 +83,56 @@ const ratioText = computed(() => {
   const s = state.value
   if (!s || !s.wall_ms || s.wall_ms <= 0 || s.emulated_ms <= 0) return '—'
   const ratio = s.emulated_ms / s.wall_ms
-  if (ratio >= 1) return `${ratio.toFixed(2)}×`
-  return `${ratio.toFixed(3)}× (1:${(1 / ratio).toFixed(1)})`
+  return `${ratio.toFixed(ratio >= 1 ? 2 : 3)}×`
 })
 
-const statItems = computed(() => {
+const metrics = computed(() => {
   const s = state.value
   if (!s) return []
   const emuTxt = s.emulated_ms >= 1000 ? `${(s.emulated_ms / 1000).toFixed(3)} s` : `${s.emulated_ms} ms`
   const wallTxt = s.wall_ms ? `${(s.wall_ms / 1000).toFixed(2)} s` : '0.00 s'
-  const speedTxt = speed.value > 0 ? `${fmt(Math.round(speed.value))} 步/秒` : '—'
 
   return [
-    { key: '虚拟机时间', value: emuTxt, highlight: false },
-    { key: '累计执行耗时', value: wallTxt, highlight: false },
-    { key: '执行倍率（不含等待）', value: ratioText.value, highlight: true },
-    { key: '本轮运行倍率', value: s.run_ratio == null ? '—' : s.run_ratio.toFixed(3) + '×', highlight: true },
-    { key: '执行速度', value: speedTxt, highlight: false },
-    { key: 'PC', value: `0x${s.pc}`, highlight: false },
-    { key: 'SP', value: `0x${s.sp}`, highlight: false },
-    { key: '指令步数', value: fmt(s.steps), highlight: false },
-    { key: 'tick 中断', value: `${fmt(s.tick_irq)} / ${fmt(s.ticks)}`, highlight: false },
-    { key: '延迟 / 挂起 / 合并', value: `${fmt(s.tick_deferred)} / ${Number(s.tick_pending)} / ${fmt(s.tick_merged)}`, highlight: false },
-    { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}`, highlight: false },
-    { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B`, highlight: false },
+    { key: '仿真时间', value: emuTxt },
+    { key: '累计执行耗时', value: wallTxt },
+    { key: '执行倍率', value: ratioText.value },
+    { key: '本轮运行倍率', value: s.run_ratio == null ? '—' : s.run_ratio.toFixed(3) + '×' },
+  ]
+})
+
+const details = computed(() => {
+  const s = state.value
+  if (!s) return []
+  return [
+    { key: '执行速度', value: speed.value > 0 ? `${fmt(Math.round(speed.value))} 步/秒` : '—' },
+    { key: '指令步数', value: fmt(s.steps) },
+    { key: 'PC', value: `0x${s.pc}` },
+    { key: 'SP', value: `0x${s.sp}` },
+    { key: 'tick 中断', value: `${fmt(s.tick_irq)} / ${fmt(s.ticks)}` },
+    { key: '延迟 / 挂起 / 合并', value: `${fmt(s.tick_deferred)} / ${Number(s.tick_pending)} / ${fmt(s.tick_merged)}` },
+    { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}` },
+    { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B` },
   ]
 })
 </script>
 
 <template>
-  <n-config-provider :theme="darkTheme">
+  <n-config-provider :theme="osTheme === 'dark' ? darkTheme : null">
     <n-global-style />
-    <div class="shell">
+    <div class="shell" :class="{ dark: osTheme === 'dark' }">
       <header class="topbar">
-        <h1 class="title">ICOM ID-52 固件 UI 实时仿真控制台</h1>
-        <n-tag :type="tagType" round :bordered="true" class="tabular">
+        <h1 class="title">
+          <n-icon :size="25"><RadioOutline /></n-icon>
+          固件仿真控制台
+        </h1>
+        <n-tag :type="tagType" round :bordered="false" class="tabular">
           {{ badgeText }}
         </n-tag>
       </header>
 
       <div class="workspace">
         <!-- 左列：机身屏幕 + 物理按键 -->
-        <n-card size="small">
+        <n-card class="device" size="small">
           <div class="row c2 mb-10">
             <div class="encoder-box" title="音量旋钮（支持滚轮）" @wheel.prevent="onEncoderWheel('VOL', $event)">
               <span class="encoder-label">VOL</span>
@@ -147,6 +153,10 @@ const statItems = computed(() => {
 
           <div class="bezel">
             <canvas ref="canvasRef" class="screen" width="320" height="280" />
+            <button v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
+                    class="start" @click="toggleRun">
+              <n-icon :size="18"><Play /></n-icon>启动仿真
+            </button>
           </div>
 
           <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
@@ -155,12 +165,32 @@ const statItems = computed(() => {
               <button v-bind="keyBindings('K1_1')">MODE<small>SCAN</small></button>
               <button v-bind="keyBindings('K4_4')">MAIN<small>DUAL</small></button>
             </div>
-            <div class="dpad">
-              <button class="up" title="上" v-bind="keyBindings('K2_4')">RX→CS</button>
-              <button class="left" title="左 · 返回上一级" v-bind="keyBindings('K1_2')">CD</button>
-              <button class="enter" title="确认" v-bind="keyBindings('K2_2')">ENT</button>
-              <button class="right" title="右 · 进入下一级" v-bind="keyBindings('K3_2')">LO</button>
-              <button class="down" title="下" v-bind="keyBindings('K2_1')">DR</button>
+            <div class="rocker">
+              <svg class="rim" viewBox="0 0 100 100" aria-hidden="true">
+                <defs>
+                  <clipPath id="key-top" clipPathUnits="objectBoundingBox">
+                    <path d="M.13 .03 H.86 C.98 .03 1 .21 .94 .39 Q.87 .62 .84 .82 Q.82 .97 .7 .97 H.14 Q.03 .97 .03 .76 L.02 .25 Q.02 .03 .13 .03Z"/>
+                  </clipPath>
+                  <clipPath id="key-mid" clipPathUnits="objectBoundingBox">
+                    <path d="M.16 .03 H.69 Q.8 .03 .81 .24 Q.83 .5 .87 .72 Q.9 .97 .77 .97 H.17 Q.06 .97 .06 .74 L.04 .26 Q.03 .03 .16 .03Z"/>
+                  </clipPath>
+                  <clipPath id="key-bottom" clipPathUnits="objectBoundingBox">
+                    <path d="M.25 .03 H.87 C.99 .03 1 .28 .94 .45 Q.79 .97 .62 .97 H.38 Q.23 .97 .2 .71 L.15 .34 Q.11 .03 .25 .03Z"/>
+                  </clipPath>
+                  <path id="dial-face" d="M36 6 H64 C84 6 97 29 97 50 S84 94 64 94 H36 C16 94 3 71 3 50 S16 6 36 6Z" />
+                  <clipPath id="dial-clip" clipPathUnits="objectBoundingBox">
+                    <use href="#dial-face" transform="scale(.01)" />
+                  </clipPath>
+                </defs>
+                <use href="#dial-face" fill="none" stroke="var(--key-edge)" stroke-width="1.6" />
+              </svg>
+              <div class="dpad">
+                <button class="up" title="上" v-bind="keyBindings('K2_4')">RX→CS</button>
+                <button class="left" title="左 · 返回上一级" v-bind="keyBindings('K1_2')">CD</button>
+                <button class="enter" aria-label="ENT 确认" title="ENT · 确认" v-bind="keyBindings('K2_2')"></button>
+                <button class="right" title="右 · 进入下一级" v-bind="keyBindings('K3_2')">LO</button>
+                <button class="down" title="下" v-bind="keyBindings('K2_1')">DR</button>
+              </div>
             </div>
             <div class="bank">
               <button title="返回" v-bind="keyBindings('K3_4')">VFO/MHz<small>CLR CALL</small></button>
@@ -170,18 +200,23 @@ const statItems = computed(() => {
           </fieldset>
 
           <n-text depth="3" class="hint">
-            <span v-if="!queuedKeyCount">按住可长按 · M 菜单 · D 主频段 / 双守候 · Q 快捷</span>
+            <span v-if="!queuedKeyCount"><kbd>M</kbd>菜单　<kbd>D</kbd>主频段 / 双守候　<kbd>Q</kbd>快捷</span>
             <span v-else>排队中：{{ queuedKeyCount }} 项</span>
           </n-text>
         </n-card>
 
         <!-- 右列：运行控制 + 仿真状态与时间比值 -->
-        <n-space vertical :size="14">
-          <n-card size="small" title="运行控制">
-            <template #header-extra>
-              <n-checkbox v-model:checked="realtime">实时限速（1×）</n-checkbox>
-            </template>
-            <div class="row c4">
+        <section class="dashboard">
+          <n-card class="controls" size="small">
+            <div class="control-heading">
+              <h2>运行控制</h2>
+              <div class="shortcuts">
+                <span><kbd>Space</kbd>启停</span>
+                <span><kbd>→</kbd>暂停时单步</span>
+                <span><kbd>R</kbd>复位</span>
+              </div>
+            </div>
+            <div class="actions">
               <n-button :type="running ? 'success' : 'primary'" @click="toggleRun">
                 <template #icon>
                   <n-icon>
@@ -191,56 +226,67 @@ const statItems = computed(() => {
                 </template>
                 {{ running ? '暂停' : '连续运行' }}
               </n-button>
-              <n-button :disabled="busy" @click="tick(600)">+600 tick</n-button>
               <n-button :disabled="busy" @click="tick(60)">+60 tick</n-button>
+              <n-button :disabled="busy" @click="tick(600)">+600 tick</n-button>
               <n-button :disabled="busy" @click="doReset">
                 <template #icon><n-icon><Refresh /></n-icon></template>
                 复位
               </n-button>
             </div>
-            <div class="row c3 align" style="margin-top: 10px">
-              <label class="ctrl-label">
-                <n-text depth="3">每轮</n-text>
-                <n-select v-model:value="chunkTicks" :options="chunkOptions" size="small" />
-              </label>
-              <label class="ctrl-label">
-                <n-text depth="3">刷新</n-text>
-                <n-select v-model:value="refreshInterval" :options="intervalOptions" size="small" />
-              </label>
-              <div class="switch-wrap">
-                <n-checkbox v-model:checked="autoRefresh">自动刷屏</n-checkbox>
+            <div class="settings">
+              <div class="setting">
+                <div class="setting-head">
+                  <n-icon :size="17"><SpeedometerOutline /></n-icon>
+                  实时限速（1×）
+                  <n-switch v-model:value="realtime" size="small" aria-label="实时限速" />
+                </div>
+                <label>每轮步长
+                  <n-select v-model:value="chunkTicks" :options="chunkOptions" size="small" />
+                </label>
+              </div>
+              <div class="setting">
+                <div class="setting-head">
+                  <n-icon :size="17"><DesktopOutline /></n-icon>
+                  自动刷新
+                  <n-switch v-model:value="autoRefresh" size="small" aria-label="自动刷新" />
+                </div>
+                <label>检查间隔
+                  <n-select v-model:value="refreshInterval" :options="intervalOptions" :disabled="!autoRefresh" size="small" />
+                </label>
               </div>
             </div>
-            <n-text depth="3" style="font-size: 12px">Space 启停 · 暂停时 → 单步 · R 复位</n-text>
+            <div class="frame-stats tabular">
+              <span>检查频率 <b>{{ autoRefresh ? checkRate : '—' }}</b> Hz</span>
+              <span>实际绘制 <b>{{ drawFps == null ? '—' : drawFps.toFixed(1) }}</b> FPS</span>
+              <span class="frame-help">画面稳定后更新，静止时为 0 FPS</span>
+            </div>
           </n-card>
 
-          <n-card size="small" title="仿真状态 & 时间比值">
-            <n-descriptions v-if="statItems.length" bordered :column="2" label-placement="left" size="small">
-              <n-descriptions-item v-for="item in statItems" :key="item.key" :label="item.key">
-                <n-text :type="item.highlight ? 'info' : undefined" :strong="item.highlight" class="mono-val">
-                  {{ item.value }}
-                </n-text>
-              </n-descriptions-item>
-            </n-descriptions>
+          <n-card class="telemetry" size="small">
+            <div class="control-heading">
+              <h2>仿真状态</h2>
+              <span class="legend">执行倍率不含等待时间</span>
+            </div>
+            <template v-if="state">
+              <dl class="metrics tabular">
+                <div v-for="item in metrics" :key="item.key">
+                  <dt>{{ item.key }}</dt>
+                  <dd>{{ item.value }}</dd>
+                </div>
+              </dl>
+              <dl class="details">
+                <div v-for="item in details" :key="item.key">
+                  <dt>{{ item.key }}</dt>
+                  <dd class="mono-val">{{ item.value }}</dd>
+                </div>
+              </dl>
+            </template>
             <n-text v-else depth="3">连接中…</n-text>
             <div v-if="note" class="note">
               <n-text :type="noteType === 'error' ? 'error' : 'info'">{{ note }}</n-text>
             </div>
           </n-card>
-
-          <n-card size="small" title="调试 · 单步裸跑（不注中断）">
-            <div class="row c2">
-              <n-input-number
-                v-model:value="rawSteps"
-                :min="1"
-                :max="5000000"
-                :show-button="false"
-                placeholder="裸跑指令数"
-              />
-              <n-button :disabled="busy" @click="rawStep">执行指令</n-button>
-            </div>
-          </n-card>
-        </n-space>
+        </section>
       </div>
     </div>
   </n-config-provider>
@@ -250,8 +296,83 @@ const statItems = computed(() => {
 .shell {
   max-width: 1020px;
   margin: 0 auto;
-  padding: 20px;
+  padding: 16px 20px;
+  --line: color-mix(in srgb, currentColor 12%, transparent);
+  --muted: color-mix(in srgb, currentColor 74%, transparent);
+  --accent: #007659;
 }
+.dark { --accent: #65dfbd }
+.shell :deep(.n-card) {
+  border-radius: 12px;
+  box-shadow: 0 3px 14px #00000008;
+}
+.device { align-self: start }
+.dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  gap: 16px;
+}
+.telemetry { container-type: inline-size }
+.legend, dt { font-size: 12px; color: var(--muted) }
+.metrics, .details { display: grid; margin: 0 }
+.metrics {
+  margin: 15px 0 10px;
+  padding: 13px 0;
+  background: color-mix(in srgb, currentColor 4%, transparent);
+  border-radius: 8px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.metrics div { padding-inline: 14px }
+.metrics div + div { border-left: 1px solid var(--line) }
+dd { margin: 0; overflow-wrap: anywhere }
+.metrics dd { margin-top: 4px; font-size: 17px; font-weight: 600 }
+.metrics div:nth-child(n+3) dd { color: var(--accent) }
+.details { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 26px }
+.details div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  padding: 7px 0;
+}
+.details div:nth-child(n+3) { border-top: 1px solid var(--line) }
+@container (401px <= width <= 540px) {
+  .details div { flex-direction: column; align-items: start }
+}
+@container (max-width: 540px) {
+  .metrics { grid-template-columns: repeat(2, 1fr); row-gap: 14px }
+  .metrics div:nth-child(3) { border: 0 }
+}
+@container (max-width: 400px) {
+  .details { grid-template-columns: 1fr }
+  .details div:nth-child(2) { border-top: 1px solid var(--line) }
+}
+.start {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: fit-content;
+  height: fit-content;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #ffffff38;
+  color: #e6edf2;
+  background: #161b20;
+  padding: 10px 18px;
+  border-radius: 24px;
+  cursor: pointer;
+}
+.start:hover { border-color: #65dfbd }
+.title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.title .n-icon { color: var(--accent) }
+
 
 .topbar {
   display: flex;
@@ -269,102 +390,174 @@ const statItems = computed(() => {
 
 .workspace {
   display: grid;
-  grid-template-columns: 360px 1fr;
-  gap: 18px;
-  align-items: start;
+  grid-template-columns: 358px minmax(0, 1fr);
+  gap: 16px;
 }
 @media (max-width: 820px) {
+  .shell { padding: 10px; max-width: 580px }
+  .device { max-width: 358px; justify-self: center }
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 .bezel {
+  position: relative;
   background: #000;
   border-radius: 6px;
-  padding: 4px;
+  padding: 2px;
 }
 .screen {
   width: 100%;
   aspect-ratio: 320 / 280;
   display: block;
   background: #000;
-  border-radius: 4px;
+  border-radius: 1px;
   image-rendering: pixelated;
 }
 
 .keypad {
   display: grid;
-  grid-template-columns: 1fr 45% 1fr;
+  grid-template-columns: 1fr 42% 1fr;
   align-items: center;
-  gap: 2%;
+  gap: 1%;
   max-width: 340px;
   min-width: 0;
-  margin: 12px auto 0;
+  margin: 12px 7px 0;
   padding: 0;
   border: 0;
 }
 .bank {
   display: grid;
-  gap: 6px;
+  gap: 13px;
+}
+.keypad {
+  --key-face: color-mix(in srgb, currentColor 10%, var(--n-color));
+  --key-edge: color-mix(in srgb, currentColor 26%, transparent);
+  --key-hover: color-mix(in srgb, var(--accent) 14%, var(--key-face));
+  --key-active: color-mix(in srgb, var(--accent) 32%, var(--key-face));
 }
 .keypad button {
-  background: linear-gradient(#41444b, #2c2f35);
-  border: 1px solid #565962;
-  border-radius: 12px;
-  color: #fafafa;
+  color: inherit;
+  background: transparent;
+  border: 0;
   font: 600 12px/1.1 sans-serif;
   padding: 0;
   cursor: pointer;
 }
 .bank button {
+  position: relative;
+  isolation: isolate;
   height: 42px;
-  box-shadow: 0 2px 2px #0008;
 }
+.bank button::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  clip-path: var(--shape);
+  background: var(--key-face);
+}
+.bank button:first-child { --shape: url(#key-top); padding-right: 6% }
+.bank button:nth-child(2) { --shape: url(#key-mid); padding-right: 15% }
+.bank button:last-child { --shape: url(#key-bottom); padding-right: 2% }
+.bank:last-child button::before { transform: scaleX(-1) }
+.bank:last-child button { padding-right: 0 }
+.bank:last-child button:first-child { padding-left: 6% }
+.bank:last-child button:nth-child(2) { padding-left: 15% }
+.bank:last-child button:last-child { padding-left: 2% }
 .bank small {
   display: block;
   margin-top: 2px;
-  color: #c3cad5;
-  font-size: 10px;
+  color: var(--muted);
+  font-size: 11px;
 }
-.dpad {
-  display: grid;
-  grid-template-columns: 34% 32% 34%;
-  grid-template-rows: 33% 34% 33%;
-  grid-template-areas: ". up ." "left enter right" ". down .";
+.rocker {
+  position: relative;
+  transform: translateY(-12%);
   aspect-ratio: 1;
-  overflow: hidden;
-  border-radius: 50%;
-  background: #17181c;
-  box-shadow: 0 0 0 2px #565962;
+}
+.rim, .dpad {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.rim { pointer-events: none }
+.dpad {
+  clip-path: url(#dial-clip);
+  background: var(--key-face);
 }
 .dpad button {
-  border: none;
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border: 0;
   border-radius: 0;
+  background: transparent;
+  font-size: clamp(10px, 2.8vw, 12px);
+}
+.dpad .up {
+  font-size: clamp(9px, 2.5vw, 10px);
 }
 .dpad .up, .dpad .down {
-  grid-column: 1 / -1;
-  margin: 1px 0;
+  width: 100%;
+  height: 50%;
 }
-.up { grid-row: 1 }
-.down { grid-row: 3 }
-.left { grid-area: left }
-.right { grid-area: right }
+.dpad .left, .dpad .right {
+  width: 50%;
+  height: 100%;
+}
+.dpad .up {
+  top: 0;
+  padding-bottom: 14%;
+  clip-path: polygon(1% 0, 99% 0, 50% 98%);
+}
+.dpad .down {
+  bottom: 0;
+  padding-top: 14%;
+  clip-path: polygon(1% 100%, 99% 100%, 50% 2%);
+}
+.dpad .left {
+  left: 0;
+  padding-right: 16%;
+  clip-path: polygon(0 1%, 0 99%, 98% 50%);
+}
+.dpad .right {
+  right: 0;
+  padding-left: 16%;
+  clip-path: polygon(100% 1%, 100% 99%, 2% 50%);
+}
 .dpad .enter {
-  grid-area: enter;
-  margin: 1px;
-  border-radius: 32%;
-  background: #245378;
+  inset: 31% 27%;
+  z-index: 1;
+  border-radius: 32% / 50%;
+  background: var(--key-face);
+  outline: 1px solid var(--key-edge);
 }
-.keypad button:enabled:hover { filter: brightness(1.3) }
-.keypad button:focus-visible { background: #326d98 }
+.dpad .enter::before {
+  content: "";
+  position: absolute;
+  /* Outer ring 46 × 38, inner key 34 × 26 in the 100-unit dial. */
+  inset: 15.79% 13.04%;
+  border-radius: 29% / 50%;
+  background: #86a8e0;
+  border: 1px solid #597fb6;
+}
+.bank button:where(:enabled:hover)::before,
+.dpad button:where(:enabled:hover) { background: var(--key-hover) }
+.bank button[data-pressed="true"]::before,
+.dpad button[data-pressed="true"] { background: var(--key-active) }
+.dpad .enter:where(:enabled:hover)::before { background: #9ebff5 }
+.dpad .enter[data-pressed="true"]::before { background: #567cad }
+.keypad button:focus-visible { outline: 2px solid var(--accent) }
+.dpad button:focus-visible { background: var(--key-active) }
 [data-radio-key] {
   touch-action: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
-.keypad button[data-pressed="true"] { background: #18674f }
-[data-pressed="true"] { box-shadow: inset 0 0 0 2px #42cfa4 }
+.n-button[data-pressed="true"] { box-shadow: inset 0 0 0 2px #42cfa4 }
 .keypad button:disabled { opacity: .5; cursor: default }
 .row {
   display: grid;
@@ -372,15 +565,6 @@ const statItems = computed(() => {
 }
 .row.c2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.row.c3 {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-}
-.row.c4 {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.row.align {
-  align-items: center;
 }
 .mb-10 {
   margin-bottom: 10px;
@@ -392,35 +576,109 @@ const statItems = computed(() => {
   gap: 6px;
   padding: 4px 8px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
 }
 .encoder-label {
   flex: 1;
   font-size: 12px;
   font-weight: 600;
-  color: #c3cad5;
 }
 
 .hint {
   display: block;
+  text-align: center;
   font-size: 11.5px;
   margin-top: 8px;
 }
 
-.ctrl-label {
+.controls { container-type: inline-size }
+@media (max-width: 460px) {
+  .bank button { font-size: 10px }
+  .bank small { font-size: 9px }
+  .title { font-size: 16px }
+}
+.control-heading, .shortcuts, .shortcuts span, .setting-head, .setting label, .frame-stats {
   display: flex;
   align-items: center;
-  gap: 8px;
+}
+.control-heading, .frame-stats {
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.control-heading {
+  justify-content: space-between;
+}
+.control-heading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.shortcuts {
+  gap: 14px;
   font-size: 12px;
+  color: var(--muted);
 }
-.ctrl-label > :first-child {
-  white-space: nowrap;
+kbd {
+  margin-right: 5px;
+  padding: 0 5px;
+  font: 12px/18px ui-monospace, monospace;
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
 }
-.switch-wrap {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
+.actions, .settings {
+  display: grid;
+}
+.actions {
+  grid-template-columns: 1.5fr 1fr 1fr 1fr;
+  gap: 8px;
+  margin: 16px 0 20px;
+}
+.actions :deep(.n-button) {
+  height: 38px;
+  border-radius: 6px;
+}
+.settings {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-block: 1px solid var(--line);
+  padding: 16px 0;
+}
+.setting:first-child {
+  padding-right: 20px;
+  border-right: 1px solid var(--line);
+}
+.setting:last-child { padding-left: 20px }
+.setting-head {
+  gap: 8px;
+  font-weight: 500;
+}
+.setting-head .n-switch { margin-left: auto }
+.setting label {
+  justify-content: space-between;
+  margin-top: 12px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.setting .n-select { width: 55% }
+.frame-stats {
+  padding-top: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.frame-stats b {
+  margin-left: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--n-text-color);
+}
+.frame-help { margin-left: auto }
+@container (max-width: 450px) {
+  .actions { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .settings { grid-template-columns: 1fr; gap: 18px }
+  .setting:first-child, .setting:last-child { padding: 0; border: none }
+  .setting label { margin-top: 8px }
+  .frame-help { width: 100% }
 }
 
 .tabular,
@@ -430,7 +688,7 @@ const statItems = computed(() => {
 .mono-val {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 12.5px;
-  white-space: nowrap;
+  text-align: right;
 }
 
 .note {
