@@ -302,6 +302,30 @@ class RxCpu:
         op = self._f8(pc)
         self.steps += 1
 
+        # The current ID-52 idle-loop profile is dominated by these three
+        # opcodes (BEQ.B, BTST #imm5, and MOV.L dsp5[Rn], Rm). Keep direct
+        # fast paths here so they avoid walking the general decoder below.
+        if op == 0x20:  # BEQ.B disp8
+            disp = _s8(self._f8(pc + 1))
+            self.pc = ((pc + disp) if self.psw & PSW_Z else (pc + 2)) & 0xFFFFFFFF
+            return
+        if op == 0x7D:  # BTST #imm5, Rd
+            b1 = self._f8(pc + 1)
+            imm5 = 0x10 | ((b1 >> 4) & 0xF)
+            rd = b1 & 0xF
+            is_set = bool((self.r[rd] >> imm5) & 1)
+            self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0xA9:  # MOV.L dsp5[Rn], Rm
+            b1 = self._f8(pc + 1)
+            dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
+            r_hi = (b1 >> 4) & 0x7
+            r_lo = b1 & 0x7
+            self.r[r_lo] = self.mem.read_u32(self.r[r_hi] + dsp)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+
         # 0x00..0x0F
         if op == 0x00:  # BRK
             raise RxTrap(f"BRK at 0x{pc:08X}")
