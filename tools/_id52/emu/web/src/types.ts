@@ -1,0 +1,16 @@
+export interface EmulatorState {
+  seq: number
+  pc: string
+  sp: string
+  steps: number
+  status: string
+  ticks: number
+  emulated_ms: number
+  wall_ms: number
+  emu_real_ratio: number
+  tick_irq: number
+  steps_per_tick: number
+  fb_nonzero: number
+  fb_total: number
+  eeprom_writes: number
+}

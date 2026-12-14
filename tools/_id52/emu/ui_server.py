@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import mimetypes
 import threading
 import time
 import webbrowser
@@ -96,6 +97,7 @@ def load_eeprom_file(path: Path) -> bytes:
     return raw
 
 _UI_HTML_PATH = Path(__file__).with_name("ui.html")
+_DIST_DIR = Path(__file__).with_name("dist").resolve()
 
 
 def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
@@ -255,6 +257,11 @@ class EmuSession:
             img.save(buf, format="PNG")
             return buf.getvalue()
 
+    def frame_raw(self) -> bytes:
+        """Return raw 179,200-byte big-endian RGB565 framebuffer without PNG encoding."""
+        with self.lock:
+            return self.mem.read_bytes(FB_BASE, FB_SIZE)
+
     def frame_png(self) -> bytes:
         """同一 seq 下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
         with self.lock:
@@ -320,7 +327,7 @@ class EmuSession:
                 "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
                 "tick_irq": self.tick_irq,
                 "steps_per_tick": STEPS_PER_TICK,
-                "fb_nonzero": sum(1 for b in fb if b != 0),
+                "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,
                 "eeprom_writes": self.eeprom_writes,
             }
@@ -345,12 +352,25 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             path = urlparse(self.path).path
             if path == "/":
-                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes())
+                dist_index = _DIST_DIR / "index.html"
+                if dist_index.is_file():
+                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", dist_index.read_bytes())
+                else:
+                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes())
             elif path == "/api/state":
                 self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
+            elif path == "/api/frame.raw":
+                self._send(HTTPStatus.OK, "application/octet-stream", session.frame_raw())
             elif path == "/api/frame.png":
                 self._send(HTTPStatus.OK, "image/png", session.frame_png())
             else:
+                rel = path.lstrip("/")
+                if rel and _DIST_DIR.is_dir():
+                    candidate = (_DIST_DIR / rel).resolve()
+                    if candidate.is_relative_to(_DIST_DIR) and candidate.is_file():
+                        ctype, _ = mimetypes.guess_type(str(candidate))
+                        self._send(HTTPStatus.OK, ctype or "application/octet-stream", candidate.read_bytes())
+                        return
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
 
         def do_POST(self) -> None:
