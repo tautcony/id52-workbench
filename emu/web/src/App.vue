@@ -40,6 +40,7 @@ const {
   chunkTicks,
   refreshInterval,
   autoRefresh,
+  realtime,
   rawSteps,
   speed,
   statusMeta,
@@ -95,13 +96,15 @@ const statItems = computed(() => {
 
   return [
     { key: '虚拟机时间', value: emuTxt, highlight: false },
-    { key: '真实耗时', value: wallTxt, highlight: false },
-    { key: '虚实时间比', value: ratioText.value, highlight: true },
+    { key: '累计执行耗时', value: wallTxt, highlight: false },
+    { key: '执行倍率（不含等待）', value: ratioText.value, highlight: true },
+    { key: '本轮运行倍率', value: s.run_ratio == null ? '—' : s.run_ratio.toFixed(3) + '×', highlight: true },
     { key: '执行速度', value: speedTxt, highlight: false },
     { key: 'PC', value: `0x${s.pc}`, highlight: false },
     { key: 'SP', value: `0x${s.sp}`, highlight: false },
     { key: '指令步数', value: fmt(s.steps), highlight: false },
     { key: 'tick 中断', value: `${fmt(s.tick_irq)} / ${fmt(s.ticks)}`, highlight: false },
+    { key: '延迟 / 挂起 / 合并', value: `${fmt(s.tick_deferred)} / ${Number(s.tick_pending)} / ${fmt(s.tick_merged)}`, highlight: false },
     { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}`, highlight: false },
     { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B`, highlight: false },
   ]
@@ -178,7 +181,7 @@ const statItems = computed(() => {
         <n-space vertical :size="14">
           <n-card size="small" title="运行控制">
             <template #header-extra>
-              <n-text depth="3" style="font-size: 12px">Space 启停 · → 单步 · R 复位</n-text>
+              <n-checkbox v-model:checked="realtime">实时限速（1×）</n-checkbox>
             </template>
             <div class="row c4">
               <n-button :type="running ? 'success' : 'primary'" @click="toggleRun">
@@ -210,6 +213,7 @@ const statItems = computed(() => {
                 <n-checkbox v-model:checked="autoRefresh">自动刷屏</n-checkbox>
               </div>
             </div>
+            <n-text depth="3" style="font-size: 12px">Space 启停 · → 单步 · R 复位</n-text>
           </n-card>
 
           <n-card size="small" title="仿真状态 & 时间比值">

@@ -723,5 +723,22 @@ class TestRxDecodeFixes(unittest.TestCase):
         self.assertEqual(cpu.r[14], 45)
 
 
+class TickDeliveryTests(unittest.TestCase):
+    def test_masked_ticks_share_one_pending_request_and_preserve_budget(self):
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(bytes(0x200000), b"")
+        session.cpu = Mock()
+        session.cpu.run.return_value = "max_steps"
+        session.cpu.trigger_interrupt.side_effect = [False, False, False, False, True]
+        with patch("emu.ui_server.STEPS_PER_TICK", 3):
+            session._advance_ticks(1)
+            self.assertTrue(session.tick_pending)
+            session._advance_ticks(1)
+        self.assertFalse(session.tick_pending)
+        self.assertEqual((session.tick_irq, session.tick_merged, session.tick_deferred), (1, 1, 2))
+        self.assertEqual([c.kwargs["max_steps"] for c in session.cpu.run.call_args_list],
+                         [1, 1, 1, 1, 2])
+
+
 if __name__ == "__main__":
     unittest.main()

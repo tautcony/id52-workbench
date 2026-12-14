@@ -17,6 +17,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   const chunkTicks = ref(5)
   const refreshInterval = ref(250)
   const autoRefresh = ref(true)
+  const realtime = ref(true)
   const rawSteps = ref(50000)
 
   // Smoothed execution speed (steps/sec) using a >= 450ms sampling window + EMA
@@ -105,7 +106,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({
         type: 'settings', interval: refreshInterval.value,
-        chunk: chunkTicks.value, auto: autoRefresh.value,
+        chunk: chunkTicks.value, auto: autoRefresh.value, realtime: realtime.value,
       }))
     }
   }
@@ -241,7 +242,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  watch([autoRefresh, refreshInterval, chunkTicks], configure)
+  watch([autoRefresh, refreshInterval, chunkTicks, realtime], configure)
 
   function onKeyDown(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null
@@ -292,6 +293,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     chunkTicks,
     refreshInterval,
     autoRefresh,
+    realtime,
     rawSteps,
     speed,
     statusMeta,

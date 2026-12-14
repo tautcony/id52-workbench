@@ -11,10 +11,38 @@ from wsproto.extensions import PerMessageDeflate
 from wsproto.utilities import ProtocolError
 
 
+class RealtimePacer:
+    """Schedule batches against absolute deadlines, including execution and I/O time."""
+
+    MAX_LAG_NS = 2_000_000_000
+
+    def __init__(self):
+        self.enabled = True
+        self.chunk = 5
+        self.anchor_ns = 0
+
+    def reset(self, ticks):
+        self.anchor_ns = time.monotonic_ns() - ticks * 1_000_000
+
+    def delay(self, ticks):
+        if not self.enabled:
+            return 0.0
+        now = time.monotonic_ns()
+        # Discard excess backlog after a long host suspension, never skip guest ticks.
+        elapsed = ticks * 1_000_000
+        self.anchor_ns = max(self.anchor_ns, now - elapsed - self.MAX_LAG_NS)
+        deadline = self.anchor_ns + elapsed + self.chunk * 1_000_000
+        return max(0, deadline - now) / 1_000_000_000
+
+
 class EmulatorStream:
+    STATE_INTERVAL = 0.5
+
     def __init__(self, session):
         self.session = session
         self.driver = None
+        self.run_start = None
+        self.run_ratio = None
 
     def upgrade(self, handler):
         origin = handler.headers.get("Origin")
@@ -42,11 +70,12 @@ class EmulatorStream:
             with self.session.lock:
                 if self.driver is ws:
                     self.driver = None
+                    self.run_start = None
 
-    def messages(self, sock, ws):
+    def messages(self, sock, ws, pacer):
         fragment = ""
         while True:
-            timeout = 0 if self.driver is ws else 0.1
+            timeout = min(0.1, pacer.delay(self.session.ticks)) if self.driver is ws else 0.1
             if select.select([sock], [], [], timeout)[0]:
                 data = sock.recv(8192)
                 if not data:
@@ -72,11 +101,11 @@ class EmulatorStream:
         session = self.session
         interval = 0.25
         auto = True
-        chunk = 5
+        pacer = RealtimePacer()
         last_frame = last_running = None
-        next_check = 0
+        next_check = next_state = 0
         # Send the initial snapshot before waiting for the first command.
-        for message in chain([None], self.messages(sock, ws)):
+        for message in chain([None], self.messages(sock, ws, pacer)):
             reply = {}
             with session.lock:
                 if message is not None:
@@ -89,36 +118,68 @@ class EmulatorStream:
                         if kind == "settings":
                             interval = max(50, min(1000, int(action["interval"]))) / 1000
                             auto = bool(action["auto"])
-                            chunk = max(1, min(10, int(action["chunk"])))
+                            pacer.chunk = max(1, min(10, int(action["chunk"])))
+                            enabled = bool(action.get("realtime", True))
+                            if enabled != pacer.enabled:
+                                pacer.enabled = enabled
+                                pacer.reset(session.ticks)
                             next_check = 0
                             continue
                         if kind == "run":
+                            pacer.reset(session.ticks)
+                            self.run_start = (time.monotonic_ns(), session.ticks)
+                            self.run_ratio = None
                             self.driver = ws
                         elif kind == "pause":
                             self.driver = None
                         else:
                             if kind == "reset":
                                 self.driver = None
-                            session.handle_action(action)
+                                self.run_ratio = None
+                                self.run_start = None
+                            if kind == "key" and self.driver is not None:
+                                session.schedule_key(action)
+                            else:
+                                session.handle_action(action)
+                            if kind in ("tick", "steps", "step10k") and self.driver is ws:
+                                pacer.reset(session.ticks)
+                                self.run_start = (time.monotonic_ns(), session.ticks)
+                                self.run_ratio = None
                     except (ValueError, KeyError, TypeError, OverflowError) as exc:
                         reply["error"] = str(exc)
-                elif self.driver is ws:
-                    session.handle_action({"type": "tick", "count": chunk})
+                elif self.driver is ws and pacer.delay(session.ticks) == 0:
+                    session.handle_action({"type": "tick", "count": pacer.chunk})
 
                 if session.status.startswith("trap") or session.status == "breakpoint":
                     self.driver = None
                 running = self.driver is not None
                 now = time.monotonic()
                 force = message is not None or running != last_running
-                if not force and (not auto or now < next_check):
-                    continue
-                next_check = now + interval
-                frame = session.frame_raw()
-                if not force and frame == last_frame:
-                    continue
-                reply.update(state=session.state_dict(), running=running)
-            if frame != last_frame:
+                frame = None
+                if force or (auto and now >= next_check):
+                    next_check = now + interval
+                    current = session.frame_raw()
+                    if current != last_frame:
+                        frame = current
+                send_state = force or (running and now >= next_state)
+                if send_state:
+                    if running != last_running or now >= next_state:
+                        next_state = now + self.STATE_INTERVAL
+                    reply.update(state=session.state_dict(), running=running)
+                    self._update_ratio(reply["state"], running, session.ticks)
+            if frame is not None:
                 sock.sendall(ws.send(events.BytesMessage(data=frame)))
                 last_frame = frame
+            if send_state:
+                sock.sendall(ws.send(events.TextMessage(data=json.dumps(reply))))
             last_running = running
-            sock.sendall(ws.send(events.TextMessage(data=json.dumps(reply))))
+
+    def _update_ratio(self, state, running, current_ticks):
+        if self.run_start is not None:
+            started, ticks = self.run_start
+            elapsed = time.monotonic_ns() - started
+            if elapsed >= 1_000_000:
+                self.run_ratio = (current_ticks - ticks) * 1_000_000 / elapsed
+            if not running:
+                self.run_start = None
+        state["run_ratio"] = self.run_ratio
