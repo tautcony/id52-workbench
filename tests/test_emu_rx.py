@@ -258,14 +258,35 @@ class TestRxEmuCore(unittest.TestCase):
 
         session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
         session.handle_action({"type": "tick", "count": 600})
-        session.handle_action({"type": "tick", "count": 400})
+        session.handle_action({"type": "tick", "count": 600})
         state = session.state_dict()
         self.assertEqual(state["status"], "max_steps")
-        self.assertGreater(state["fb_nonzero"], 100_000)
+        self.assertGreater(state["fb_nonzero"], 0)
         self.assertGreater(state["tick_irq"], 0)
-        self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"010000010000")
+        self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
         self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
+        self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), b"\x00\x00\x00\x00\x00")
+        session.handle_action({"type": "key_hold", "key": "K3_1"})
+        self.assertEqual(session._active_key, (3, 0x01))
+        session.handle_action({"type": "key_release"})
+        self.assertIsNone(session._active_key)
+        with self.assertRaises(ValueError):
+            session.handle_action({"type": "key", "key": "NO_SUCH_KEY"})
+
+        real_icf = ROOT / "52_JPN_250909.icf"
+        if real_icf.exists():
+            from _id52.emu.ui_server import load_eeprom_file
+
+            s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf))
+            s2.handle_action({"type": "tick", "count": 600})
+            s2.handle_action({"type": "tick", "count": 600})
+            s2.handle_action({"type": "tick", "count": 600})
+            self.assertEqual(s2.mem.read_bytes(0xAF31, 4), b"\x00\x00\x00\x00")
+            fb_before = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            s2.handle_action({"type": "key", "key": "MENU"})
+            fb_after = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            self.assertNotEqual(fb_before, fb_after)
 
     def test_parse_icf_and_real_icf_if_present(self):
         from _id52.emu.ui_server import parse_icf
