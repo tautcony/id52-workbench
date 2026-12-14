@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import mimetypes
+import sys
 import threading
 import time
 import webbrowser
@@ -21,7 +22,7 @@ from .cpu import RxCpu, RxTrap
 from .hooks import HookManager
 from .memory import MemoryBus
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[1]
 FB_BASE = 0x0000B8DC
 FB_WIDTH = 320
 FB_HEIGHT = 280
@@ -405,8 +406,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
 
+    use_jit = sys.implementation.name == "pypy"
+    if use_jit:
+        import pypyjit
+
+        # Shorter traces reduce compilation cost in the branch-heavy RX decoder.
+        pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
+
     eeprom = load_eeprom_file(args.eeprom) if args.eeprom is not None else b""
-    session = EmuSession(args.rom.read_bytes(), args.ext.read_bytes(), eeprom=eeprom)
+    rom, ext = args.rom.read_bytes(), args.ext.read_bytes()
+    if use_jit:
+        started = time.perf_counter()
+        # Only compiled traces survive. The live session starts with fresh RAM,
+        # EEPROM, interrupt counters and the usual boot instruction budget.
+        EmuSession(rom, ext, eeprom=eeprom).handle_action({"type": "tick", "count": 600})
+        print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
+    session = EmuSession(rom, ext, eeprom=eeprom)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     print(f"ID-52 UI Emulator listening at {url}")

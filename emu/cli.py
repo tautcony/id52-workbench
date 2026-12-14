@@ -8,7 +8,7 @@ from pathlib import Path
 from .cpu import RxCpu
 from .memory import MemoryBus
 
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = Path(__file__).resolve().parents[1]
 SENTINEL = 0x0000B000
 STACK_TOP = 0x00038000
 FB_BASE = 0x0000B8DC

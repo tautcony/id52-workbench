@@ -4,7 +4,7 @@ The instruction fetch follows the same word-swapped model as the emulator
 (``fetch_u8(addr) == read_u8(addr ^ 3)``), so a :class:`MemoryBus` loaded with
 ``component1.bin`` decodes exactly the bytes the CPU executes.
 
-Only the encodings implemented by :class:`~._id52.emu.cpu.RxCpu` are decoded;
+Only the encodings implemented by :class:`~.emu.cpu.RxCpu` are decoded;
 anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 """
 
@@ -454,7 +454,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("start", type=lambda v: int(v, 0), help="起始地址，如 0xFFE00A84")
     parser.add_argument("end", type=lambda v: int(v, 0), help="结束地址（不含）")
     parser.add_argument("--rom", type=Path,
-                        default=Path(__file__).resolve().parents[3] / "build/127/component1.bin",
+                        default=Path(__file__).resolve().parents[1] / "build/127/component1.bin",
                         help="component1 裸镜像")
     args = parser.parse_args(argv)
     if not args.rom.exists():
