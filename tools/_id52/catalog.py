@@ -377,3 +377,92 @@ def main(argv: list[str] | None = None) -> int:
     print_summary(catalog)
     print(f"输出: {out}")
     return 0
+
+
+def scan_ui_strings(component1: bytes, catalog: dict, ui_entries: dict,
+                    start: int = 0x10000, end: int | None = None) -> list[dict]:
+    """扫描 component1 内所有被大端指针引用的日文字符串。"""
+    cat_offs = set()
+    for uses in catalog.get("japanese_texts", {}).values():
+        for use in uses:
+            cat_offs.add(int(use["text_offset"], 16))
+    ui_offs = {int(k, 16) for k in ui_entries}
+    en_offs = set()
+    for page in catalog.get("pages", []):
+        for field in ("en_title_offset", "en_label_offset"):
+            if page.get(field):
+                en_offs.add(int(page[field], 16))
+    for item in catalog.get("items", []):
+        if item.get("en_offset"):
+            en_offs.add(int(item["en_offset"], 16))
+    for opt in catalog.get("options", []):
+        if opt.get("lang") == "en" and opt.get("offset"):
+            en_offs.add(int(opt["offset"], 16))
+
+    results = []
+    pos = start
+    limit = len(component1) if end is None else min(end, len(component1))
+    while pos < limit:
+        if component1[pos] == 0:
+            pos += 1
+            continue
+        nul = component1.find(b"\x00", pos, limit)
+        if nul < 0:
+            break
+        raw = component1[pos:nul]
+        if 2 <= len(raw) <= 200 and any(0x81 <= b <= 0x9F or 0xE0 <= b <= 0xEF for b in raw):
+            if pos not in en_offs:
+                try:
+                    text = raw.decode("shift_jis")
+                except UnicodeDecodeError:
+                    text = ""
+                if (text
+                        and all(ch.isprintable() or ch in "\r\n\t\x11\x12\x13\x14\x15\x1f" for ch in text)
+                        and any(0x3040 <= ord(c) <= 0x30FF or 0x4E00 <= ord(c) <= 0x9FFF for c in text)
+                        and struct.pack(">I", BASE + pos) in component1):
+                    nxt = nul + 1
+                    while nxt < len(component1) and component1[nxt] == 0:
+                        nxt += 1
+                    results.append({
+                        "offset": f"0x{pos:x}",
+                        "jp": text,
+                        "bytes": len(raw),
+                        "slot_bytes": nxt - pos,
+                        "in_catalog": pos in cat_offs,
+                        "in_ui": pos in ui_offs,
+                    })
+        pos = nul + 1
+    return results
+
+
+def audit_ui_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="id52 audit-ui", description="扫描固件中被指针引用的全部日文界面文案")
+    parser.add_argument("--dat", type=Path, default=STOCK_DAT)
+    parser.add_argument("--catalog", type=Path, default=STOCK_CATALOG)
+    parser.add_argument("--ui", type=Path, default=Path("wordlists/zh_cn_ui.json"))
+    parser.add_argument("--start", type=lambda v: int(v, 0), default=0x10000)
+    parser.add_argument("--end", type=lambda v: int(v, 0), default=None)
+    parser.add_argument("--out", type=Path, help="将完整扫描结果导出为 JSON")
+    args = parser.parse_args(argv)
+
+    images, _ = unpack(read_source(args.dat))
+    component1 = dict(images)["component1.bin"]
+    catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
+    ui_entries = json.loads(args.ui.read_text(encoding="utf-8"))
+    items = scan_ui_strings(component1, catalog, ui_entries, args.start, args.end)
+    end_addr = len(component1) if args.end is None else args.end
+    in_cat = sum(1 for x in items if x["in_catalog"])
+    in_ui = sum(1 for x in items if x["in_ui"])
+    uncovered = sum(1 for x in items if not x["in_catalog"] and not x["in_ui"])
+    print(f"区段 0x{args.start:x}..0x{end_addr:x} 指针引用日文字符串: {len(items)} 条"
+          f"（catalog={in_cat}, ui={in_ui}, 未收录={uncovered}）")
+    for item in items[:40]:
+        tag = "cat" if item["in_catalog"] else ("ui" if item["in_ui"] else "NEW")
+        print(f"  [{tag:3s}] {item['offset']} ({item['slot_bytes']:2d}B): {item['jp']!r}")
+    if len(items) > 40:
+        print(f"  ... 共 {len(items)} 条（可用 --out 导出完整 JSON）")
+    if args.out is not None:
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        print(f"已导出: {args.out}")
+    return 0

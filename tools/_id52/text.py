@@ -126,46 +126,9 @@ def encode_stock(text: str, mapping: dict | None = None) -> tuple[bytes, list[st
     return bytes(out), dropped
 
 
-def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
-              fill: float = 0.98, contrast: tuple[float, float] = (0.25, 0.52),
-              pixel_format: str = "gray4") -> dict:
-    """按固件格式栅格化字形，高位优先，零值表示墨色。
-
-    用“国”的墨迹框统一字面尺寸和基线，因为 Noto CJK 的行高包含较多留白。
-    """
-    from PIL import Image, ImageDraw, ImageFont
-
-    chosen, best = 12, None
-    for size in range(10, 30):
-        box = ImageFont.truetype(font_path, size).getbbox("国")
-        delta = abs((box[3] - box[1]) - height)
-        if best is None or delta < best:
-            chosen, best = size, delta
-    size = chosen * oversample
-    font = ImageFont.truetype(font_path, size)
-    ref = font.getbbox("国")
-    pad = abs(ref[0]) + abs(ref[1]) + 8
-    canvas = Image.new("L", (ref[2] - ref[0] + 2 * pad, ref[3] - ref[1] + 2 * pad), 0)
-    ImageDraw.Draw(canvas).text((pad - ref[0], pad - ref[1]), char, font=font,
-                                fill=255, anchor="la", stroke_width=round(width * oversample * 0.0115))
-    ink_w, ink_h = ref[2] - ref[0], ref[3] - ref[1]
-    crop_w, crop_h = ink_w / fill, ink_h / fill
-    left = pad + (ink_w - crop_w) / 2
-    top = pad + (ink_h - crop_h) / 2
-    image = canvas.crop((left, top, left + crop_w, top + crop_h)).resize(
-        (width, height), Image.LANCZOS)
-
-    if pixel_format not in ("gray2", "gray4"):
-        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
-    bits = 2 if pixel_format == "gray2" else 4
+def _pack_rows(rows: list[list[int]], width: int, bits: int) -> bytes:
+    """将二维灰度矩阵按固件高位优先格式打包为字节流。"""
     levels = (1 << bits) - 1
-    low, span = contrast
-    values = []
-    for y in range(height):
-        for x in range(width):
-            alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
-            values.append(levels - min(levels, max(0, round(alpha * levels))))
-    rows = [values[y * width:(y + 1) * width] for y in range(height)]
     packed = bytearray()
     per_byte = 8 // bits
     for row in rows:
@@ -175,23 +138,93 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
                 pixel = row[x + slot] if x + slot < width else levels
                 byte |= pixel << (8 - bits * (slot + 1))
             packed.append(byte)
+    return bytes(packed)
+
+
+def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
+              fill: float = 0.96, contrast: tuple[float, float] = (0.08, 0.84),
+              pixel_format: str = "gray4") -> dict:
+    """按固件格式栅格化字形，高位优先，零值表示墨色。
+
+    用代表性汉字并集框统一字面尺寸、基线与 1:1 比例，避免高宽比拉伸或裁剪高窄字。
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    if pixel_format not in ("gray2", "gray4"):
+        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
+    ref_chars = "国永储显"
+    stroke_k = 0.008
+
+    chosen, best = 12, None
+    for size in range(10, 32):
+        tf = ImageFont.truetype(font_path, size)
+        sw = round(width * stroke_k)
+        bbs = [tf.getbbox(c, anchor="la", stroke_width=sw) for c in ref_chars]
+        uy0 = min(b[1] for b in bbs)
+        uy1 = max(b[3] for b in bbs)
+        delta = abs((uy1 - uy0) - height)
+        if best is None or delta < best:
+            chosen, best = size, delta
+
+    size = chosen * oversample
+    font = ImageFont.truetype(font_path, size)
+    sw = round(width * oversample * stroke_k)
+    bbs = [font.getbbox(c, anchor="la", stroke_width=sw) for c in ref_chars]
+    ux0 = min(b[0] for b in bbs)
+    uy0 = min(b[1] for b in bbs)
+    ux1 = max(b[2] for b in bbs)
+    uy1 = max(b[3] for b in bbs)
+    box_h = (uy1 - uy0) / fill
+    box_w = box_h * (width / height)
+    cx = (ux0 + ux1) / 2
+    cy = (uy0 + uy1) / 2
+
+    pad = 64
+    cw_px = int(box_w + 2 * pad)
+    ch_px = int(box_h + 2 * pad)
+    ox = cw_px / 2 - cx
+    oy = ch_px / 2 - cy
+    crop_left = cw_px / 2 - box_w / 2
+    crop_top = ch_px / 2 - box_h / 2
+
+    canvas = Image.new("L", (cw_px, ch_px), 0)
+    ImageDraw.Draw(canvas).text((ox, oy), char, font=font, fill=255, anchor="la", stroke_width=sw)
+    image = canvas.crop((crop_left, crop_top, crop_left + box_w, crop_top + box_h)).resize(
+        (width, height), Image.LANCZOS)
+
+    bits = 2 if pixel_format == "gray2" else 4
+    levels = (1 << bits) - 1
+    low, span = contrast
+    values = []
+    for y in range(height):
+        for x in range(width):
+            alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
+            values.append(levels - min(levels, max(0, round(alpha * levels))))
+    rows = [values[y * width:(y + 1) * width] for y in range(height)]
+    packed = _pack_rows(rows, width, bits)
     ink = sum(1 for level in values if level <= levels // 2)
-    return {"bitmap": bytes(packed), "ink_px": ink, "source_size_px": chosen,
+    return {"bitmap": packed, "ink_px": ink, "source_size_px": chosen,
             "rows": rows, "pixel_format": pixel_format}
 
 
 def reference_metrics(font: dict, c4: bytes) -> tuple[int, int, int]:
-    """取同字体里现成汉字的 (width, top, height)，作为注入字形的单元格。"""
+    """统计同字体里原厂 JIS 一级汉字的众数 (width, top, height)，作为注入字形的单元格。"""
     heights = {}
-    for char in "日設背光":
-        code = core.encode_sjis(char)
-        if code is None:
-            continue
+    for code in range(0x889F, 0x9873):
         desc = descriptor(font, c4, code)
         if not desc or not desc[4]:
             continue
-        widths, top, bottom, height = desc[0], desc[1], desc[2], desc[3]
-        heights[(widths, top, height)] = heights.get((widths, top, height), 0) + 1
+        key = (desc[0], desc[1], desc[3])
+        heights[key] = heights.get(key, 0) + 1
+    if not heights:
+        for char in "日設背光":
+            code = core.encode_sjis(char)
+            if code is None:
+                continue
+            desc = descriptor(font, c4, code)
+            if desc and desc[4]:
+                key = (desc[0], desc[1], desc[3])
+                heights[key] = heights.get(key, 0) + 1
     if not heights:
         raise ValueError("字体中找不到可用于对齐的参考汉字")
     return max(heights.items(), key=lambda kv: kv[1])[0]
@@ -247,18 +280,32 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
     records, total = {}, 0
     for font in fonts:
         width, top, height = reference_metrics(font, c4)
+        pixel_format = font["pixel_format"]
+        bits = 2 if pixel_format == "gray2" else 4
+        levels = (1 << bits) - 1
         for char in chars:
-            pixel_format = font["pixel_format"]
             raster = rasterize(char, font_path, width, height, pixel_format=pixel_format)
+            rows = raster["rows"]
+            non_empty = [idx for idx, row in enumerate(rows) if any(v < levels for v in row)]
+            if non_empty:
+                first, last = non_empty[0], non_empty[-1]
+                rows = rows[first:last + 1]
+                glyph_top = top + first
+                glyph_height = last - first + 1
+                bitmap = _pack_rows(rows, width, bits)
+            else:
+                glyph_top = top
+                glyph_height = height
+                bitmap = raster["bitmap"]
             start = cursor + (4 - cursor % 4) % 4
-            expected_bytes = ((width * (2 if pixel_format == "gray2" else 4) + 7) // 8) * height
-            if len(raster["bitmap"]) != expected_bytes:
+            expected_bytes = ((width * bits + 7) // 8) * glyph_height
+            if len(bitmap) != expected_bytes:
                 raise ValueError(f"{char} font {font['index']}: 点阵长度不符")
-            if start < GLYPH_ALLOC or start + len(raster["bitmap"]) > allocation_end:
+            if start < GLYPH_ALLOC or start + len(bitmap) > allocation_end:
                 raise ValueError(f"{char} font {font['index']}: 点阵超出 Bank 1 分配区")
-            patched[start:start + len(raster["bitmap"])] = raster["bitmap"]
+            patched[start:start + len(bitmap)] = bitmap
             desc = GLYPH_RECORD.pack(
-                width, top, font["line_height"] - top - height, height,
+                width, glyph_top, font["line_height"] - glyph_top - glyph_height, glyph_height,
                 RESOURCE_BASE + start)
             slot = mapping[char]
             descriptor_offset = None
@@ -276,14 +323,14 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
                 raise ValueError(f"{char} font {font['index']}: 共用码位不在字体目录内")
             records.setdefault(char, {})[font["index"]] = {
                 "slot": f"0x{slot:04x}", "descriptor_offset": descriptor_offset,
-                "bitmap_offset": start, "bitmap_bytes": len(raster["bitmap"]),
-                "width": width, "top": top, "height": height,
+                "bitmap_offset": start, "bitmap_bytes": len(bitmap),
+                "width": width, "top": glyph_top, "height": glyph_height,
                 "source_size_px": raster["source_size_px"], "ink_px": raster["ink_px"],
             }
             if pixel_format != "gray4":
                 records[char][font["index"]]["pixel_format"] = pixel_format
-            total += len(raster["bitmap"])
-            cursor = start + len(raster["bitmap"])
+            total += len(bitmap)
+            cursor = start + len(bitmap)
     result = {"mapping": {c: f"0x{v:04x}" for c, v in mapping.items()},
               "bytes_added": total, "alloc_base": GLYPH_ALLOC, "records": records}
     if any(font["pixel_format"] == "gray2" for font in fonts):
