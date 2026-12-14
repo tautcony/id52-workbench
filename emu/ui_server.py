@@ -23,6 +23,7 @@ from .cpu import RxCpu, RxTrap
 from .hooks import HookManager
 from .memory import MemoryBus
 from .rtc import CalendarClock
+from .stream import EmulatorStream
 
 ROOT = Path(__file__).resolve().parents[1]
 FB_BASE = 0x0000B8DC
@@ -341,6 +342,8 @@ class EmuSession:
 
 
 def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
+    stream = EmulatorStream(session)
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: object) -> None:
             return
@@ -358,6 +361,9 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
 
         def do_GET(self) -> None:
             path = urlparse(self.path).path
+            if path == "/api/ws":
+                stream.upgrade(self)
+                return
             if path == "/":
                 dist_index = _DIST_DIR / "index.html"
                 if dist_index.is_file():

@@ -26,13 +26,14 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   let speedWindowAt = 0
   let speedPrimed = false
 
-  let lastSeq = -1
-  let lastFrameAt = 0
-  let frameFetching = false
-  let pendingSeq: number | null = null
-
-  let runTimer: number | null = null
-  let pollTimer: number | null = null
+  let socket: WebSocket
+  let reconnect: number | undefined
+  let disposed = false
+  let nextId = 0
+  const pending = new Map<number, {
+    resolve: (state: EmulatorState) => void
+    reject: (error: Error) => void
+  }>()
   const keyQueue: string[] = []
 
   // Pre-allocated offscreen ImageData buffer for zero-GC RGB565 -> RGBA decoding
@@ -72,32 +73,6 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     ctx.putImageData(imageData, 0, 0)
   }
 
-  async function fetchFrame(seq: number) {
-    if (frameFetching) {
-      pendingSeq = seq
-      return
-    }
-    frameFetching = true
-    try {
-      const res = await fetch(`/api/frame.raw?seq=${seq}`)
-      if (res.ok) {
-        const buf = await res.arrayBuffer()
-        renderRawFrame(buf)
-      }
-    } catch {
-      // ignore transient frame fetch errors
-    } finally {
-      frameFetching = false
-      if (pendingSeq !== null && pendingSeq !== seq) {
-        const next = pendingSeq
-        pendingSeq = null
-        void fetchFrame(next)
-      } else {
-        pendingSeq = null
-      }
-    }
-  }
-
   function updateSpeed(s: EmulatorState, now: number) {
     if (!speedPrimed) {
       speedWindowSteps = s.steps
@@ -121,99 +96,74 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  function applyState(s: EmulatorState, forceFrame = false) {
-    state.value = s
-    const now = performance.now()
-    updateSpeed(s, now)
-
-    const minFrameGap = running.value ? Math.max(50, Math.min(refreshInterval.value, 120)) : 0
-    if (forceFrame || (s.seq !== lastSeq && (!running.value || (autoRefresh.value && now - lastFrameAt >= minFrameGap)))) {
-      lastSeq = s.seq
-      lastFrameAt = now
-      void fetchFrame(s.seq)
-    }
-  }
-
   function setNote(msg: string, type: 'error' | 'info' = 'info') {
     note.value = msg
     noteType.value = type
   }
 
-  async function postAction(payload: Record<string, unknown>, forceFrame = false): Promise<EmulatorState> {
-    const res = await fetch('/api/action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    const data = await res.json()
-    if (!res.ok) {
-      throw new Error(data.error || `HTTP ${res.status}`)
-    }
-    applyState(data as EmulatorState, forceFrame)
-    return data as EmulatorState
-  }
-
-  async function refresh(forceFrame = false) {
-    if (forceFrame) lastSeq = -1
-    try {
-      const res = await fetch('/api/state')
-      if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      const data = (await res.json()) as EmulatorState
-      applyState(data, forceFrame)
-    } catch (err) {
-      setNote(`无法连接模拟器：${(err as Error).message}`, 'error')
+  function configure() {
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({
+        type: 'settings', interval: refreshInterval.value,
+        chunk: chunkTicks.value, auto: autoRefresh.value,
+      }))
     }
   }
 
-  async function loop() {
-    if (!running.value) return
-    if (busy.value) {
-      runTimer = window.setTimeout(loop, 20)
-      return
+  function connect() {
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
+    socket = new WebSocket(`${scheme}://${location.host}/api/ws`)
+    socket.binaryType = 'arraybuffer'
+    socket.onopen = () => {
+      setNote('')
+      configure()
     }
-    const chunk = Math.max(1, Math.min(10, Math.round(chunkTicks.value) || 1))
-    try {
-      const s = await postAction({ type: 'tick', count: chunk })
-      if (s.status.startsWith('trap')) {
-        setNote(`固件异常：${s.status}`, 'error')
-        stop()
+    socket.onmessage = ({ data }) => {
+      if (data instanceof ArrayBuffer) {
+        renderRawFrame(data)
         return
       }
-    } catch (err) {
-      setNote(`执行失败：${(err as Error).message}`, 'error')
-      stop()
-      return
+      const message = JSON.parse(data)
+      if (message.state) {
+        const s: EmulatorState = message.state
+        if (message.running !== running.value) speedPrimed = false
+        running.value = message.running
+        state.value = s
+        updateSpeed(s, performance.now())
+        if (s.status.startsWith('trap')) setNote(`固件异常：${s.status}`, 'error')
+      }
+      const request = pending.get(message.id)
+      if (request) {
+        pending.delete(message.id)
+        if (message.error) request.reject(new Error(message.error))
+        else request.resolve(message.state)
+      }
     }
-    if (running.value) {
-      runTimer = window.setTimeout(loop, 0)
+    socket.onclose = () => {
+      running.value = false
+      state.value = null
+      for (const request of pending.values()) request.reject(new Error('连接已断开'))
+      pending.clear()
+      if (!disposed) {
+        setNote('连接已断开，正在重连…', 'error')
+        reconnect = window.setTimeout(connect, 1500)
+      }
     }
   }
 
-  function start() {
-    if (running.value) return
-    running.value = true
-    speedWindowSteps = state.value?.steps ?? 0
-    speedWindowAt = performance.now()
-    speedPrimed = true
-    setNote('')
-    schedulePoll()
-    void loop()
-  }
-
-  function stop() {
-    if (!running.value) return
-    running.value = false
-    if (runTimer !== null) {
-      clearTimeout(runTimer)
-      runTimer = null
-    }
-    schedulePoll()
-    void refresh(true)
+  function postAction(payload: Record<string, unknown>): Promise<EmulatorState> {
+    return new Promise((resolve, reject) => {
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('模拟器未连接')
+      const id = ++nextId
+      socket.send(JSON.stringify({ ...payload, id }))
+      pending.set(id, { resolve, reject })
+    })
   }
 
   function toggleRun() {
-    if (running.value) stop()
-    else start()
+    setNote('')
+    void postAction({ type: running.value ? 'pause' : 'run' })
+      .catch(err => setNote(err.message, 'error'))
   }
 
   async function tick(n: number) {
@@ -221,14 +171,12 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     const count = Math.max(1, Math.min(600, Math.round(n) || 1))
     busy.value = true
     try {
-      const s = await postAction({ type: 'tick', count }, true)
+      const s = await postAction({ type: 'tick', count })
       if (s.status.startsWith('trap')) {
         setNote(`固件异常：${s.status}`, 'error')
-        stop()
       }
     } catch (err) {
       setNote(`推进失败：${(err as Error).message}`, 'error')
-      stop()
     } finally {
       busy.value = false
     }
@@ -240,7 +188,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     rawSteps.value = count
     busy.value = true
     try {
-      await postAction({ type: 'steps', count }, true)
+      await postAction({ type: 'steps', count })
       setNote(`已裸跑 ${count.toLocaleString('en-US')} 条指令（未注入中断）`, 'info')
     } catch (err) {
       setNote(`裸跑失败：${(err as Error).message}`, 'error')
@@ -261,7 +209,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       while (keyQueue.length) {
         const nextKey = keyQueue.shift()!
         queuedKeyCount.value = keyQueue.length
-        const s = await postAction({ type: 'key', key: nextKey }, true)
+        const s = await postAction({ type: 'key', key: nextKey })
         if (s.status.startsWith('trap')) {
           keyQueue.length = 0
           queuedKeyCount.value = 0
@@ -280,10 +228,9 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   }
 
   async function doReset() {
-    stop()
     busy.value = true
     try {
-      await postAction({ type: 'reset' }, true)
+      await postAction({ type: 'reset' })
       speed.value = 0
       speedPrimed = false
       setNote('已复位并重新冷启动 60,000 步，EEPROM 内容保留', 'info')
@@ -294,22 +241,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  function schedulePoll() {
-    if (pollTimer !== null) {
-      clearInterval(pollTimer)
-      pollTimer = null
-    }
-    // Only poll when paused/idle; while running, loop() already receives state on every step.
-    if (autoRefresh.value && !running.value) {
-      pollTimer = window.setInterval(() => {
-        void refresh(false)
-      }, refreshInterval.value)
-    }
-  }
-
-  watch([autoRefresh, refreshInterval], () => {
-    schedulePoll()
-  })
+  watch([autoRefresh, refreshInterval, chunkTicks], configure)
 
   function onKeyDown(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null
@@ -328,14 +260,14 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
 
   onMounted(() => {
     window.addEventListener('keydown', onKeyDown)
-    schedulePoll()
-    void refresh(true)
+    connect()
   })
 
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeyDown)
-    if (runTimer !== null) clearTimeout(runTimer)
-    if (pollTimer !== null) clearInterval(pollTimer)
+    disposed = true
+    clearTimeout(reconnect)
+    socket.close()
   })
 
   const statusMeta = computed<{ label: string; kind: 'run' | 'idle' | 'bad' | '' }>(() => {
