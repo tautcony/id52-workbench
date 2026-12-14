@@ -723,6 +723,43 @@ class TestRxDecodeFixes(unittest.TestCase):
         self.assertEqual(cpu.r[14], 45)
 
 
+class MessageTimerTests(unittest.TestCase):
+    def setUp(self):
+        with patch.object(EmuSession, "_run_steps"):
+            self.session = EmuSession(bytes(0x200000), b"")
+        self.session._run_steps = Mock()
+        self.mem = self.session.mem
+        self.mem.write_u32(0x3F4BC, 122)
+        self.mem.write_u16(0x3F4C2, 500)
+
+    def test_expiry_uses_guest_time_and_strict_greater_than(self):
+        self.session._advance_ticks(2000)
+        self.assertEqual(self.mem.read_u16(0x44FD8), 500)
+        self.session._advance_ticks(4)
+        self.assertEqual(self.mem.read_u16(0x44FD8), 501)
+
+    def test_back_consumed_only_on_passive_timed_notice(self):
+        self.session.schedule_key({"key": "K3_4"})
+        self.session._advance_ticks(1)
+        self.assertEqual(self.mem.read_u16(0x44FD8), 501)
+        self.assertIsNone(self.session._active_key)
+        self.mem.write_u32(0x3F4BC, 0)
+        self.session._advance_ticks(5)
+        self.assertIsNone(self.session._active_key)
+        self.session.handle_action({"type": "key_hold", "key": "BACK"})
+        self.assertEqual(self.session._active_key, (3, 4))
+
+    def test_confirmation_and_untimed_prompts_keep_key_handling(self):
+        for timeout, accept, cancel in [(500, 1, 0), (500, 0, 1), (0, 0, 0), (65535, 0, 0)]:
+            with self.subTest(timeout=timeout, accept=accept, cancel=cancel):
+                self.mem.write_u16(0x3F4C2, timeout)
+                self.mem.write_u32(0x3F4C8, accept)
+                self.mem.write_u32(0x3F4CC, cancel)
+                self.session.handle_action({"type": "key_hold", "key": "BACK"})
+                self.assertEqual(self.session._active_key, (3, 4))
+                self.assertEqual(self.mem.read_u16(0x44FD8), 0)
+
+
 class TickDeliveryTests(unittest.TestCase):
     def test_masked_ticks_share_one_pending_request_and_preserve_budget(self):
         with patch.object(EmuSession, "_run_steps"):
