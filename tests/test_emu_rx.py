@@ -448,6 +448,14 @@ class TestRxDecodeFixes(unittest.TestCase):
         cpu.step()
         self.assertEqual(cpu.r[15], 0x12B)
 
+    def test_three_op_sub_operand_order(self):
+        # FF 0E E1 -> sub r14, r1, r14 (Rd = Rs2 - Rs1; previously computed Rs1 - Rs2)
+        self.assertEqual(self._disasm(bytes.fromhex("ff0ee1")), ["SUB.L R14, R1, R14"])
+        cpu, _ = self._cpu(bytes.fromhex("ff0ee1"))
+        cpu.r[1], cpu.r[14] = 445, 400
+        cpu.step()
+        self.assertEqual(cpu.r[14], 45)
+
 
 if __name__ == "__main__":
     unittest.main()

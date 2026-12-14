@@ -428,7 +428,7 @@ class RxDisassembler:
         name = {0x0: "SUB", 0x2: "ADD", 0x3: "MUL", 0x4: "AND", 0x5: "OR"}.get(sub)
         if name is None:
             return f".word 0xFF{b1:02X}", 2
-        return f"{name}.L R{rs2}, R{rs1}, R{rd}", 3
+        return f"{name}.L R{rs1}, R{rs2}, R{rd}", 3
 
 
 def disasm_range(mem: MemoryBus, start: int, end: int) -> list[str]:

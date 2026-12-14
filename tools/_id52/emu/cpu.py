@@ -1658,8 +1658,8 @@ class RxCpu:
         rd = b1 & 0xF
         rs1 = (b2 >> 4) & 0xF
         rs2 = b2 & 0xF
-        if sub == 0x0:  # SUB Rs2, Rs1, Rd (Rd = Rs1 - Rs2)
-            self.r[rd] = self._sub32(self.r[rs1], self.r[rs2])
+        if sub == 0x0:  # SUB Rs, Rs2, Rd (Rd = Rs2 - Rs; rs1=Rs, rs2=Rs2)
+            self.r[rd] = self._sub32(self.r[rs2], self.r[rs1])
         elif sub == 0x2:  # ADD Rs2, Rs1, Rd (Rd = Rs1 + Rs2)
             self.r[rd] = self._add32(self.r[rs1], self.r[rs2])
         elif sub == 0x3:  # MUL Rs2, Rs1, Rd
