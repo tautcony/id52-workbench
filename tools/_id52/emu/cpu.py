@@ -203,7 +203,10 @@ class RxCpu:
     # -- Fetch helpers --------------------------------------------------------
 
     def _f8(self, pc: int) -> int:
-        return self.mem.fetch_u8(pc)
+        mem = self.mem
+        if mem.ROM_BASE <= pc < mem.code_end:
+            return mem.code[pc - mem.ROM_BASE]
+        return mem.fetch_u8(pc)
 
     def _f_le16(self, pc: int) -> int:
         return self._f8(pc) | (self._f8(pc + 1) << 8)
@@ -281,15 +284,42 @@ class RxCpu:
 
     # -- Main execution loop --------------------------------------------------
 
+    def _batch_poll(self, remaining: int) -> int:
+        # MOV.L 16[R6], R2 / BTST #16, R2 / BEQ.B -4. Only unhandled
+        # MMIO reads are guaranteed to return zero without side effects.
+        mem = self.mem
+        addr = (self.r[6] + 16) & 0xFFFFFFFF
+        if not (mem.MMIO_BASE <= addr < mem.MMIO_BASE + mem.MMIO_SIZE) or addr in mem.mmio_reads:
+            return 0
+        offset = 0xFFED7EEC - mem.ROM_BASE
+        if mem.code[offset : offset + 6] != b"\xa9\x62\x7d\x02\x20\xfc":
+            return 0
+        for pc in (0xFFED7EEC, 0xFFED7EEE, 0xFFED7EF0):
+            if pc in self.breakpoints or pc in self.hooks._hooks:
+                return 0
+        # Whole iterations leave PC unchanged. Run any tail normally.
+        count = remaining - remaining % 3
+        self.r[2] = 0
+        self.psw = (self.psw & ~PSW_C) | PSW_Z
+        self.steps += count
+        return count
+
     def run(self, max_steps: int = 1_000_000) -> str:
         """Execute until breakpoint, RTS to sentinel, or ``max_steps``."""
-        for _ in range(max_steps):
+        remaining = max_steps
+        while remaining > 0:
             if self.waiting:
                 return "waiting"
             pc = self.pc & 0xFFFFFFFF
             if pc in self.breakpoints:
                 return "breakpoint"
-            if self.hooks.dispatch(pc, self, self.mem):
+            if pc == 0xFFED7EEC and remaining >= 3:
+                skipped = self._batch_poll(remaining)
+                if skipped:
+                    remaining -= skipped
+                    continue
+            remaining -= 1
+            if pc in self.hooks._hooks and self.hooks.dispatch(pc, self, self.mem):
                 self.steps += 1
                 continue
             self.step()
@@ -299,7 +329,11 @@ class RxCpu:
         if self.waiting:
             return
         pc = self.pc & 0xFFFFFFFF
-        op = self._f8(pc)
+        mem = self.mem
+        if mem.ROM_BASE <= pc < mem.code_end:
+            op = mem.code[pc - mem.ROM_BASE]
+        else:
+            op = mem.fetch_u8(pc)
         self.steps += 1
 
         # The current ID-52 idle-loop profile is dominated by these three
