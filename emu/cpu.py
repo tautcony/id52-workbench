@@ -43,6 +43,22 @@ PSW_I = 1 << 16
 PSW_U = 1 << 17
 PSW_PM = 1 << 20
 
+# Tight guest loops that are safe to fast-forward without polling MMIO.
+_STARTUP_WAIT_PC = 0xFFE8A56F
+_STARTUP_WAIT_CODE = bytes.fromhex("5cef760f770123fa")
+_STARTUP_WAIT_PCS = (0xFFE8A56F, 0xFFE8A571, 0xFFE8A575)
+_DISPLAY_BLIT_PC = 0xFFF14222
+_DISPLAY_BLIT_CODE = bytes.fromhex("5f435f7247232414ef526c137612800262144be24b32d02f2ee8")
+_DISPLAY_BLIT_PCS = (
+    0xFFF14222, 0xFFF14224, 0xFFF14226, 0xFFF14228, 0xFFF1422A, 0xFFF1422C,
+    0xFFF1422E, 0xFFF14232, 0xFFF14234, 0xFFF14236, 0xFFF14238, 0xFFF1423A,
+)
+_BYTE_COMPARE_PC = 0xFFF8BB0E
+_BYTE_COMPARE_CODE = bytes.fromhex("473e220efd382f621efd381547f520f2")
+_BYTE_COMPARE_PCS = (
+    0xFFF8BB0E, 0xFFF8BB10, 0xFFF8BB12, 0xFFF8BB15, 0xFFF8BB17, 0xFFF8BB1A, 0xFFF8BB1C,
+)
+
 
 class RxCpu:
     """Renesas RX CPU core with function-level hook support."""
@@ -284,6 +300,129 @@ class RxCpu:
 
     # -- Main execution loop --------------------------------------------------
 
+    def _loop_is_clear(self, pcs: tuple[int, ...]) -> bool:
+        breakpoints = self.breakpoints
+        hooks = self.hooks._hooks
+        for addr in pcs:
+            if addr in breakpoints or addr in hooks:
+                return False
+        return True
+
+    def _batch_startup_wait(self, remaining: int) -> int:
+        mem = self.mem
+        if not mem.code.startswith(_STARTUP_WAIT_CODE, _STARTUP_WAIT_PC - mem.ROM_BASE):
+            return 0
+        if self.r[14] != 0x44FB8 or not self._loop_is_clear(_STARTUP_WAIT_PCS):
+            return 0
+        value = mem.read_u16(0x44FB8)
+        if value >= 375:
+            return 0
+        # The loop has no side effects while the timer is below 375. Consume the
+        # remaining instruction budget in one step and keep the exact PC phase.
+        phase = remaining % 3
+        self.r[15] = value
+        self._sub32(value, 375)
+        self.pc = _STARTUP_WAIT_PC + (0, 2, 6)[phase]
+        self.steps += remaining
+        return remaining
+
+    def _batch_display_blit(self, remaining: int) -> int:
+        mem = self.mem
+        if not mem.code.startswith(_DISPLAY_BLIT_CODE, _DISPLAY_BLIT_PC - mem.ROM_BASE):
+            return 0
+        if not self._loop_is_clear(_DISPLAY_BLIT_PCS):
+            return 0
+        r = self.r
+        if r[14] != 0xB8DC or r[15] != 0x601FFFE:
+            return 0
+        x = r[4] & 0xFFFF
+        x_end = r[7] & 0xFFFF
+        y = r[5] & 0xFFFF
+        if r[5] != y or x > x_end or x_end >= 320 or y >= 280:
+            return 0
+        pixels = x_end - x + 1
+        finish = remaining >= pixels * 12 + 4
+        count = pixels if finish else min(pixels, remaining // 12)
+        if count <= 0:
+            return 0
+        r[4] = (r[4] + count) & 0xFFFFFFFF
+        if finish:
+            r[3] = r[4] & 0xFFFF
+            r[2] = r[7] & 0xFFFF
+            self._sub32(r[3], r[2])
+            self.pc = 0xFFF1423C
+            skipped = pixels * 12 + 4
+        else:
+            last_x = (x + count - 1) & 0xFFFF
+            r[3] = (last_x << 1) & 0xFFFFFFFF
+            r[2] = (r[5] * 0x280) & 0xFFFFFFFF
+            r[2] = self._add32(r[2], r[14])
+            r[2] = self._add32(r[2], r[3])
+            skipped = count * 12
+        self.steps += skipped
+        return skipped
+
+    def _batch_byte_compare(self, remaining: int) -> int:
+        mem = self.mem
+        if not mem.code.startswith(_BYTE_COMPARE_CODE, _BYTE_COMPARE_PC - mem.ROM_BASE):
+            return 0
+        if not self._loop_is_clear(_BYTE_COMPARE_PCS):
+            return 0
+        r = self.r
+        r14 = r[14] & 0xFFFFFFFF
+        r3 = r[3] & 0xFFFFFFFF
+        if r14 >= r3:
+            return 0
+        total = r3 - r14
+        limit = remaining // 7
+        if limit <= 0:
+            return 0
+        compare = total if total < limit else limit
+        r1 = r[1] & 0xFFFFFFFF
+        r2 = r[2] & 0xFFFFFFFF
+        buf1, off1 = mem._resolve(r2, compare, write=False)
+        buf2, off2 = mem._resolve(r1, compare, write=False)
+        if buf1 is None or buf2 is None:
+            return 0
+        s1 = buf1[off1 : off1 + compare]
+        s2 = buf2[off2 : off2 + compare]
+        mismatch = -1
+        if s1 != s2:
+            for i in range(compare):
+                if s1[i] != s2[i]:
+                    mismatch = i
+                    break
+        if mismatch >= 0:
+            consumed = mismatch + 1
+            r[1] = (r1 + consumed) & 0xFFFFFFFF
+            r[2] = (r2 + consumed) & 0xFFFFFFFF
+            r[14] = (r14 + consumed) & 0xFFFFFFFF
+            r[15] = s1[mismatch]
+            r[5] = s2[mismatch]
+            self._sub32(r[5], r[15])
+            self.pc = 0xFFF8BB1E
+            skipped = consumed * 7
+        elif compare == total and remaining >= total * 7 + 2:
+            r[1] = (r1 + total) & 0xFFFFFFFF
+            r[2] = (r2 + total) & 0xFFFFFFFF
+            r[14] = (r14 + total) & 0xFFFFFFFF
+            r[15] = s1[total - 1]
+            r[5] = s2[total - 1]
+            self._sub32(r[14], r3)
+            self.pc = 0xFFF8BB1E
+            skipped = total * 7 + 2
+        else:
+            r[1] = (r1 + compare) & 0xFFFFFFFF
+            r[2] = (r2 + compare) & 0xFFFFFFFF
+            r[14] = (r14 + compare) & 0xFFFFFFFF
+            r[15] = s1[compare - 1]
+            r[5] = s2[compare - 1]
+            self._sub32(0, 0)
+            self.pc = _BYTE_COMPARE_PC
+            skipped = compare * 7
+        self.steps += skipped
+        return skipped
+
     def _batch_poll(self, remaining: int) -> int:
         # MOV.L 16[R6], R2 / BTST #16, R2 / BEQ.B -4. Only unhandled
         # MMIO reads are guaranteed to return zero without side effects.
@@ -315,6 +454,21 @@ class RxCpu:
                 return "breakpoint"
             if pc == 0xFFED7EEC and remaining >= 3:
                 skipped = self._batch_poll(remaining)
+                if skipped:
+                    remaining -= skipped
+                    continue
+            if pc == _STARTUP_WAIT_PC and remaining >= 3:
+                skipped = self._batch_startup_wait(remaining)
+                if skipped:
+                    remaining -= skipped
+                    continue
+            if pc == _DISPLAY_BLIT_PC and remaining >= 12:
+                skipped = self._batch_display_blit(remaining)
+                if skipped:
+                    remaining -= skipped
+                    continue
+            if pc == _BYTE_COMPARE_PC and remaining >= 7:
+                skipped = self._batch_byte_compare(remaining)
                 if skipped:
                     remaining -= skipped
                     continue
@@ -358,6 +512,93 @@ class RxCpu:
             r_lo = b1 & 0x7
             self.r[r_lo] = self.mem.read_u32(self.r[r_hi] + dsp)
             self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+
+        # Hot opcodes in the steady-state UI profile.
+        if op == 0xFB:  # MOV.L #imm32, Rd (li=0 form)
+            b1 = self._f8(pc + 1)
+            if (b1 & 0x0F) == 0x02:
+                self.r[(b1 >> 4) & 0xF] = self._f_le32(pc + 2)
+                self.pc = (pc + 6) & 0xFFFFFFFF
+                return
+        if op == 0x61:  # CMP #uimm4, Rd
+            b1 = self._f8(pc + 1)
+            self._sub32(self.r[b1 & 0xF], (b1 >> 4) & 0xF)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0xEF:  # MOV.L Rs, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFFFFFFFF
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x21:  # BNE.B disp8
+            disp = _s8(self._f8(pc + 1))
+            self.pc = ((pc + disp) if not (self.psw & PSW_Z) else (pc + 2)) & 0xFFFFFFFF
+            return
+        if op == 0x05:  # BSR.A disp24
+            disp = _s24(self._f_le24(pc + 1))
+            self._push32((pc + 4) & 0xFFFFFFFF)
+            self.pc = (pc + disp) & 0xFFFFFFFF
+            return
+        if op == 0x58:  # MOVU.B [Rs], Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self.mem.read_u8(self.r[(b1 >> 4) & 0xF])
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x5B:  # MOVU.B Rs, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFF
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x5F:  # MOVU.W Rs, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFFFF
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x75:  # immediate ALU group (li=1)
+            b1 = self._f8(pc + 1)
+            sub = b1 >> 4
+            rd = b1 & 0xF
+            if sub == 5:  # CMP #uimm8, Rd
+                self._sub32(self.r[rd], self._f8(pc + 2))
+                self.pc = (pc + 3) & 0xFFFFFFFF
+                return
+            if sub == 4:  # MOV.L #uimm8, Rd
+                self.r[rd] = self._f8(pc + 2)
+                self.pc = (pc + 3) & 0xFFFFFFFF
+                return
+            if sub == 1:  # MUL #imm8, Rd
+                self.r[rd] = (self.r[rd] * _s8(self._f8(pc + 2))) & 0xFFFFFFFF
+                self.pc = (pc + 3) & 0xFFFFFFFF
+                return
+            if sub == 0:  # CMP #imm8, Rd
+                self._sub32(self.r[rd], _s8(self._f8(pc + 2)))
+                self.pc = (pc + 3) & 0xFFFFFFFF
+                return
+        if op == 0x66:  # MOV.L #uimm4, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = (b1 >> 4) & 0xF
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x4B:  # ADD.L Rs, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self._add32(self.r[b1 & 0xF], self.r[(b1 >> 4) & 0xF])
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x47:  # CMP.L Rs, Rd
+            b1 = self._f8(pc + 1)
+            self._sub32(self.r[b1 & 0xF], self.r[(b1 >> 4) & 0xF])
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x62:  # ADD #uimm4, Rd
+            b1 = self._f8(pc + 1)
+            self.r[b1 & 0xF] = self._add32(self.r[b1 & 0xF], (b1 >> 4) & 0xF)
+            self.pc = (pc + 2) & 0xFFFFFFFF
+            return
+        if op == 0x39:  # BSR.W disp16
+            disp = _s16(self._f_le16(pc + 1))
+            self._push32((pc + 3) & 0xFFFFFFFF)
+            self.pc = (pc + disp) & 0xFFFFFFFF
             return
 
         # 0x00..0x0F
