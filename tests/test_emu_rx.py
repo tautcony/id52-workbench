@@ -20,6 +20,62 @@ def _word_swap(insn_bytes: bytes) -> bytes:
     return b"".join(padded[i : i + 4][::-1] for i in range(0, len(padded), 4))
 
 
+class TestRxFastPaths(unittest.TestCase):
+    POLL = 0xFFED7EEC
+
+    def setUp(self):
+        code = bytes(self.POLL - MemoryBus.ROM_BASE) + bytes.fromhex("a962 7d02 20fc 2e00")
+        self.mem = MemoryBus(code[:-8] + _word_swap(code[-8:]))
+
+    def cpu(self):
+        cpu = RxCpu(self.mem)
+        cpu.pc = self.POLL
+        cpu.psw = PSW_C | PSW_S | PSW_O
+        cpu.r[6] = 0x8A500
+        cpu.r[2] = 0xFFFFFFFF
+        return cpu
+
+    def test_poll_matches_single_steps(self):
+        for budget in range(16):
+            fast, ref = self.cpu(), self.cpu()
+            for _ in range(budget):
+                ref.step()
+            self.assertEqual(fast.run(budget), "max_steps")
+            self.assertEqual((fast.pc, fast.r, fast.psw, fast.steps), (ref.pc, ref.r, ref.psw, ref.steps))
+
+    def test_poll_respects_debugger_and_hooks(self):
+        for offset in (0, 2, 4):
+            cpu = self.cpu()
+            cpu.breakpoints.add(self.POLL + offset)
+            self.assertEqual(cpu.run(100), "breakpoint")
+            self.assertEqual(cpu.steps, offset // 2)
+            cpu = self.cpu()
+            calls = []
+            cpu.hooks.register(self.POLL + offset, lambda c, m: calls.append(c.steps) or False)
+            cpu.run(9)
+            self.assertEqual(calls, [offset // 2 + i for i in (0, 3, 6)])
+
+    def test_poll_dynamic_mmio_and_ram(self):
+        cpu = self.cpu()
+        values = iter((0, 0, 1 << 16))
+        self.mem.mmio_reads[0x8A510] = lambda addr, size: next(values)
+        cpu.run(9)
+        self.assertEqual(cpu.pc, self.POLL + 6)
+        cpu = self.cpu()
+        cpu.r[6] = 0
+        self.mem.write_u32(16, 1 << 16)
+        cpu.run(3)
+        self.assertEqual(cpu.pc, self.POLL + 6)
+
+    def test_instruction_order_and_partial_rom(self):
+        mem = MemoryBus(bytes(range(10)))
+        cpu = RxCpu(mem)
+        self.assertEqual(mem.read_u32(mem.ROM_BASE), 0x00010203)
+        for offset in range(12):
+            pc = mem.ROM_BASE + offset
+            self.assertEqual(cpu._f8(pc), mem.fetch_u8(pc))
+
+
 class TestRxEmuCore(unittest.TestCase):
     def test_fc_mul_div_registers(self):
         for op, lhs, rhs, low, high, overflow in [

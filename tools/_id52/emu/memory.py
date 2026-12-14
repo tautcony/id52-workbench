@@ -38,7 +38,14 @@ class MemoryBus:
         *,
         strict: bool = False,
     ) -> None:
-        self.rom = bytearray(rom)
+        self.rom = bytes(rom)
+        # Keep data reads in bus order and precompute instruction order for
+        # complete RX words. Partial trailing words use the bus fallback.
+        code = bytearray(len(rom) & ~3)
+        for lane in range(4):
+            code[lane::4] = self.rom[3 - lane : len(code) : 4]
+        self.code = bytes(code)
+        self.code_end = self.ROM_BASE + len(code)
         self.rom_end = self.ROM_BASE + len(self.rom)
         self.ext_flash = bytearray(ext_flash)
         self.ext_flash_end = self.EXT_FLASH_BASE + len(self.ext_flash)
@@ -50,7 +57,7 @@ class MemoryBus:
         self.mmio_writes: dict[int, Callable[[int, int, int], None]] = {}
         self.unmapped_accesses: list[tuple[str, int, int]] = []
 
-    def _resolve(self, addr: int, size: int, write: bool = False) -> tuple[bytearray | None, int]:
+    def _resolve(self, addr: int, size: int, write: bool = False) -> tuple[bytes | bytearray | None, int]:
         addr &= 0xFFFFFFFF
         if self.RAM_LOW_BASE <= addr and addr + size <= self.RAM_LOW_SIZE:
             return self.ram_low, addr - self.RAM_LOW_BASE
