@@ -1,14 +1,14 @@
 # RX 解码器对照校验（binutils `rx-elf` 作为基准）
 
-模拟器与 `rxdis.py` 共用一套手写 RX 解码。此前没有任何外部参照，只能靠“能跑通某条路径”自证。
-本文用 **binutils 的 rx-elf 反汇编器**作为基准，对真实执行过的指令逐条比对，并列出据此修正的
+模拟器与 `rxdis.py` 共用一套手写 RX 解码。此前没有外部参照，只能靠“能跑通某条路径”自证。
+本文用 **binutils 的 rx-elf 指令解码器**作为基准，对真实执行过的指令逐条比对，并列出据此修正的
 5 处解码错误。
 
 固件：`build/127/component1.bin`（SHA-256 `75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad`）。
 
 ## 一、基准工具怎么来
 
-Ghidra 12.2 不自带 RX 处理器，LLVM 也没编进 RX 目标，所以直接在本地编一份 binutils。
+分析环境不自带 RX 处理器，LLVM 也没编进 RX 目标，所以直接在本地编一份 binutils。
 工具链放在 `build/toolchain/`（`build/` 已在 `.gitignore` 里，属本机工具，不入库）：
 
 ```sh
@@ -88,7 +88,7 @@ compared: 22461, reference missing (data/desync): 8825, mismatches: 0
 | `FD E5 03` / `FD E0 F1` | `bmeq #5, r3` / `bnot #0, r1` | `BM.0 R3`（按位图解释，条件码表越界） | 位号与条件都错，`cc=0xF` 时是 `BNOT` |
 | `FD D1 60` | `shll #17, r6, r0` | `SCCnd R6` | `SHLL #16..#31` 被整段吞掉，移位变成置位 |
 
-其中 `FC D1 60 14` 落在开机轮询函数 `0xFFEC8176` 内部（`0xFFEC818C`）。修正前那份反汇编里
+其中 `FC D1 60 14` 落在开机轮询函数 `0xFFEC8176` 内部（`0xFFEC818C`）。修正前那份解码输出里
 `0xFFEC8190` 之后看起来像“先 CMP 再 BEQ.S”，实际是 `sceq.b 20[R6]` 先写一个状态字节再比较。
 
 `rxdis.py` 里 `SCCnd` 的四种寻址形式（`[Rd]` / `dsp8` / `dsp16` / `Rd`）、`SZNAME` 越界，

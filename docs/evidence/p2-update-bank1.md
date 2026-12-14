@@ -2,7 +2,7 @@
 
 ## 范围
 
-使用官方 ID-52E 1.27 原包、当前 `build/zh/52E127-zh-proto-verify-only.dat`，以及字体 0/3/4 完整资源运行静态更新模型。路径依据固件更新逻辑的逆向记录和 DAT 容器编解码器；不写入设备，也不序列化 `3.32` 候选包。
+使用官方 ID-52E 1.27 原包、当前 `build/zh/52E127-zh-proto-verify-only.dat`，以及字体 0/3/4 完整资源运行静态更新模型。路径依据固件更新逻辑的既有公开记录和 DAT 容器编解码器；不写入设备，也不序列化 `3.32` 候选包。
 
 ```sh
 uv run --locked python tools/id52.py update-check \

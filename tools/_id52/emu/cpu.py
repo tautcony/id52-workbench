@@ -1277,12 +1277,12 @@ class RxCpu:
                 self.r[rs] = tmp
             else:
                 self.mem.write_u32(ea, tmp)
-        elif subop == 0x12:  # STZ (0xFC 0x48..0x4B): Z 置位时写 0
+        elif subop == 0x12:  # STZ (0xFC 0x48..0x4B): Z 置位时写 Rs
             if self.psw & PSW_Z:
-                self.r[rd] = 0
-        elif subop == 0x13:  # STNZ (0xFC 0x4C..0x4F): Z 清零时写 0
+                self.r[rd] = val & 0xFFFFFFFF
+        elif subop == 0x13:  # STNZ (0xFC 0x4C..0x4F): Z 清零时写 Rs
             if not (self.psw & PSW_Z):
-                self.r[rd] = 0
+                self.r[rd] = val & 0xFFFFFFFF
         elif b1 == 0x57 or subop in (0x21, 0x22, 0x23, 0x24, 0x25, 0x29):
             self._float_op(subop, rd, val)
         elif subop == 0x18:  # BSET Rs, Rd / mem

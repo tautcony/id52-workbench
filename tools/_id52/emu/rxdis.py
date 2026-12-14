@@ -449,7 +449,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
     from pathlib import Path
 
-    parser = argparse.ArgumentParser(description="反汇编 RX 固件区间（MDE=0，指令按 32 位字翻转）")
+    parser = argparse.ArgumentParser(description="解码 RX 固件区间（MDE=0，指令按 32 位字翻转）")
     parser.add_argument("start", type=lambda v: int(v, 0), help="起始地址，如 0xFFE00A84")
     parser.add_argument("end", type=lambda v: int(v, 0), help="结束地址（不含）")
     parser.add_argument("--rom", type=Path,

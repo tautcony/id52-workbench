@@ -29,7 +29,7 @@ PY
 
 ## 固件调用链与坐标含义
 
-对 `build/127/component1.elf` 使用 Ghidra 12.0 静态反汇编。`0xfff1e026` 从 `0xffe40ee4` 角色表取矩形 ID；该表开头为 `578,579,57a,57b,57c,57d,57e,57f`。`0xfff1e0d0` 从相邻的 `0xffe40ef4` 表取值；开头为 `57c,57d,57e,57f,59a,59b,59c,59d`。因此 `0x579` 只在 `0xfff1e026` 对应的选择状态/样式索引为 1 时被选中；不能将它泛化到所有无图标行或 `0xfff1e0d0` 路径。
+对 `build/127/component1.elf` 使用分析环境做静态解码。`0xfff1e026` 从 `0xffe40ee4` 角色表取矩形 ID；该表开头为 `578,579,57a,57b,57c,57d,57e,57f`。`0xfff1e0d0` 从相邻的 `0xffe40ef4` 表取值；开头为 `57c,57d,57e,57f,59a,59b,59c,59d`。因此 `0x579` 只在 `0xfff1e026` 对应的选择状态/样式索引为 1 时被选中；不能将它泛化到所有无图标行或 `0xfff1e0d0` 路径。
 
 `0xfff091e4` 将角色矩形的 x/y 坐标加上传入父矩形的 x/y 坐标，再生成绘制矩形。因此 `0x579` 能证明的是局部文字区起点 `(4,2)`、局部宽度 `296 px`。最终屏幕位置为 `(parent_x + 4, parent_y + 2)`；仅在父矩形原点确认为 `(0,0)` 时，绝对起点才是 `(4,2)`。行位置由调用端提供的父矩形确定，`0x579` 本身不能证明首行的绝对 y 或行距。
 
@@ -53,4 +53,4 @@ uv run --locked python tools/id52.py font-match
 
 ## 复现产物
 
-本次 Ghidra 导入和日志位于忽略目录 `build/coords/`：`ghidra127` 使用 `build/127/component1.elf`；`trace.txt` / `norender.txt` / `no2.txt` / `no3.txt` 记录 renderer 及矩形角色表取值指令。逐字匹配脚本 `tools/id52.py font-match` 可用截图和原厂组件重跑。Display 页面运行时父矩形索引及 style 状态仍未从调用者静态证明；离线预览坐标以 TIME SET 同类菜单的父行框和 40 px 行距为依据。
+本次分析环境的工程与日志位于忽略目录 `build/coords/`：`ghidra127` 使用 `build/127/component1.elf`；`trace.txt` / `norender.txt` / `no2.txt` / `no3.txt` 记录 renderer 及矩形角色表取值指令。逐字匹配脚本 `tools/id52.py font-match` 可用截图和原厂组件重跑。Display 页面运行时父矩形索引及 style 状态仍未从调用者静态证明；离线预览坐标以 TIME SET 同类菜单的父行框和 40 px 行距为依据。

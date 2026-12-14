@@ -2,7 +2,7 @@
 
 本文替换此前“任务 27/28 卡在 `0x20`”的结论。全部地址来自 `build/127/component1.bin`
 （SHA-256 `75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad`）的静态
-反汇编与模拟器实测，反汇编器为 `tools/_id52/emu/rxdis.py`，语义与 `cpu.py` 严格同源。
+解码与模拟器实测，解码器为 `tools/_id52/emu/rxdis.py`，语义与 `cpu.py` 严格同源。
 
 复现命令：
 
@@ -254,10 +254,10 @@ u8[0x4B243] = 0x00   ->  返回值 0
 这解释了为什么此前把 `0xFFEC8176` 的返回值硬改成 1 能让循环前进：该函数只是转发这个
 计数，把上游补上等价于伪造事件。真正要补的是这个计数器的写入者。
 
-> 上述反汇编已用 binutils `rx-elf` 的 `objdump` 逐条对齐（此前 `rxdis.py` 把
+> 上述解码结果已用 binutils `rx-elf` 的 `objdump` 逐条对齐（此前 `rxdis.py` 把
 > `0xFFEC818C` 的 `sceq.b 20[r6]` 解成了 `SCEQ.B R6` + 幽灵 `BEQ.S`）。校验方法与
 > 其它 4 处修正见 [RX 解码器对照校验](rx-decode-audit.md)。
 
-新增工具：`tools/_id52/emu/rxdis.py`（RX MDE=0 反汇编，与 `cpu.py` 同一套编码）。
+新增工具：`tools/_id52/emu/rxdis.py`（RX MDE=0 指令解码，与 `cpu.py` 同一套编码）。
 `tests/test_emu_rx.py::TestRxDisassembler` 用 3 段已知地址的指令文本 + 20 000 步真实执行流
 的长度一致性做回归。

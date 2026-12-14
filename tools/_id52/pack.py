@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
                 if raw_bin != image and args.prefer == "auto":
                     raise ValueError(
                         f"component{index + 1}: .elf 与 .bin 内容不一致，无法判断要用哪个。\n"
-                        f"  改的是 ELF → 加 --prefer elf；改的是 .bin（字符串补丁）→ 加 --prefer bin")
+                        f"  改的是 ELF → 加 --prefer elf；改的是 .bin（字符串改写）→ 加 --prefer bin")
                 if args.prefer == "bin":
                     image = raw_bin
                     info = {"source": bin_path.name, "machine": "raw",

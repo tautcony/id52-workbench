@@ -1,4 +1,4 @@
-// Execute the firmware decoder and fff122a3 measurement loop in Ghidra PCode.
+// Execute the firmware decoder and fff122a3 measurement loop with the PCode interpreter.
 import ghidra.app.script.GhidraScript;
 import ghidra.app.emulator.EmulatorHelper;
 import java.nio.file.Files;

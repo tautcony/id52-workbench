@@ -1,4 +1,4 @@
-// 通用反汇编区间导出。用法：
+// 通用指令区间导出。用法：
 //   -postScript DumpRange.java 0xfff11063 0xfff11140 pixel_writer
 // 参数：<起始地址> <结束地址> [名称]
 import ghidra.app.script.GhidraScript;

@@ -13,7 +13,7 @@ uv run --locked python tools/id52.py p1-measure --row-font 0 \
   --c4 build/zh/component4.patched.bin
 ```
 
-在固件测宽循环 `0xfff122a3` 执行到 `0xfff122ee`，七行均正常结束；Ghidra PCode 与 Python 字库查表结果一致：
+在固件测宽循环 `0xfff122a3` 执行到 `0xfff122ee`，七行均正常结束；可选分析环境的 PCode 解释器与 Python 字库查表结果一致：
 
 | 文本 | 显示设置 | 背光 | 背光定时器 | 亮度 | 暗屏 | 暗屏定时器 | 暗屏亮度 |
 |---|---:|---:|---:|---:|---:|---:|---:|

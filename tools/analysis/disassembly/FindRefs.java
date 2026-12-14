@@ -1,4 +1,4 @@
-// 查找关键函数的所有调用点，并反汇编调用点前后窗口。
+// 查找关键函数的所有调用点，并导出调用点前后窗口的指令。
 import ghidra.app.script.GhidraScript;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.program.model.address.Address;

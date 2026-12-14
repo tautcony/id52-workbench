@@ -247,7 +247,7 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
 
 
 def word_swap(raw: bytes) -> bytes:
-    """按 4 字节整体翻转，生成 Ghidra 可直接反汇编的镜像（见 docs 手册）。"""
+    """按 4 字节整体翻转，生成分析环境可直接解码的镜像（见 docs 手册）。"""
     body = len(raw) // 4 * 4
     return b"".join(raw[i:i + 4][::-1] for i in range(0, body, 4)) + raw[body:]
 
@@ -481,7 +481,7 @@ def cmd_swap(args) -> int:
     src, dst = Path(args.src), Path(args.dst)
     dst.parent.mkdir(parents=True, exist_ok=True)
     dst.write_bytes(word_swap(src.read_bytes()))
-    print(f"{src} -> {dst} （4 字节翻转，Ghidra 用 RX:LE:32:RXv2 载入）")
+    print(f"{src} -> {dst} （4 字节翻转，以 RX:LE:32 载入即可解码）")
     return 0
 
 
@@ -613,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--out", required=True)
     p.set_defaults(func=cmd_pack)
 
-    p = sub.add_parser("swap", help="生成 4 字节翻转镜像供 Ghidra 反汇编")
+    p = sub.add_parser("swap", help="生成 4 字节翻转镜像（供静态分析载入）")
     p.add_argument("src")
     p.add_argument("dst")
     p.set_defaults(func=cmd_swap)

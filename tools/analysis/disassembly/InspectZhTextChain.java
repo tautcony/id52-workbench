@@ -1,6 +1,6 @@
 // 解包得到的 RX:LE:32 ELF 保留原厂虚拟地址，可直接使用固件文本函数地址。
 //   analyzeHeadless <proj> <name> -import build/127/component1.elf -noanalysis \
-//       -scriptPath tools/ghidra/disassembly -postScript InspectZhTextChain.java
+//       -scriptPath tools/analysis/disassembly -postScript InspectZhTextChain.java
 import ghidra.app.script.GhidraScript;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.program.model.address.AddressSet;

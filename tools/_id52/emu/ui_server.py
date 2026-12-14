@@ -149,7 +149,7 @@ _HTML_PAGE = """<!DOCTYPE html>
           <span class="unit">指令</span>
           <button onclick="rawStep()">裸跑</button>
         </div>
-        <div class="hint">1 ms 仿真时间 = 10,000 条指令 + 一次 tick 中断（矢量 29）。「裸跑」只推进指令、不注入中断，适合跟单条路径。</div>
+        <div class="hint">1 ms 仿真时间 = 10,000 条指令 + 一次 RTOS tick 中断（矢量 164）。「裸跑」只推进指令、不注入中断，适合跟单条路径。</div>
       </div>
 
       <div class="card">
@@ -458,9 +458,9 @@ class EmuSession:
         self.seq += 1
 
     def _advance_ticks(self, count: int) -> None:
-        """每 tick = 1 ms：先送矢量 29 中断，再跑 10,000 条指令。"""
+        """每 tick = 1 ms：先送矢量 164（RTOS 时基中断），再跑 10,000 条指令。"""
         for _ in range(count):
-            if self.cpu.trigger_interrupt(29, ipl=15):
+            if self.cpu.trigger_interrupt(164, ipl=15):
                 self.tick_irq += 1
             self._run_steps(STEPS_PER_TICK)
             self.ticks += 1
@@ -533,12 +533,15 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
             return
 
         def _send(self, status: int, content_type: str, body: bytes) -> None:
-            self.send_response(status)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def do_GET(self) -> None:
             path = urlparse(self.path).path
