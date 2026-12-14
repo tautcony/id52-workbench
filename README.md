@@ -15,7 +15,7 @@
 
 | 文件 | 如何维护 |
 |---|---|
-| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `uv run --locked python tools/id52.py catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
+| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `uv run --locked id52 catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
 | [简体中文译文](wordlists/zh_cn_menu.json) | 手动编辑 `translations`。从清单的日文分支索引复制原文作为键，保留原有空格和标点，值填写中文。相同原文共用一条译文。空值或缺项会保留原文。 |
 
 例如在 `japanese_texts` 中查找 `ディスプレイ設定`，可看到页头 `0xffe5508c` 和入口 `0xffe5509e`，两处共用「显示设置」这条译文。`slot_bytes` 包含结尾的 NUL，菜单正文区的宽度上限为 296 px。
@@ -26,7 +26,7 @@
 
 ```sh
 uv sync --locked
-uv run --locked python tools/id52.py build --verify
+uv run --locked id52 build --verify
 ```
 
 构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。
@@ -42,8 +42,8 @@ uv run --locked python tools/id52.py build --verify
 ## 更新路径的离线模拟
 
 ```sh
-uv run --locked python tools/id52.py update-package
-uv run --locked python tools/id52.py update-audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
+uv run --locked id52 update-package
+uv run --locked id52 update-audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
 ```
 
 `update-package` 生成候选 DAT 和同名 JSON 报告。`update-audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的比对基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。这两步只在内存模型里推演设备更新程序的选择逻辑，实机更新、显示和恢复待验证。
@@ -58,10 +58,10 @@ uv run --locked python tools/id52.py update-audit build/zh/menu/52E127-zh-bank1-
 日常全量翻译通过 `zh_cn_menu.json` 维护。上述两个文件供单页预览和回归测试使用。
 
 ```sh
-uv run --locked python tools/id52.py preview
+uv run --locked id52 preview
 ```
 
-`tools/id52.py` 是唯一的 Python 命令入口。运行 `uv run --locked python tools/id52.py --help` 查看全部命令，用 `命令 --help` 查看参数。实现位于 `tools/_id52/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
+`pyproject.toml` 注册了统一入口 `id52` 和独立命令 `id52-<子命令>`。`tools/id52.py` 保留兼容。运行 `uv run --locked id52 --help` 查看全部命令，用 `命令 --help` 查看参数。固件工具位于 `tools/_id52/`，虚拟机位于 `emu/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
 
 离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
 
@@ -69,18 +69,17 @@ uv run --locked python tools/id52.py preview
 
 ## 虚拟机：RX 指令执行与界面模拟
 
-界面相关的结果最终都落到「固件到底算了什么」，因此本工程自带一套 RX 虚拟机：`tools/_id52/emu/` 提供 CPU、内存总线、函数级 Hook 和实时 UI 控制台，默认从复位入口跑官方固件，跳过外设等待后进入菜单主循环。
+界面相关的结果最终都落到「固件到底算了什么」，因此本工程自带一套 RX 虚拟机：`emu/` 提供 CPU、内存总线、函数级 Hook 和实时 UI 控制台，默认从复位入口跑官方固件，跳过外设等待后进入菜单主循环。
 
 ```sh
-uv run --locked python tools/id52.py emu-ui          # 浏览器里操作虚拟机中的固件界面
-uv run --locked python tools/id52.py emu-p1          # 无头运行首屏绘制
+./emu.sh --eeprom 52_JPN_250909.icf           # 默认使用 PyPy 3.11 启动 UI
+./emu.sh --python 3.12 ui --no-browser        # 选择 CPython，关闭自动打开浏览器
+./emu.sh p1                                  # 无头运行首屏绘制
+./emu.sh disasm 0xFFE00A84 0xFFE00B25         # 查看指定范围的指令
+./emu.sh ui --help                           # 查看 UI 参数
 ```
 
-指令解码器与虚拟机同源，可单独查看某个区间：
-
-```sh
-uv run --locked python tools/id52.py disasm 0xFFE00A84 0xFFE00B25
-```
+`emu.sh` 通过 uv 在隔离环境中运行所选命令，首次使用可能需要下载解释器和依赖。PyPy 启动 UI 时先用一次性会话运行 600 tick 预热 JIT，再用原始 EEPROM 新建正式会话。每 tick 的指令预算为 10,000 步。控制台的模拟时间与执行耗时之比达到 1 即表示解释器跟得上实时。浏览器渲染和请求间隔也会影响界面实际速度。
 
 `build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 作为外部基准，逐条比对虚拟机实际执行过的指令（长度 + 助记符）。基准工具怎么编、比对口径与据此修正的 5 处解码错误见
 [RX 解码器对照校验](docs/evidence/rx-decode-audit.md)。

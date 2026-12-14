@@ -3,21 +3,58 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT))
 
-from _id52.emu import HookManager, MemoryBus, RxCpu
-from _id52.emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from _id52.emu.cli import run_p1_spec
-from _id52.emu.rxdis import RxDisassembler, disasm_range
-from _id52.emu.ui_server import EmuSession
+from emu import HookManager, MemoryBus, RxCpu
+from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
+from emu.cli import run_p1_spec
+from emu.rxdis import RxDisassembler, disasm_range
+from emu.ui_server import EmuSession
 
 
 def _word_swap(insn_bytes: bytes) -> bytes:
     """Convert LE-ordered RX instruction stream into BE MDE=0 ROM layout (addr ^ 3)."""
     padded = insn_bytes + b"\x00" * ((-len(insn_bytes)) % 4)
     return b"".join(padded[i : i + 4][::-1] for i in range(0, len(padded), 4))
+
+
+class TestEmulatorCLI(unittest.TestCase):
+    def test_cpython_starts_without_warmup(self):
+        from emu import ui_server
+
+        with (
+            patch.object(ui_server, "sys") as runtime,
+            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash"]),
+            patch.object(ui_server, "EmuSession") as session,
+            patch.object(ui_server, "ThreadingHTTPServer"),
+            patch("builtins.print"),
+        ):
+            runtime.implementation.name = "cpython"
+            ui_server.main(["--no-browser"])
+        session.assert_called_once_with(b"rom", b"flash", eeprom=b"")
+        session.return_value.handle_action.assert_not_called()
+
+    def test_pypy_warmup_uses_disposable_session(self):
+        from emu import ui_server
+
+        warm, live = Mock(), Mock()
+        with (
+            patch.object(ui_server, "sys") as runtime,
+            patch.dict(sys.modules, {"pypyjit": Mock()}),
+            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash"]),
+            patch.object(ui_server, "EmuSession", side_effect=[warm, live]),
+            patch.object(ui_server, "make_handler") as handler,
+            patch.object(ui_server, "ThreadingHTTPServer"),
+            patch("builtins.print"),
+        ):
+            runtime.implementation.name = "pypy"
+            ui_server.main(["--no-browser"])
+        warm.handle_action.assert_called_once_with({"type": "tick", "count": 600})
+        live.handle_action.assert_not_called()
+        handler.assert_called_once_with(live)
 
 
 class TestRxFastPaths(unittest.TestCase):
@@ -310,7 +347,7 @@ class TestRxEmuCore(unittest.TestCase):
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
 
-        from _id52.emu.ui_server import EmuSession
+        from emu.ui_server import EmuSession
 
         session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
         session.handle_action({"type": "tick", "count": 600})
@@ -332,7 +369,7 @@ class TestRxEmuCore(unittest.TestCase):
 
         real_icf = ROOT / "52_JPN_250909.icf"
         if real_icf.exists():
-            from _id52.emu.ui_server import load_eeprom_file
+            from emu.ui_server import load_eeprom_file
 
             s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf))
             s2.handle_action({"type": "tick", "count": 600})
@@ -345,7 +382,7 @@ class TestRxEmuCore(unittest.TestCase):
             self.assertNotEqual(fb_before, fb_after)
 
     def test_parse_icf_and_real_icf_if_present(self):
-        from _id52.emu.ui_server import parse_icf
+        from emu.ui_server import parse_icf
 
         icf = "38670001\r\n#Comment=\r\n#MapRev=3\r\n0000001004DEADBEEF\r\n#CD=00\r\n"
         img = parse_icf(icf)
