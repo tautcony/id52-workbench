@@ -16,7 +16,7 @@ class CommandTests(unittest.TestCase):
         for group, actions in (
             ("text", ["render-glyphs", "measure-width", "render-lines"]),
             ("screenshot", ["check", "match-font"]),
-            ("update", ["check", "package", "audit"]),
+            ("update", ["check"]),
         ):
             for action in actions:
                 with self.subTest(group=group, action=action):

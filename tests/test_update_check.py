@@ -9,28 +9,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from _id52 import dat as core  # noqa: E402
 from _id52 import update as update_check  # noqa: E402
-from _id52 import update_package  # noqa: E402
 from _id52 import preview as zh  # noqa: E402
-from _id52.research import radio_update  # noqa: E402
 
 
 class UpdateCheckTests(unittest.TestCase):
-    def test_radio_decoder_keeps_autokey_and_lzss_state_across_reads(self):
-        compressed = b"\xffabcdefgh\x00\xee\xf0"
-        encrypted = core.autokey_encode(compressed, 7)
-        autokey = radio_update.RadioAutokey(7)
-        decoder = radio_update.RadioLzss()
-
-        first = autokey.decrypt_into(encrypted[:2])
-        first_output, first_used = decoder.decompress_chunk(first, 8)
-        second = autokey.decrypt_into(encrypted[2:-1])
-        second_output, second_used = decoder.decompress_chunk(second, 8)
-        final = second[second_used:] + autokey.decrypt_into(encrypted[-1:])
-        final_output, final_used = decoder.decompress_chunk(final, 3)
-
-        self.assertEqual((first_used, second_used, final_used), (2, 8, 2))
-        self.assertEqual(first_output + second_output + final_output, b"abcdefghabc")
-
     def test_bank1_version_changes_only_three_fields(self):
         original_marker = update_check.marker("3.31")
         main_offset = update_check.BANK1_MAIN_MARKER
@@ -47,20 +29,6 @@ class UpdateCheckTests(unittest.TestCase):
                                   c4.replace(original_marker, expected_marker)])
         self.assertEqual(fields[4], "3.31")
         self.assertEqual(images[0][main_offset:main_offset + 16], original_marker)
-
-    @unittest.skipUnless((ROOT / "build/zh/menu" / update_package.UPDATE_DAT).is_file(),
-                         "requires the local Bank 1 update candidate")
-    def test_local_radio_audit_checks_candidate_install_and_rollback(self):
-        stock = update_package.read_stock(ROOT / "52E127.dat")
-        candidate = (ROOT / "build/zh/menu" / update_package.UPDATE_DAT).read_bytes()
-        pairs, _ = core.unpack(candidate)
-        report = update_package.simulate(stock, candidate, [image for _, image in pairs])
-        for key in ("install", "rollback"):
-            state = report[key]
-            self.assertEqual(state["dirty_flags"], update_package.EXPECTED_DIRTY)
-            self.assertTrue(state["post_boot_version_audit"]["passed"])
-            self.assertTrue(state["boot_block_untouched"])
-        self.assertEqual(report["install"]["extrom_sector_indices"], report["rollback"]["extrom_sector_indices"])
 
     @unittest.skipUnless((ROOT / "52E127.dat").is_file() and
                          (ROOT / "build/zh/52E127-zh-proto-verify-only.dat").is_file() and

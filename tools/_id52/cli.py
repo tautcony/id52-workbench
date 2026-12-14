@@ -3,7 +3,7 @@
 import argparse
 import sys
 
-from . import build, catalog, dat, pack, preview, rxdis, unpack, update, update_package
+from . import build, catalog, dat, pack, preview, rxdis, unpack, update
 from .research import pcode, screenshots
 
 
@@ -17,9 +17,7 @@ COMMANDS = {
     "dat": (dat.main, "查看 DAT 头部、字库、字符串及容器回读"),
     "update": ({
         "check": (update.main, "模拟 Bank 1 的更新选择与回滚"),
-        "package": (update_package.main, "生成更新候选包并验证安装与回滚"),
-        "audit": (update_package.audit_main, "复核已有 DAT 的安装与原厂回滚"),
-    }, "检查、生成或复核更新包"),
+    }, "检查更新选择与回滚"),
     "screenshot": ({
         "check": (screenshots.check_main, "对照官方截图复核菜单渲染"),
         "match-font": (screenshots.match_font_main, "从截图匹配原厂字形与坐标"),
