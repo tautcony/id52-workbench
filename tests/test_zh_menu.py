@@ -196,6 +196,15 @@ class MenuCatalogTests(unittest.TestCase):
             raw = bytes(patched[offset:patched.index(0, offset)])
             self.assertEqual(proto.decode_text(raw, mapping), self.targets[offset]["zh"])
 
+    def test_secondary_menu_labels_are_translated(self):
+        for offset, label in {
+            0x570f5: "屏幕截图 电源键",
+            0x57141: "屏幕截图 保存格式",
+            0x573d7: "CI-V USB/Bluetooth→REMOTE 收发联动地址",
+            0x58a7f: "直升机",
+        }.items():
+            self.assertEqual(self.targets[offset]["zh"], label)
+
     def test_menu_tiles_preserve_english_gps_and_selection_frame(self):
         font = core.read_fonts(self.main, self.nor)[3]
         labels = list(filter(None, menu_tiles.LABELS))
@@ -226,6 +235,19 @@ class MenuCatalogTests(unittest.TestCase):
         written, skipped = menu.apply_patches(component, {8: record}, {})
         self.assertEqual(len(written), 1)
         self.assertEqual(component[8:], b"ABC\0ef\0")
+
+    def test_words_outside_text_pointer_tables_are_not_stray_owners(self):
+        component = bytearray(16) + bytearray(b"abcdef\0")
+        component[0:4] = (core.COMPONENT1_BASE + 16).to_bytes(4, "big")
+        # 代码区里恰好等于后缀地址的四字节值，不在任何文本指针表中。
+        component[12:16] = (core.COMPONENT1_BASE + 18).to_bytes(4, "big")
+        record = {"offset": 16, "string_start": 16, "size": 7, "zh": "ABCD",
+                  "refs": [{"jp": "abcdef", "en": "", "where": "test"}]}
+        written, skipped = menu.apply_patches(component, {16: record}, {},
+                                              text_pointer_words={0})
+        self.assertEqual(len(written), 1)
+        self.assertEqual(skipped, [])
+        self.assertEqual(component[16:], b"ABCD\0\0\0")
 
 
 class WordlistFileTests(unittest.TestCase):

@@ -125,6 +125,26 @@ def pointer_index(component1: bytes) -> dict[int, list[int]]:
     return index
 
 
+def pointer_table_words(catalog: dict) -> set[int]:
+    """返回清单中确实作为文本指针使用的 32 位字位置。
+
+    代码区里随机出现的四字节值也可能恰好等于某个字符串地址，这些字不能
+    当作共享后缀引用，否则会误判中段指针并阻止完整译文写入。
+    """
+    words: set[int] = set()
+    for page in catalog.get("pages", ()):
+        for slot in page.get("slots", {}).values():
+            words.add(int(slot, 16))
+    for item in catalog.get("items", ()):
+        record = int(item["record_offset"], 16)
+        words.update({record, record + 0x04, record + 0x0C, record + 0x10})
+    for option in catalog.get("options", ()):
+        words.add(int(option["slot"], 16))
+    for ui in catalog.get("ui_strings", ()):
+        words.add(int(ui["pointer_offset"], 16))
+    return words
+
+
 def is_text_boundary(raw: bytes, delta: int) -> bool:
     """delta 是否落在 CP932 的字符边界上（0 表示串首）。"""
     index = 0
@@ -154,7 +174,8 @@ def stray_owners(component1: bytes, record: dict, owners: list[int]) -> list[int
 
 
 def apply_patches(component1: bytearray, targets: dict[int, dict],
-                  mapping: dict[str, int]) -> tuple[list[dict], list[dict]]:
+                  mapping: dict[str, int],
+                  text_pointer_words: set[int] | None = None) -> tuple[list[dict], list[dict]]:
     """在原槽位内写入译文并返回写入与跳过记录。保留指针引用的原始后缀。"""
     written, skipped = [], []
     pointers = pointer_index(component1)
@@ -165,7 +186,8 @@ def apply_patches(component1: bytearray, targets: dict[int, dict],
         need = len(buffer) + 1
         span = record["size"]
         owners = [word for pos in range(record["string_start"], offset + span)
-                  for word in pointers.get(pos, ())]
+                  for word in pointers.get(pos, ())
+                  if text_pointer_words is None or word in text_pointer_words]
         entry = {"offset": f"0x{offset:x}", "size": span, "zh": zh,
                  "jp": record["refs"][0]["jp"], "en": record["refs"][0]["en"],
                  "refs": [ref["where"] for ref in record["refs"]],
@@ -376,7 +398,8 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     if render_tiles:
         patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
     patched_c1 = bytearray(component1)
-    written, skipped = apply_patches(patched_c1, targets, mapping)
+    written, skipped = apply_patches(patched_c1, targets, mapping,
+                                     pointer_table_words(catalog))
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "component1.patched.bin").write_bytes(bytes(patched_c1))
