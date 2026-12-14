@@ -171,4 +171,10 @@ class MemoryBus:
 
     def fetch_u8(self, addr: int) -> int:
         """Fetch one instruction byte using RX BE 32-bit word-swap (addr ^ 3)."""
-        return self.read_u8((addr & 0xFFFFFFFF) ^ 3)
+        addr = (addr & 0xFFFFFFFF) ^ 3
+        # Firmware instruction fetches overwhelmingly come from ROM. Bypass
+        # the general data-memory router on this path; RAM, MMIO, and unmapped
+        # fetches retain the same handling as read_u8.
+        if self.ROM_BASE <= addr < self.rom_end:
+            return self.rom[addr - self.ROM_BASE]
+        return self.read_u8(addr)
