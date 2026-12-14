@@ -42,7 +42,7 @@ PY
 用原厂 `build/127/component1.bin` / `component4.bin` 中各字体的 ASCII 字形逐字按描述符 advance 和 glyph top 合成二值墨迹，再与截图的文字像素掩码比较。复现命令：
 
 ```sh
-uv run --locked python tools/id52.py font-match
+uv run --locked id52 screenshot match-font
 ```
 
 `TIME SET` 标题的截图掩码 674 像素；Font 0 在原点 `(5,3)` 得到 advance `124 px`、IoU `1.000000`，次优 Font 4 的 IoU 为 `0.214894`。首行 `Date/Time` 的截图掩码 787 像素；Font 0 在行局部原点 `(5,2)`（全屏 `(5,42)`）得到 advance `142 px`、IoU `1.000000`，次优 Font 4 的 IoU 为 `0.202206`。这为同类无图标设置页采用 Font 0（字库记录 line-height 34 px）和标题/行文字位置提供了像素级旁证；Display 页没有对应的官方实屏截图，所以工具采用该同类菜单布局模型，仍不声称已从目标页面运行时寄存器直接复原父矩形。
@@ -53,4 +53,4 @@ uv run --locked python tools/id52.py font-match
 
 ## 复现产物
 
-本次分析环境的工程与日志位于忽略目录 `build/coords/`：`ghidra127` 使用 `build/127/component1.elf`；`trace.txt` / `norender.txt` / `no2.txt` / `no3.txt` 记录 renderer 及矩形角色表取值指令。逐字匹配脚本 `tools/id52.py font-match` 可用截图和原厂组件重跑。Display 页面运行时父矩形索引及 style 状态仍未从调用者静态证明；离线预览坐标以 TIME SET 同类菜单的父行框和 40 px 行距为依据。
+本次分析环境的工程与日志位于忽略目录 `build/coords/`：`ghidra127` 使用 `build/127/component1.elf`；`trace.txt` / `norender.txt` / `no2.txt` / `no3.txt` 记录 renderer 及矩形角色表取值指令。逐字匹配脚本 `id52 screenshot match-font` 可用截图和原厂组件重跑。Display 页面运行时父矩形索引及 style 状态仍未从调用者静态证明；离线预览坐标以 TIME SET 同类菜单的父行框和 40 px 行距为依据。

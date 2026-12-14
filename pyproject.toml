@@ -7,24 +7,7 @@ dependencies = ["Pillow==12.3.0"]
 
 [project.scripts]
 id52 = "tools._id52.cli:main"
-id52-build = "tools._id52.build:main"
-id52-preview = "tools._id52.preview:main"
-id52-catalog = "tools._id52.catalog:main"
-id52-unpack = "tools._id52.unpack:main"
-id52-pack = "tools._id52.pack:main"
-id52-dat = "tools._id52.dat:main"
-id52-update-check = "tools._id52.update:main"
-id52-update-package = "tools._id52.update_package:main"
-id52-update-audit = "tools._id52.update_package:audit_main"
-id52-screen-check = "tools._id52.research.screenshots:check_main"
-id52-font-match = "tools._id52.research.screenshots:match_font_main"
-id52-p1-render = "tools._id52.research.pcode:render_main"
-id52-p1-measure = "tools._id52.research.pcode:measure_main"
-id52-p1-loop = "tools._id52.research.pcode:loop_main"
-id52-frame-png = "tools._id52.research.pcode:frame_png_main"
-id52-emu-p1 = "emu.cli:main"
-id52-emu-ui = "emu.ui_server:main"
-id52-disasm = "emu.rxdis:main"
+id52-emu = "emu.ui_server:main"
 
 [build-system]
 requires = ["uv_build>=0.12,<0.13"]

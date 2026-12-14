@@ -10,8 +10,8 @@ sys.path.insert(0, str(ROOT))
 
 from emu import HookManager, MemoryBus, RxCpu
 from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from emu.cli import run_p1_spec
-from emu.rxdis import RxDisassembler, disasm_range
+from tools._id52.research.glyphs import render_glyphs
+from tools._id52.rxdis import RxDisassembler, disasm_range
 from emu.ui_server import EmuSession
 
 
@@ -216,15 +216,15 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(cpu.r[1], 10 + hook_addr)
         self.assertEqual(cpu.r[0], 0x00020000)
 
-    def test_p1_pixel_writer_matches_pcode_reference(self):
+    def test_menu_pixel_writer_matches_pcode_reference(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/zh/component4.patched.bin"
         spec_path = ROOT / "build/p1_render/spec.txt"
         ref_path = ROOT / "build/p1_render/text.bin"
         if not (rom_path.exists() and ext_path.exists() and spec_path.exists() and ref_path.exists()):
-            self.skipTest("P1 render build artifacts not present")
+            self.skipTest("Menu render build artifacts not present")
 
-        fb, steps = run_p1_spec(
+        fb, steps = render_glyphs(
             rom_path.read_bytes(),
             ext_path.read_bytes(),
             spec_path.read_text(),
@@ -235,12 +235,12 @@ class TestRxEmuCore(unittest.TestCase):
         fb_le16[1::2] = fb[0::2]
         self.assertEqual(bytes(fb_le16), ref_path.read_bytes())
 
-    def test_p1_glyph_loop_and_decoder_widths(self):
+    def test_menu_glyph_loop_and_decoder_widths(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/zh/component4.patched.bin"
         labels_path = ROOT / "build/p1_loop/labels.bin"
         if not (rom_path.exists() and ext_path.exists() and labels_path.exists()):
-            self.skipTest("P1 loop build artifacts not present")
+            self.skipTest("Menu text loop build artifacts not present")
 
         mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
         cpu = RxCpu(mem)

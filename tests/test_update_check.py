@@ -69,7 +69,7 @@ class UpdateCheckTests(unittest.TestCase):
                          "requires local factory, verify-only DAT, and main patched resources")
     def test_offline_update_check_detects_skip_and_models_recovery(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "tools/id52.py"), "update-check",
+            [sys.executable, str(ROOT / "tools/id52.py"), "update", "check",
              "--resources", str(ROOT / "build/zh/component4.patched.bin"),
              "--glyph-map", str(ROOT / "build/zh/glyphs.json")],
             cwd=ROOT, check=True, capture_output=True, text=True,

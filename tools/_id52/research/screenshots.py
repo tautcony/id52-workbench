@@ -733,7 +733,7 @@ def write_time_set_comparison(screenshot: Path, reference_path: Path,
 
 
 def check_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py screen-check", description=__doc__)
+    parser = argparse.ArgumentParser(prog="id52 screenshot check", description=__doc__)
     parser.add_argument("--screenshot", type=Path, default=SCREENSHOT)
     parser.add_argument("--reference", type=Path, default=REFERENCE)
     parser.add_argument("--components", type=Path, default=COMPONENTS)
@@ -805,7 +805,7 @@ def best_match(text, observed, fonts, c4):
 
 
 def match_font_main(argv: list[str] | None = None):
-    parser = argparse.ArgumentParser(prog="id52.py font-match")
+    parser = argparse.ArgumentParser(prog="id52 screenshot match-font")
     parser.add_argument("--screenshot", type=Path,
                         default=Path("build/inventory/basic-ui-001.png"))
     parser.add_argument("--component1", type=Path, default=Path("build/127/component1.bin"))

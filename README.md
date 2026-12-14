@@ -42,18 +42,18 @@ uv run --locked id52 build --verify
 ## 更新路径的离线模拟
 
 ```sh
-uv run --locked id52 update-package
-uv run --locked id52 update-audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
+uv run --locked id52 update package
+uv run --locked id52 update audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
 ```
 
-`update-package` 生成候选 DAT 和同名 JSON 报告。`update-audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的比对基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。这两步只在内存模型里推演设备更新程序的选择逻辑，实机更新、显示和恢复待验证。
+`update package` 生成候选 DAT 和同名 JSON 报告。`update audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的比对基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。这两步只在内存模型里推演设备更新程序的选择逻辑，实机更新、显示和恢复待验证。
 
 ## 渲染校验：单页预览与对照
 
-单页预览会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并把固件的文字绘制路径跑一遍，与实际像素比对。用本工程的虚拟机执行即可，只需 Pillow；如果同时想用分析环境的 PCode 解释器再核对一遍，则需要 `analyzeHeadless`（在 PATH 中，或用 `GHIDRA` 指定路径）与 JDK 21。
+单页预览会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并把固件的文字绘制路径跑一遍，与实际像素比对。完整的单页预览流程使用 Ghidra PCode，需要 RX 处理器模块、 `analyzeHeadless`（在 PATH 中，或用 `GHIDRA` 指定路径）与 JDK 21。
 
 - `zh_cn_display.json` 是 Display 首屏的固定验证样本，记录页头、父菜单入口和六个条目的指针位置，以及用于写回与测宽测试的期望译文。[Display 单页验证样本](wordlists/zh_cn_display.json)
-- `time_set_reference.json` 是 TIME SET 原厂截图的比对基准，记录截图来源、原厂文本指针、行位置和选中区域。`screen-check` 用这些信息验证共用菜单渲染的布局和像素。[TIME SET 截图基准](wordlists/time_set_reference.json)
+- `time_set_reference.json` 是 TIME SET 原厂截图的比对基准，记录截图来源、原厂文本指针、行位置和选中区域。`screenshot check` 用这些信息验证共用菜单渲染的布局和像素。[TIME SET 截图基准](wordlists/time_set_reference.json)
 
 日常全量翻译通过 `zh_cn_menu.json` 维护。上述两个文件供单页预览和回归测试使用。
 
@@ -61,7 +61,17 @@ uv run --locked id52 update-audit build/zh/menu/52E127-zh-bank1-update-candidate
 uv run --locked id52 preview
 ```
 
-`pyproject.toml` 注册了统一入口 `id52` 和独立命令 `id52-<子命令>`。`tools/id52.py` 保留兼容。运行 `uv run --locked id52 --help` 查看全部命令，用 `命令 --help` 查看参数。固件工具位于 `tools/_id52/`，虚拟机位于 `emu/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
+`pyproject.toml` 只注册两个命令。用 `uv run id52 --help` 查看固件工具，用 `uv run id52-emu --help` 查看模拟器。子命令也支持 `--help`。
+
+| 功能 | 命令 |
+| --- | --- |
+| 检查更新、生成候选包、复核安装和回滚 | `id52 update check`、`package`、`audit` |
+| 截图核对、字体匹配 | `id52 screenshot check`、`match-font` |
+| 测宽、绘制字形或整行文字 | `id52 text measure-width`、`render-glyphs`、`render-lines` |
+| 反汇编 RX 固件 | `id52 disasm` |
+| 启动交互式固件界面 | `id52-emu` |
+
+固件工具位于 `tools/_id52/`，虚拟机位于 `emu/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
 
 离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
 
@@ -71,15 +81,40 @@ uv run --locked id52 preview
 
 界面相关的结果最终都落到「固件到底算了什么」，因此本工程自带一套 RX 虚拟机：`emu/` 提供 CPU、内存总线、函数级 Hook 和实时 UI 控制台，默认从复位入口跑官方固件，跳过外设等待后进入菜单主循环。
 
+### 首次运行：生成 build/127/component1.bin
+
+在仓库根目录执行以下命令，解包仓库自带的原厂固件 `52E127.dat`。只运行原厂固件时，无需先构建汉化包。
+
 ```sh
-./emu.sh --eeprom 52_JPN_250909.icf           # 默认使用 PyPy 3.11 启动 UI
-./emu.sh --python 3.12 ui --no-browser        # 选择 CPython，关闭自动打开浏览器
-./emu.sh p1                                  # 无头运行首屏绘制
-./emu.sh disasm 0xFFE00A84 0xFFE00B25         # 查看指定范围的指令
-./emu.sh ui --help                           # 查看 UI 参数
+uv run --locked id52 unpack 52E127.dat build/127
+```
+
+命令会创建 `build/127/` 并生成模拟器默认加载的两个文件：
+
+- `build/127/component1.bin`：RX 主控程序，供模拟器取指和反汇编使用。
+- `build/127/component4.bin`：外部 Flash 镜像，包含字库等资源。
+
+同一版本的固件只需解包一次。清理 `build/` 后，重新执行上述命令即可。
+
+### 启动模拟器
+
+```sh
+./emu.sh --eeprom 52_JPN_250909.icf       # 默认使用 PyPy 3.11
+./emu.sh --python 3.12 --no-browser       # 选择 CPython，关闭自动打开浏览器
+./emu.sh --help                           # 查看界面参数
 ```
 
 `emu.sh` 通过 uv 在隔离环境中运行所选命令，首次使用可能需要下载解释器和依赖。PyPy 启动 UI 时先用一次性会话运行 600 tick 预热 JIT，再用原始 EEPROM 新建正式会话。每 tick 的指令预算为 10,000 步。控制台的模拟时间与执行耗时之比达到 1 即表示解释器跟得上实时。浏览器渲染和请求间隔也会影响界面实际速度。
+
+### 字形验证与反汇编
+
+```sh
+uv run id52 disasm 0xFFE00A84 0xFFE00B25
+uv run id52 text render-glyphs --backend emu
+uv run id52 text render-glyphs --backend ghidra
+```
+
+两种后端都可从中文组件和补丁记录生成字形清单。默认的 `ghidra` 后端验证像素后生成小端参考帧 `build/p1_render/text.bin`。选用 `emu` 可直接调用 RX 模拟器，无需 Ghidra。它输出大端帧 `build/p1_render/emu_text.bin`，发现参考帧时自动换序比对。可用 `--spec` 复用已有清单，用 `--compare` 指定参考帧。
 
 `build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 作为外部基准，逐条比对虚拟机实际执行过的指令（长度 + 助记符）。基准工具怎么编、比对口径与据此修正的 5 处解码错误见
 [RX 解码器对照校验](docs/evidence/rx-decode-audit.md)。

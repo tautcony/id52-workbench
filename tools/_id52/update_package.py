@@ -159,7 +159,7 @@ def generate(stock_path: Path, directory: Path, checkout: Path | None, output: P
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py update-package", description=__doc__)
+    parser = argparse.ArgumentParser(prog="id52 update package", description=__doc__)
     parser.add_argument("--id52mod", type=Path, help="可选的 ID52Mod 对照检出目录")
     parser.add_argument("--stock", type=Path, default=update.STOCK)
     parser.add_argument("--build-dir", type=Path, default=build.DEFAULT_OUT)
@@ -182,7 +182,7 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def audit_main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="id52.py update-audit", description="复核候选 DAT 的安装与原厂回滚")
+    parser = argparse.ArgumentParser(prog="id52 update audit", description="复核候选 DAT 的安装与原厂回滚")
     parser.add_argument("candidate", type=Path, help="Bank 1 更新候选 DAT")
     parser.add_argument("--stock", type=Path, default=update.STOCK)
     parser.add_argument("--id52mod", type=Path, help="可选的 ID52Mod 对照检出目录")

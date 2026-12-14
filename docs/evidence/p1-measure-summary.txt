@@ -8,7 +8,7 @@ ID-52E 1.27 · SET > Display 首屏测宽
 ## PCode 测量
 
 ```sh
-uv run --locked python tools/id52.py p1-measure --row-font 0 \
+uv run --locked id52 text measure-width --row-font 0 \
   --c1 build/zh/component1.patched.bin \
   --c4 build/zh/component4.patched.bin
 ```
@@ -25,4 +25,4 @@ uv run --locked python tools/id52.py p1-measure --row-font 0 \
 
 13 个不同汉字映射到同一组补充码位；本次生成字体 0、3、4 的字形。字体 0 使用 2-bpp，字体 3、4 使用 4-bpp。旧编码下有些汉字本来可显示，本原型仍统一使用新字形，避免同一页混用原厂和新生成字形。只有本词表中的字符完成验证，不能据此推断其他菜单字号或状态。
 
-这项实验证明这七条字符串在离线固件测宽路径上可正确解码和查字宽；它不证明目标设备的语言设置、菜单状态或显示结果。全帧像素核对见 [P1 绘制证据](p1-render.txt)。
+这项实验证明这七条字符串在离线固件测宽路径上可正确解码和查字宽；它不证明目标设备的语言设置、菜单状态或显示结果。全帧像素核对见 [菜单字形绘制证据](p1-render.txt)。

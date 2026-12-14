@@ -397,7 +397,7 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="启动 ID-52 固件 UI 实时交互控制台")
+    parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
     parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
     parser.add_argument("--ext", type=Path, default=ROOT / "build/127/component4.bin")
     parser.add_argument("--eeprom", type=Path, default=None, help="可选 256 KB EEPROM 镜像文件")
