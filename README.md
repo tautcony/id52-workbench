@@ -61,3 +61,13 @@ uv run --locked python tools/id52.py preview
 离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
 
 当前结果见[验证报告](REPORT.md)。拆包、装包、反汇编与补充复现命令见[逆向操作手册](docs/ID52-固件逆向-操作手册.md)。
+
+## 离线反汇编与 RX 模拟
+
+`disasm` 用纯 Python 反汇编 `component1.bin`，编码与模拟器 `cpu.py` 同源，不依赖 Ghidra 或 RX 扩展。
+
+```sh
+uv run --locked python tools/id52.py disasm 0xFFE00A84 0xFFE00B25
+```
+
+模拟器侧的任务表布局、调度扫描范围与开机轮询阻塞点见 [RTOS 任务模型](docs/evidence/rtos-task-model.md)。

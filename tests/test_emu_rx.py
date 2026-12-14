@@ -8,7 +8,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from _id52.emu import HookManager, MemoryBus, RxCpu
+from _id52.emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z
 from _id52.emu.cli import run_p1_spec
+from _id52.emu.rxdis import RxDisassembler, disasm_range
 from _id52.emu.ui_server import EmuSession
 
 
@@ -19,6 +21,70 @@ def _word_swap(insn_bytes: bytes) -> bytes:
 
 
 class TestRxEmuCore(unittest.TestCase):
+    def test_fc_mul_div_registers(self):
+        for op, lhs, rhs, low, high, overflow in [
+            (0x1B, -7, 3, -21, -1, True),
+            (0x1F, -1, 3, -3, 2, True),
+            (0x23, -7, 3, -2, 3, False),
+            (0x23, 7, 0, 7, 0, True),
+            (0x23, -0x80000000, -1, -0x80000000, -1, True),
+            (0x27, -1, 3, 0x55555555, 3, False),
+        ]:
+            with self.subTest(op=op, lhs=lhs, rhs=rhs):
+                mem = MemoryBus(_word_swap(bytes([0xFC, op, 0xED])))
+                cpu = RxCpu(mem, HookManager())
+                cpu.pc = mem.ROM_BASE
+                cpu.psw = PSW_C | PSW_O
+                cpu.r[13], cpu.r[14] = lhs & 0xFFFFFFFF, rhs & 0xFFFFFFFF
+                cpu.step()
+                self.assertEqual(cpu.pc, mem.ROM_BASE + 3)
+                self.assertEqual(cpu.r[13:15], [low & 0xFFFFFFFF, high & 0xFFFFFFFF])
+                self.assertEqual(cpu.psw, PSW_C | (PSW_O if overflow else 0))
+
+    def test_fc_div_memory_unsigned_byte(self):
+        mem = MemoryBus(_word_swap(bytes.fromhex("fc 21 12 03")))
+        cpu = RxCpu(mem, HookManager())
+        cpu.pc = mem.ROM_BASE
+        cpu.r[1:3] = [0x1000, 510]
+        mem.write_u8(0x1003, 255)
+        cpu.step()
+        self.assertEqual(cpu.r[2], 2)
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
+
+    def test_clock_float_sequence(self):
+        code = bytes.fromhex("fc 57 12 fc 93 32 fd 72 22 00 00 80 bf "
+                             "fd 72 32 00 00 c8 42 fd 72 12 00 00 00 00 fc 97 24")
+        mem = MemoryBus(_word_swap(code))
+        cpu = RxCpu(mem, HookManager())
+        cpu.pc = mem.ROM_BASE
+        cpu.r[1], cpu.r[3] = 3, 0x40800000
+        cpu.run(5)
+        self.assertEqual(cpu.psw & (PSW_S | PSW_Z), PSW_S)
+        cpu.step()
+        self.assertEqual(cpu.r[4], (-25) & 0xFFFFFFFF)
+        self.assertEqual(cpu.pc, mem.ROM_BASE + len(code))
+
+    def test_eeprom_read_write_and_reset(self):
+        rom = bytearray(0x200000)
+        rom[:4] = _word_swap(bytes.fromhex("2e 00"))
+        rom[-4:] = MemoryBus.ROM_BASE.to_bytes(4, "big")
+        session = EmuSession(bytes(rom), b"", eeprom=b"abc")
+
+        def transfer(pc, offset, size):
+            c = session.cpu
+            c.pc = pc
+            c.r[:4] = [0x2000, offset, 0x1000, size]
+            c.run(1)
+            return c.r[1]
+
+        self.assertEqual(transfer(0xFFF01A80, 0, 4), 0)
+        self.assertEqual(session.mem.read_bytes(0x1000, 4), b"abc\xff")
+        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 3), 0)
+        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 4), 1)
+        session.handle_action({"type": "reset"})
+        self.assertEqual(transfer(0xFFF01A80, 0x3FFFD, 3), 0)
+        self.assertEqual(session.mem.read_bytes(0x1000, 3), b"abc")
+
     def test_memory_be_data_and_word_swapped_fetch(self):
         rom = _word_swap(bytes([0x66, 0x51, 0x02, 0x00]))  # MOV #5, R1; RTS
         mem = MemoryBus(rom)
@@ -137,6 +203,23 @@ class TestRxEmuCore(unittest.TestCase):
         session.handle_action({"type": "reset"})
         self.assertEqual(session.state_dict()["steps"], 60_000)
 
+    def test_cold_boot_loads_settings_and_writes_rom_defaults(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/127/component4.bin"
+        if not (rom_path.exists() and ext_path.exists()):
+            self.skipTest("Firmware build artifacts not present")
+
+        image = bytearray(b"\xff" * 0x40000)
+        image[0x3E4C0:0x3E4C4] = b"TEST"
+        image[0x3F943] = 0
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image)
+        for addr in (0x44490, 0x44976, 0x4B524):
+            self.assertEqual(session.mem.read_bytes(addr, 4), b"TEST")
+        session._run_steps(500_000)
+        self.assertEqual(session.status, "max_steps")
+        self.assertEqual(session.mem.read_u8(0x46788), 0)
+        self.assertEqual(session.eeprom[0x3FA80:0x3FDFC], session.rom[0x38D18:0x39094])
+
     def test_cold_boot_reaches_rtos_and_vector29_tick(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/127/component4.bin"
@@ -164,6 +247,87 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertTrue(cpu.trigger_interrupt(29, ipl=15))
         cpu.run(max_steps=50_000)
         self.assertGreater(cpu.steps, 100_000)
+
+
+class TestRxDisassembler(unittest.TestCase):
+    """The disassembler must mirror cpu.py's decoder byte for byte."""
+
+    def setUp(self) -> None:
+        rom_path = ROOT / "build/127/component1.bin"
+        if not rom_path.exists():
+            self.skipTest("Firmware build artifacts not present")
+        self.mem = MemoryBus(rom_path.read_bytes())
+        self.dis = RxDisassembler(self.mem)
+
+    def test_known_encodings_across_rom(self):
+        # EEPROM init stub: 892 bytes from ROM 0xFFE38D18 into EEPROM 0x3FA80.
+        self.assertEqual(
+            [line.split(maxsplit=2)[2] for line in disasm_range(self.mem, 0xFFF0791F, 0xFFF07932)],
+            [
+                "MOV.L #0x37C, R3",
+                "MOV.L #0xFFE38D18, R2",
+                "MOV.L #0x3FA80, R1",
+                "BRA.A 0xFFF019ED",
+            ],
+        )
+        # RTOS task-state store: state[task] = R2 (base 0x9461, index task-1).
+        self.assertEqual(
+            [line.split(maxsplit=2)[2] for line in disasm_range(self.mem, 0xFFE006AE, 0xFFE006BA)],
+            [
+                "ADD #0xFFFFFFFF, R1, R14",
+                "MOV.L #0x9461, R15",
+                "MOV.B R2, [R15, R14]",
+            ],
+        )
+        # Boot poll: result of the event probe is compared with 1 and 2.
+        self.assertEqual(
+            [line.split(maxsplit=2)[2] for line in disasm_range(self.mem, 0xFFEB8C64, 0xFFEB8C7D)],
+            [
+                "BSR.W 0xFFEB7157",
+                "MOV.L #0x4BE12, R14",
+                "MOVU.B [R14], R2",
+                "BSR.A 0xFFEC8176",
+                "CMP #0x1, R1",
+                "STZ #0x0, R1",
+                "BEQ.S 0xFFEB8C7F",
+                "CMP #0x2, R1",
+                "BNE.S 0xFFEB8C82",
+            ],
+        )
+
+    def test_lengths_match_executed_stream(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/127/component4.bin"
+        if not ext_path.exists():
+            self.skipTest("Firmware build artifacts not present")
+
+        mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
+        hooks = HookManager()
+        hooks.register(0x0007D348, lambda c, m: hooks.ret(c, m, 0))
+        hooks.register(0xFFF01A80, lambda c, m: hooks.ret(c, m, 0))
+        cpu = RxCpu(mem, hooks)
+        cpu.pc = mem.read_u32(0xFFFFFFFC)
+
+        trace: list[int] = []
+        step = cpu.step
+
+        def traced() -> None:
+            trace.append(cpu.pc)
+            step()
+
+        cpu.step = traced  # type: ignore[method-assign]
+        cpu.run(max_steps=20_000)
+
+        dis = RxDisassembler(mem)
+        for pc, nxt in zip(trace, trace[1:]):
+            text, length = dis.disasm(pc)
+            if nxt == (pc + length) & 0xFFFFFFFF:
+                continue
+            targets = {int(tok, 16) for tok in text.split() if tok.startswith("0x")}
+            if nxt in targets:
+                continue
+            self.assertIn(text.split()[0], {"RTS", "RTSD", "RTE", "JMP", "JSR", "NOP", "BRA.L", "BSR.L"},
+                          f"unexpected transition 0x{pc:08X} -> 0x{nxt:08X} via {text}")
 
 
 if __name__ == "__main__":

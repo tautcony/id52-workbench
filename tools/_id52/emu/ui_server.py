@@ -98,10 +98,13 @@ refreshState();
 class EmuSession:
     """Thread-safe emulator session running real firmware Cold Boot (no mock UI)."""
 
-    def __init__(self, rom: bytes, ext_flash: bytes) -> None:
+    def __init__(self, rom: bytes, ext_flash: bytes, *, eeprom: bytes = b"") -> None:
         self.lock = threading.Lock()
         self.rom = rom
         self.ext_flash = ext_flash
+        if len(eeprom) > 0x40000:
+            raise ValueError("EEPROM exceeds 256 KiB")
+        self.eeprom = bytearray(eeprom.ljust(0x40000, b"\xff"))
         self.seq = 0
         self.status = "init"
         self._reset()
@@ -114,12 +117,20 @@ class EmuSession:
         self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
-        def eeprom_read(c: RxCpu, m: MemoryBus) -> None:
-            if c.r[3] <= 0x10000:
-                m.write_bytes(c.r[2], b"\xff" * c.r[3])
+        def eeprom_transfer(c: RxCpu, m: MemoryBus) -> None:
+            offset, buf, length = c.r[1:4]
+            end = offset + length
+            if end > len(self.eeprom):
+                self.hooks.ret(c, m, 1)
+                return
+            if c.pc == 0xFFF01A80:
+                m.write_bytes(buf, bytes(self.eeprom[offset:end]))
+            else:
+                self.eeprom[offset:end] = m.read_bytes(buf, length)
             self.hooks.ret(c, m, 0)
 
-        self.hooks.register(0xFFF01A80, eeprom_read)
+        self.hooks.register(0xFFF01A80, eeprom_transfer)
+        self.hooks.register(0xFFF019ED, eeprom_transfer)
         self.hooks.register(0xFFEB6CF4, lambda c, m: self.hooks.ret(c, m, 0))
         self.hooks.register(0xFFE97353, lambda c, m: self.hooks.ret(c, m, 0))
         self.hooks.register(0xFFE96F28, lambda c, m: self.hooks.ret(c, m, 0))

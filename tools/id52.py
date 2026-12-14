@@ -6,6 +6,7 @@ import sys
 
 from _id52 import build, catalog, dat, pack, preview, unpack, update, update_package
 from _id52.emu import cli as emu_cli
+from _id52.emu import rxdis as emu_disasm
 from _id52.emu import ui_server as emu_ui
 from _id52.research import pcode, screenshots
 
@@ -29,6 +30,7 @@ def main(argv: list[str] | None = None) -> int:
         "frame-png": (pcode.frame_png_main, "将 RGB565 帧缓冲转成 PNG"),
         "emu-p1": (emu_cli.main, "用纯 Python RX 模拟器执行 P1 字形绘制"),
         "emu-ui": (emu_ui.main, "启动 ID-52 固件 UI 实时交互控制台"),
+        "disasm": (emu_disasm.main, "反汇编 RX 固件指定地址区间"),
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=tuple(commands), metavar="命令")

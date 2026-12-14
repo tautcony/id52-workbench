@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+import struct
+
 from .hooks import HookManager
 from .memory import MemoryBus
 
@@ -1167,43 +1170,42 @@ class RxCpu:
             self._write_sz(ea_d, sz, val)
         self.pc = pos & 0xFFFFFFFF
 
+    def _float_op(self, op: int, rd: int, src: int) -> None:
+        """Finite single-precision operations used during clock setup, without FPSW."""
+        a = struct.unpack(">f", self.r[rd].to_bytes(4, "big"))[0]
+        b = struct.unpack(">f", src.to_bytes(4, "big"))[0]
+        if op == 0x15:  # UTOF
+            result = float(src)
+        elif op == 0x21:  # FCMP
+            self.psw &= ~(PSW_S | PSW_Z | PSW_O)
+            if math.isnan(a) or math.isnan(b):
+                self.psw |= PSW_O
+            elif a == b:
+                self.psw |= PSW_Z
+            elif a < b:
+                self.psw |= PSW_S
+            return
+        elif op == 0x22:
+            result = a + b
+        elif op == 0x23:
+            result = a * b
+        elif op == 0x24 and b != 0:
+            result = a / b
+        elif op in (0x25, 0x29) and math.isfinite(b):  # FTOI / FTOU
+            self.r[rd] = int(b) & 0xFFFFFFFF
+            self._set_zs(self.r[rd])
+            return
+        else:
+            raise RxTrap(f"Unsupported float operation 0x{op:X} at 0x{self.pc:08X}")
+        try:
+            self.r[rd] = int.from_bytes(struct.pack(">f", result), "big")
+        except OverflowError as exc:
+            raise RxTrap(f"Float overflow at 0x{self.pc:08X}") from exc
+        self._set_zs(self.r[rd])
+
     def _exec_fc(self, pc: int) -> None:
         b1 = self._f8(pc + 1)
         b2 = self._f8(pc + 2)
-        # Common 0xFC instructions:
-        if b1 == 0x03:  # NOP? No, 0xFC 0x13/etc.
-            pass
-        # 0xFC 0x07..0x0F? Wait: `0xFC 0x33` = `WAIT`?
-        # 0xFC 0x40..0x4F: `EMUL`/`EMULU`? No, 0xFC 0x00..0xFF:
-        # `0xFC 0x04..`: `SMOVF` = `0xFC 0x2F`? `SSTR` = `0xFC 0x1F`?
-        # `0xFC 0xA0..0xAF`: `SETPSW` (`0xFC 0xA0`..`0xAF`? No: `0x7F 0xA0`.. is SETPSW!)
-        # Actually `0xFC` has:
-        # - `0xFC 0x00..0x03` + `b2`: `INT`? No, `0xFC` + `op`:
-        #   - `0xFC 0x0B`: `NEG`? No, `0xFC 0x13`..
-        #   - `0xFC 0x2B` / `0xFC 0x2F` (`SMOVF`, `SMOVB`, `SMOVU`, `SSTR.B/W/L`, `SCMPU`, `SUNTIL`, `SWHILE`)
-        #   - `0xFC 0x0F` / `0xFC 0x1F` / `0xFC 0x2F` / `0xFC 0x3F`
-        #   - `0xFC 0x40..0xFF`: `DIV`, `DIVU`, `EMUL`, `EMULU`, `MUL`, `MAX`, `MIN`, `REVW`, `REVL`, `ITOF`, `FADD`, `FSUB`, `FMUL`, `FDIV`, `FCMP`, `FTOI`, `ROTL`, `ROTR`, `MVFC`, `MVTC`, `XCHG`, `BSET`, `BCLR`, `BTST`, `BNOT`, `BMCnd`, `SCCnd`, `STZ`, `STNZ`, `RACW`, `RACL`, `MVFACHI`, `MVFACMI`, `MVFACLO`, `MVTACLO`, `MVTACHI`
-        # Wait: many of those are `0xFD`, NOT `0xFC`!
-        # `0xFC` is 3-byte register/mem ops (`0xFC | subop | ...`):
-        #   - `0xFC 0x04..`: `MOV.L`? No, `0xFC` is `DIV/DIVU/EMUL/EMULU/XCHG/ITOF/STZ/STNZ/MAX/MIN` with `[Rs], Rd` or `Rs, Rd`!
-        #   Let's check `0xFC` encoding:
-        #   Byte 1: `op[5:0] ld[1:0]`!
-        #   Byte 2: `rs[3:0] rd[3:0]`!
-        #   For example: `0xFC 0x0F rs_rd` (`ld=3`): `EMUL`?
-        #   Let's check Renesas RX 0xFC table:
-        #   - `op = 0x01` (`0xFC 0x04..0x07`): `EMUL`
-        #   - `op = 0x02` (`0xFC 0x08..0x0B`): `EMULU`
-        #   - `op = 0x06` (`0xFC 0x18..0x1B`): `DIV`
-        #   - `op = 0x07` (`0xFC 0x1C..0x1F`): `DIVU`
-        #   - `op = 0x09` (`0xFC 0x24..0x27`): `TST`
-        #   - `op = 0x0A` (`0xFC 0x28..0x2B`): `XOR`
-        #   - `op = 0x0B` (`0xFC 0x2C..0x2F`): `NOT`? No, `STZ` is `0xFD`!
-        #   - `op = 0x10` (`0xFC 0x40..0x43`): `XCHG`
-        #   - `op = 0x11` (`0xFC 0x44..0x47`): `ITOF`
-        #   - `op = 0x12` (`0xFC 0x48..0x4B`): `MIN`
-        #   - `op = 0x13` (`0xFC 0x4C..0x4F`): `MAX`
-        #   - `op = 0x20`..`0x27`: `FADD`, `FSUB`, `FMUL`, `FDIV`, `FCMP`, `FTOI`, ...
-        #   - `0x28`..`0x2F`: `BSET`, `BCLR`, `BTST`, `BNOT` mem, reg
         subop = (b1 >> 2) & 0x3F
         ld = b1 & 3
         rs = (b2 >> 4) & 0xF
@@ -1211,47 +1213,55 @@ class RxCpu:
         if ld == 3:
             val = self.r[rs]
             ilen = 3
+        elif 0x04 <= subop <= 0x0D:
+            ea, elen = self._ea_ld(pc + 3, ld, rs, 1)
+            val = self.mem.read_u8(ea)
+            ilen = 3 + elen
         else:
             ea, elen = self._ea_ld(pc + 3, ld, rs, 4)
             val = self.mem.read_u32(ea)
             ilen = 3 + elen
 
-        if subop == 0x01:  # EMUL (signed 32x32 -> 64 in Rd:Rd+1)
-            res = _s32(self.r[rd]) * _s32(val)
-            self.r[rd] = res & 0xFFFFFFFF
-            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
-        elif subop == 0x02:  # EMULU (unsigned 32x32 -> 64 in Rd:Rd+1)
-            res = (self.r[rd] & 0xFFFFFFFF) * (val & 0xFFFFFFFF)
-            self.r[rd] = res & 0xFFFFFFFF
-            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        if b1 == 0x03:  # SBB
+            self.r[rd] = self._sub32(self.r[rd], val, int(not (self.psw & PSW_C)))
+        elif b1 == 0x07:  # NEG
+            self.r[rd] = self._sub32(0, val)
+        elif b1 == 0x0B:  # ADC
+            self.r[rd] = self._add32(self.r[rd], val, self.psw & PSW_C)
+        elif b1 == 0x0F:  # ABS
+            self.r[rd] = abs(_s32(val))
         elif subop == 0x04:  # MAX (0xFC 0x10..0x13)
             if _s32(val) > _s32(self.r[rd]):
                 self.r[rd] = val & 0xFFFFFFFF
         elif subop == 0x05:  # MIN (0xFC 0x14..0x17)
             if _s32(val) < _s32(self.r[rd]):
                 self.r[rd] = val & 0xFFFFFFFF
-        elif subop == 0x06:  # DIV (signed)
-            sval = _s32(val)
-            if sval == 0:
+        elif subop == 0x06:  # EMUL (signed 32x32 -> 64 in Rd:Rd+1)
+            res = _s32(self.r[rd]) * _s32(val)
+            self.r[rd] = res & 0xFFFFFFFF
+            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        elif subop == 0x07:  # EMULU (unsigned 32x32 -> 64 in Rd:Rd+1)
+            res = (self.r[rd] & 0xFFFFFFFF) * (val & 0xFFFFFFFF)
+            self.r[rd] = res & 0xFFFFFFFF
+            self.r[(rd + 1) & 0xF] = (res >> 32) & 0xFFFFFFFF
+        elif subop == 0x08:  # DIV
+            dividend, divisor = _s32(self.r[rd]), _s32(val)
+            if divisor == 0 or (dividend == -0x80000000 and divisor == -1):
                 self.psw |= PSW_O
             else:
-                srd = _s32(self.r[rd])
-                q = int(srd / sval)
-                self.r[rd] = q & 0xFFFFFFFF
+                quotient = abs(dividend) // abs(divisor)
+                if (dividend < 0) != (divisor < 0):
+                    quotient = -quotient
+                self.r[rd] = quotient & 0xFFFFFFFF
                 self.psw &= ~PSW_O
-        elif subop == 0x07:  # DIVU (unsigned)
-            uval = val & 0xFFFFFFFF
-            if uval == 0:
+        elif subop == 0x09:  # DIVU
+            if val == 0:
                 self.psw |= PSW_O
             else:
-                self.r[rd] = ((self.r[rd] & 0xFFFFFFFF) // uval) & 0xFFFFFFFF
+                self.r[rd] //= val
                 self.psw &= ~PSW_O
-        elif subop in (0x09, 0x0C):  # TST
+        elif subop == 0x0C:  # TST
             self._set_zs(self.r[rd] & val)
-        elif subop == 0x0A:  # XOR
-            res = self.r[rd] ^ val
-            self.r[rd] = res
-            self._set_zs(res)
         elif subop == 0x0D:  # XOR (0xFC 0x34..0x37)
             res = self.r[rd] ^ val
             self.r[rd] = res
@@ -1273,6 +1283,8 @@ class RxCpu:
         elif subop == 0x13:  # MAX
             if _s32(val) > _s32(self.r[rd]):
                 self.r[rd] = val & 0xFFFFFFFF
+        elif b1 == 0x57 or subop in (0x21, 0x22, 0x23, 0x24, 0x25, 0x29):
+            self._float_op(subop, rd, val)
         elif subop == 0x18:  # BSET Rs, Rd / mem
             bit = self.r[rs] & (0x1F if ld == 3 else 7)
             if ld == 3:
@@ -1342,6 +1354,10 @@ class RxCpu:
     def _exec_fd(self, pc: int) -> None:
         b1 = self._f8(pc + 1)
         b2 = self._f8(pc + 2)
+        if b1 == 0x72 and (b2 >> 4) in (1, 2, 3):
+            self._float_op(0x20 + (b2 >> 4), b2 & 15, self._f_le32(pc + 3))
+            self.pc = (pc + 7) & 0xFFFFFFFF
+            return
         # 0xFD 0x17 / 0xFD 0x1F: ACC move (MVTACHI/MVTACLO, MVFACHI/MVFACMI/MVFACLO)
         if b1 == 0x17:
             sub = (b2 >> 4) & 0xF
