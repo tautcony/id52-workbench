@@ -37,6 +37,12 @@ STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的�
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
 EEPROM_SIZE = 0x40000
+
+# ID-52E 1.27 timed message state, read by 0xFFE8215E and 0xFFE82537.
+MESSAGE_ID = 0x3F4BC
+MESSAGE_TIMEOUT = MESSAGE_ID + 6
+MESSAGE_ELAPSED = 0x44FD8
+
 KEY_PRESS_TICKS = 45
 KEY_RELEASE_TICKS = 120
 
@@ -275,13 +281,36 @@ class EmuSession:
         self._key_events.extend(((start, KEY_MATRIX[name]), (end, None)))
         self._key_ready = end + KEY_RELEASE_TICKS
 
+    def _set_key(self, key: tuple[int, int] | None) -> None:
+        if key == KEY_MATRIX["BACK"] and self.mem.read_u32(MESSAGE_ID):
+            timeout = self.mem.read_u16(MESSAGE_TIMEOUT)
+            # Only consume BACK for passive notices. Prompts with callbacks
+            # at +12/+16 must keep their own confirm/cancel handling.
+            if (0 < timeout < 0xFFFF and not self.mem.read_u32(MESSAGE_ID + 12)
+                    and not self.mem.read_u32(MESSAGE_ID + 16)):
+                self.mem.write_u16(MESSAGE_ELAPSED, timeout + 1)
+                self._active_key = None
+                return
+        self._active_key = key
+        if key is not None:
+            self.mem.write_u8(0x4BE0C, 0)
+
+    def _tick_message_timer(self) -> None:
+        # Vector 144 is not delivered by the session. Its ISR increments
+        # this counter every fourth tick (0xFFEA5453, 0xFFEA5734).
+        if self.ticks % 4 == 1 and self.mem.read_u32(MESSAGE_ID):
+            elapsed = self.mem.read_u16(MESSAGE_ELAPSED)
+            timeout = self.mem.read_u16(MESSAGE_TIMEOUT)
+            if 0 < timeout < 0xFFFF and elapsed <= timeout:
+                self.mem.write_u16(MESSAGE_ELAPSED, elapsed + 1)
+
     def _advance_ticks(self, count: int) -> None:
         """Latch vector 164 until unmasked, charging retries to the same tick budget."""
         for _ in range(count):
             while self._key_events and self._key_events[0][0] <= self.ticks:
-                _, self._active_key = self._key_events.popleft()
-                if self._active_key is not None:
-                    self.mem.write_u8(0x4BE0C, 0)
+                _, key = self._key_events.popleft()
+                self._set_key(key)
+            self._tick_message_timer()
             self._run_steps(STEPS_PER_TICK, tick=True)
             self.ticks += 1
             if self.status.startswith("trap") or self.status == "breakpoint":
@@ -339,9 +368,7 @@ class EmuSession:
                 if key_name not in KEY_MATRIX:
                     raise ValueError(f"未知按键：{key_name!r}")
                 hold = _clamp_int(payload.get("ticks"), 1, 200, KEY_PRESS_TICKS)
-                if self.mem.read_u8(0x4BE0C) != 0:
-                    self.mem.write_u8(0x4BE0C, 0)
-                self._active_key = KEY_MATRIX[key_name]
+                self._set_key(KEY_MATRIX[key_name])
                 try:
                     self._advance_ticks(hold)
                 finally:
@@ -352,9 +379,7 @@ class EmuSession:
                 key_name = str(payload.get("key", ""))
                 if key_name not in KEY_MATRIX:
                     raise ValueError(f"未知按键：{key_name!r}")
-                if self.mem.read_u8(0x4BE0C) != 0:
-                    self.mem.write_u8(0x4BE0C, 0)
-                self._active_key = KEY_MATRIX[key_name]
+                self._set_key(KEY_MATRIX[key_name])
             elif kind == "key_release":
                 self._active_key = None
             else:
