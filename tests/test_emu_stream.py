@@ -66,3 +66,22 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(pacer.delay(615), 0.005)
         pacer.enabled = False
         self.assertEqual(pacer.delay(615), 0)
+
+    def test_encoder_routes_to_schedule_when_running_and_handle_when_paused(self):
+        session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
+        session.state_dict.return_value = {"status": "max_steps"}
+        session.frame_raw.return_value = b"A"
+        stream = EmulatorStream(session)
+        ws = Mock()
+        messages = [
+            '{"type":"encoder","encoder":"DIAL","delta":1,"id":1}',
+            '{"type":"run","id":2}',
+            '{"type":"encoder","encoder":"VOL","delta":-1,"id":3}',
+            '{"type":"pause","id":4}',
+        ]
+        with patch.object(stream, "messages", return_value=messages), \
+                patch("emu.stream.time.monotonic", side_effect=[0, 0.1, 0.2, 0.3, 0.4]), \
+                patch("emu.stream.time.monotonic_ns", side_effect=range(0, 100_000_000, 10_000_000)):
+            stream.serve(Mock(), ws)
+        session.handle_action.assert_called_once_with({"type": "encoder", "encoder": "DIAL", "delta": 1, "id": 1})
+        session.schedule_encoder.assert_called_once_with({"type": "encoder", "encoder": "VOL", "delta": -1, "id": 3})

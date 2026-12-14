@@ -391,6 +391,14 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertIsNone(session._active_key)
         with self.assertRaises(ValueError):
             session.handle_action({"type": "key", "key": "NO_SUCH_KEY"})
+        with self.assertRaises(ValueError):
+            session.handle_action({"type": "encoder", "encoder": "NO_SUCH_ENC", "delta": 1})
+        with self.assertRaises(ValueError):
+            session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 0})
+        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": -1, "ticks": 5})
+        self.assertEqual(session.mem.read_u8(0x4B21A + 48), 255)
+        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 2, "ticks": 5})
+        self.assertEqual(session.mem.read_u8(0x4B21A + 49), 2)
 
         real_icf = ROOT / "52_JPN_250909.icf"
         if real_icf.exists():
@@ -402,9 +410,20 @@ class TestRxEmuCore(unittest.TestCase):
             s2.handle_action({"type": "tick", "count": 600})
             self.assertEqual(s2.mem.read_bytes(0xAF31, 4), b"\x00\x00\x00\x00")
             fb_before = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            s2.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 1})
+            fb_after_dial = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            self.assertNotEqual(fb_before, fb_after_dial)
+            s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+            fb_after_vol = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            self.assertNotEqual(fb_after_dial, fb_after_vol)
+            # Repeated single-step VOL clicks must not suffer runaway acceleration.
+            for _ in range(5):
+                s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+            self.assertGreater(s2.mem.read_u8(0x4BA12), 0)
+            self.assertGreaterEqual(s2.mem.read_u8(0x4BD71), 40)
             s2.handle_action({"type": "key", "key": "MENU"})
-            fb_after = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            self.assertNotEqual(fb_before, fb_after)
+            fb_after_menu = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
+            self.assertNotEqual(fb_after_vol, fb_after_menu)
 
     def test_parse_icf_and_real_icf_if_present(self):
         from emu.ui_server import parse_icf

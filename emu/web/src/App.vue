@@ -43,8 +43,15 @@ const {
   tick,
   rawStep,
   sendKey,
+  sendEncoder,
   doReset,
 } = useEmulator(canvasRef)
+
+function onEncoderWheel(encoder: 'DIAL' | 'VOL', e: WheelEvent) {
+  if (busy.value && !keyQueueActive.value) return
+  const delta = e.deltaY < 0 ? 1 : -1
+  void sendEncoder(encoder, delta)
+}
 
 const chunkOptions = [
   { label: '1 tick', value: 1 },
@@ -121,6 +128,19 @@ const statItems = computed(() => {
         <!-- 左列：机身屏幕 + 物理按键 -->
         <n-card size="small">
           <div class="row c2 mb-10">
+            <div class="encoder-box" title="音量旋钮（支持滚轮）" @wheel.prevent="onEncoderWheel('VOL', $event)">
+              <span class="encoder-label">VOL</span>
+              <n-button size="small" secondary :disabled="busy && !keyQueueActive" @click="sendEncoder('VOL', -1)">−</n-button>
+              <n-button size="small" secondary :disabled="busy && !keyQueueActive" @click="sendEncoder('VOL', 1)">+</n-button>
+            </div>
+            <div class="encoder-box" title="主调谐旋钮（支持滚轮）" @wheel.prevent="onEncoderWheel('DIAL', $event)">
+              <span class="encoder-label">DIAL</span>
+              <n-button size="small" secondary :disabled="busy && !keyQueueActive" @click="sendEncoder('DIAL', -1)">−</n-button>
+              <n-button size="small" secondary :disabled="busy && !keyQueueActive" @click="sendEncoder('DIAL', 1)">+</n-button>
+            </div>
+          </div>
+
+          <div class="row c2 mb-10">
             <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_1')">侧键 SQL / MONI</n-button>
             <n-button type="error" secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_8')">侧键 PTT</n-button>
           </div>
@@ -150,7 +170,7 @@ const statItems = computed(() => {
           </fieldset>
 
           <n-text depth="3" class="hint">
-            <span v-if="queuedKeyCount">排队中：{{ queuedKeyCount }} 键</span>
+            <span v-if="queuedKeyCount">排队中：{{ queuedKeyCount }} 项</span>
           </n-text>
         </n-card>
 
@@ -357,6 +377,22 @@ const statItems = computed(() => {
 }
 .mb-10 {
   margin-bottom: 10px;
+}
+
+.encoder-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.encoder-label {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  color: #c3cad5;
 }
 
 .hint {

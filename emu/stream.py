@@ -139,6 +139,8 @@ class EmulatorStream:
                                 self.run_start = None
                             if kind == "key" and self.driver is not None:
                                 session.schedule_key(action)
+                            elif kind == "encoder" and self.driver is not None:
+                                session.schedule_encoder(action)
                             else:
                                 session.handle_action(action)
                             if kind in ("tick", "steps", "step10k") and self.driver is ws:
