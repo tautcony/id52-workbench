@@ -45,6 +45,12 @@ MESSAGE_ELAPSED = 0x44FD8
 
 KEY_PRESS_TICKS = 45
 KEY_RELEASE_TICKS = 120
+ENCODER_SETTLE_TICKS = 45
+
+ENCODER_INDEX: dict[str, int] = {
+    "DIAL": 0,
+    "VOL": 1,
+}
 
 # 13 physical keys from 0xFFE650E9..0xFFE652C9 -> (byte_offset_in_0x4BE1E, bit_mask)
 KEY_MATRIX: dict[str, tuple[int, int]] = {
@@ -158,6 +164,8 @@ class EmuSession:
         self._active_key: tuple[int, int] | None = None
         self._key_events = deque()
         self._key_ready = 0
+        self._encoders = [0, 0]
+        self._encoder_events: deque[tuple[int, int, int]] = deque()
         # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
@@ -185,6 +193,8 @@ class EmuSession:
             for off in range(32, 48, 2):
                 payload[off] = 0x0C
                 payload[off + 1] = 0x00
+            payload[48] = self._encoders[0]
+            payload[49] = self._encoders[1]
             m.write_u8(0x4B252, 0)
             m.write_u8(0x4B253, 0)
             m.write_bytes(0x4B254, bytes(payload))
@@ -303,6 +313,39 @@ class EmuSession:
             timeout = self.mem.read_u16(MESSAGE_TIMEOUT)
             if 0 < timeout < 0xFFFF and elapsed <= timeout:
                 self.mem.write_u16(MESSAGE_ELAPSED, elapsed + 1)
+        # Vector 144 (0xFFEA510F..0xFFEA512B) also increments the 1-byte
+        # inter-detent timers at 0x4BA11..0x4BA12 (clamped to 0xFF) so
+        # encoder acceleration decays naturally between clicks.
+        for addr in (0x4BA11, 0x4BA12):
+            val = self.mem.read_u8(addr)
+            if val < 0xFF:
+                self.mem.write_u8(addr, val + 1)
+
+    def _apply_encoder(self, idx: int, delta: int) -> None:
+        self._encoders[idx] = (self._encoders[idx] + delta) & 0xFF
+        self.mem.write_u8(0x4B21A + 48 + idx, self._encoders[idx])
+        if self.mem.read_u8(0x4BE0C) != 0:
+            self.mem.write_u8(0x4BE0C, 0)
+
+    def _parse_encoder(self, action: dict[str, Any]) -> tuple[int, int]:
+        raw_name = str(action.get("encoder", "")).strip().upper()
+        if raw_name not in ENCODER_INDEX:
+            raise ValueError(f"未知编码器：{action.get('encoder')!r}")
+        try:
+            delta = int(action.get("delta", 0))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"无效编码器步进：{action.get('delta')!r}") from exc
+        if delta == 0:
+            raise ValueError("编码器步进不能为 0")
+        delta = max(-16, min(16, delta))
+        return ENCODER_INDEX[raw_name], delta
+
+    def schedule_encoder(self, action: dict[str, Any]) -> None:
+        """Queue an encoder step on the guest timeline without advancing ticks synchronously."""
+        idx, delta = self._parse_encoder(action)
+        if len(self._encoder_events) >= 64:
+            raise ValueError("编码器队列已满")
+        self._encoder_events.append((self.ticks, idx, delta))
 
     def _advance_ticks(self, count: int) -> None:
         """Latch vector 164 until unmasked, charging retries to the same tick budget."""
@@ -310,6 +353,9 @@ class EmuSession:
             while self._key_events and self._key_events[0][0] <= self.ticks:
                 _, key = self._key_events.popleft()
                 self._set_key(key)
+            while self._encoder_events and self._encoder_events[0][0] <= self.ticks:
+                _, idx, delta = self._encoder_events.popleft()
+                self._apply_encoder(idx, delta)
             self._tick_message_timer()
             self._run_steps(STEPS_PER_TICK, tick=True)
             self.ticks += 1
@@ -382,6 +428,12 @@ class EmuSession:
                 self._set_key(KEY_MATRIX[key_name])
             elif kind == "key_release":
                 self._active_key = None
+            elif kind == "encoder":
+                idx, delta = self._parse_encoder(payload)
+                settle = _clamp_int(payload.get("ticks"), 1, 200, ENCODER_SETTLE_TICKS)
+                self._apply_encoder(idx, delta)
+                self._advance_ticks(settle)
+                self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             else:
                 raise ValueError(f"未知动作：{kind!r}")
 

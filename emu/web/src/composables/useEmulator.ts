@@ -35,7 +35,8 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     resolve: (state: EmulatorState) => void
     reject: (error: Error) => void
   }>()
-  const keyQueue: string[] = []
+  type InputAction = { type: 'key'; key: string } | { type: 'encoder'; encoder: 'DIAL' | 'VOL'; delta: number }
+  const inputQueue: InputAction[] = []
 
   // Pre-allocated offscreen ImageData buffer for zero-GC RGB565 -> RGBA decoding
   let ctx: CanvasRenderingContext2D | null = null
@@ -198,34 +199,42 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  async function sendKey(key: string) {
+  async function enqueueInput(action: InputAction) {
     if (busy.value && !keyQueueActive.value) return
-    keyQueue.push(key)
-    queuedKeyCount.value = keyQueue.length
+    inputQueue.push(action)
+    queuedKeyCount.value = inputQueue.length
     if (keyQueueActive.value) return
 
     keyQueueActive.value = true
     busy.value = true
     try {
-      while (keyQueue.length) {
-        const nextKey = keyQueue.shift()!
-        queuedKeyCount.value = keyQueue.length
-        const s = await postAction({ type: 'key', key: nextKey })
+      while (inputQueue.length) {
+        const nextAction = inputQueue.shift()!
+        queuedKeyCount.value = inputQueue.length
+        const s = await postAction(nextAction)
         if (s.status.startsWith('trap')) {
-          keyQueue.length = 0
+          inputQueue.length = 0
           queuedKeyCount.value = 0
           setNote(`固件异常：${s.status}`, 'error')
           break
         }
       }
     } catch (err) {
-      keyQueue.length = 0
+      inputQueue.length = 0
       queuedKeyCount.value = 0
-      setNote(`按键失败：${(err as Error).message}`, 'error')
+      setNote(`输入失败：${(err as Error).message}`, 'error')
     } finally {
       keyQueueActive.value = false
       busy.value = false
     }
+  }
+
+  function sendKey(key: string) {
+    return enqueueInput({ type: 'key', key })
+  }
+
+  function sendEncoder(encoder: 'DIAL' | 'VOL', delta: number) {
+    return enqueueInput({ type: 'encoder', encoder, delta })
   }
 
   async function doReset() {
@@ -301,6 +310,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     tick,
     rawStep,
     sendKey,
+    sendEncoder,
     doReset,
   }
 }
