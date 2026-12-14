@@ -33,6 +33,8 @@ const {
   state,
   running,
   busy,
+  keyQueueActive,
+  queuedKeyCount,
   note,
   noteType,
   chunkTicks,
@@ -121,8 +123,8 @@ const statItems = computed(() => {
         <!-- 左列：机身屏幕 + 物理按键 -->
         <n-card size="small">
           <div class="row c2 mb-10">
-            <n-button secondary :disabled="busy" @click="sendKey('K0_1')">侧键 SQL / MONI</n-button>
-            <n-button type="error" secondary :disabled="busy" @click="sendKey('K0_8')">侧键 PTT</n-button>
+            <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_1')">侧键 SQL / MONI</n-button>
+            <n-button type="error" secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_8')">侧键 PTT</n-button>
           </div>
 
           <div class="bezel">
@@ -131,43 +133,44 @@ const statItems = computed(() => {
 
           <div class="keypad-group">
             <div class="row c3">
-              <n-button secondary :disabled="busy" @click="sendKey('K1_4')">MENU</n-button>
-              <n-button :disabled="busy" @click="sendKey('K2_4')">
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K1_4')">MENU</n-button>
+              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K2_4')">
                 <template #icon><n-icon><CaretUp /></n-icon></template>
                 UP
               </n-button>
-              <n-button secondary :disabled="busy" @click="sendKey('K4_1')">QUICK</n-button>
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K4_1')">QUICK</n-button>
             </div>
             <div class="row c3">
-              <n-button :disabled="busy" @click="sendKey('K1_2')">
+              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K1_2')">
                 <template #icon><n-icon><CaretBack /></n-icon></template>
                 LEFT
               </n-button>
-              <n-button type="info" secondary :disabled="busy" @click="sendKey('K2_2')">
+              <n-button type="info" secondary :disabled="busy && !keyQueueActive" @click="sendKey('K2_2')">
                 <template #icon><n-icon><RadioButtonOn /></n-icon></template>
                 ENT
               </n-button>
-              <n-button :disabled="busy" @click="sendKey('K3_2')">
+              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K3_2')">
                 <template #icon><n-icon><CaretForward /></n-icon></template>
                 RIGHT
               </n-button>
             </div>
             <div class="row c3">
-              <n-button secondary :disabled="busy" @click="sendKey('K3_4')">BACK</n-button>
-              <n-button :disabled="busy" @click="sendKey('K2_1')">
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K3_4')">BACK</n-button>
+              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K2_1')">
                 <template #icon><n-icon><CaretDown /></n-icon></template>
                 DOWN
               </n-button>
-              <n-button secondary :disabled="busy" @click="sendKey('K4_4')">MAIN / DUAL</n-button>
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K4_4')">MAIN / DUAL</n-button>
             </div>
             <div class="row c2">
-              <n-button secondary :disabled="busy" @click="sendKey('K1_1')">DR (K1·1)</n-button>
-              <n-button secondary :disabled="busy" @click="sendKey('K3_1')">V/M (K3·1)</n-button>
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K1_1')">DR (K1·1)</n-button>
+              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K3_1')">V/M (K3·1)</n-button>
             </div>
           </div>
 
           <n-text depth="3" class="hint">
-            点击按键注入脉冲（45 ms 按下 + 120 ms 释放渲染）；主屏未进入时请先点「+600 tick」。
+            点击按键注入按下 45 ms、释放 120 ms；处理期间连按会排队。主屏未进入时请先点「+600 tick」。
+            <span v-if="queuedKeyCount">排队中：{{ queuedKeyCount }} 键</span>
           </n-text>
         </n-card>
 
@@ -299,13 +302,17 @@ const statItems = computed(() => {
   gap: 8px;
 }
 .row.c2 {
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .row.c3 {
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .row.c4 {
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.keypad-group .row > :deep(.n-button) {
+  width: 100%;
+  min-width: 0;
 }
 .row.align {
   align-items: center;
