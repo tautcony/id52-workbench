@@ -1,37 +1,45 @@
-# ID-52E 1.27 简体中文汉化与固件虚拟机
+# Icom ID-52E 固件汉化工具链与 RX 虚拟机
 
-本工程做两件事，前者是目的，后者是验证手段：
+适用于 **Icom ID-52E（1.27 版官方固件）** 的简体中文界面本地化工具链，配套固件虚拟机进行界面渲染与交互验证。
 
-1. **界面汉化**——使用仓库内的官方 `52E127.dat`，在日文显示分支原位写入简体中文，产出可离线回读的 `verify-only` 包。菜单词表覆盖 440 个文本槽，独立菜单与弹窗另有 711 个文本槽，默认构建共写入 1151 处，并对写入结果逐条解码、测宽和检查字形。
-2. **固件虚拟机**——用纯 Python 复现主控 RX 的取指、内存与外设行为，把官方固件当被测程序跑起来，在没有实机的情况下核对汉化后的菜单渲染、文字测宽、字形和按键流程。
+> [!WARNING]
+> **实机刷写提示**：当前汉化固件已在内置虚拟机中完成渲染与交互验证，但**尚未在真实对讲机硬件上测试刷写、显示及恢复流程**。实机操作请自行评估风险。
 
-静态分析只用于理解固件的数据结构（容器、文本表、字库目录），服务于上面两件事：确定文案写在哪里、字形放在哪里、渲染是否一致。
+## 核心功能
 
-> **适用范围**：面向本人持有设备的官方固件做界面本地化与离线验证。仓库内 `52E127.dat` 保持原样不动；所有产物均为离线回读包，尚未做实机安装验证。
+- **固件界面汉化（`id52`）**：以原厂固件为输入，在日文显示分支原位写回简体中文译文与点阵字形，生成补丁镜像及离线回读校验包。内置词表覆盖 **1,377** 个可写文本槽，构建时自动执行字节回读、像素测宽与字形完整性校验。
+- **固件虚拟机（`id52-emu`）**：软件模拟主控 Renesas RX 的指令执行、内存总线、RTC 及关键外设，配合实时 Web 界面直接运行原厂或汉化固件，用于交互式调试菜单布局、按键流程与字形渲染。
 
-## 汉化：修改译文并构建
+---
 
-全量汉化使用两个 JSON 文件。
+## 快速开始
 
-| 文件 | 如何维护 |
-|---|---|
-| [原厂文案与地址清单](wordlists/id52e_127_menu_catalog.json) | 运行 `uv run --locked id52 catalog`，直接从 `52E127.dat` 重建。`japanese_texts` 按日文原文索引每个已提取的用处，记录菜单位置、指针在 `component1` 中的偏移、原文偏移、运行地址和槽位字节数。 |
-| [简体中文译文](wordlists/zh_cn_menu.json) | 手动编辑 `translations`。从清单的日文分支索引复制原文作为键，保留原有空格和标点，值填写中文。相同原文共用一条译文。空值或缺项会保留原文。 |
+本项目使用 [`uv`](https://github.com/astral-sh/uv) 管理 Python 依赖。以下所有命令均在仓库根目录执行。
 
-默认构建还读取 [独立菜单与弹窗词表](wordlists/zh_cn_ui.json)。键为 component1 偏移，每项保存日文原文和中文译文。分行提示可能共用句尾，请保留缩进和占位符。自定义 `--words` 文件只处理菜单清单。九宫格标签位于 component4 的 RGB565 位图中，由 [menu_tiles.py](tools/_id52/menu_tiles.py) 生成浅色、深色主题的普通及选中状态。字库优先复用三套字体都有的原厂汉字，`glyphs.json` 分别记录 `stock_mapping` 和新增字形的 `mapping`。
-
-例如在 `japanese_texts` 中查找 `ディスプレイ設定`，可看到页头 `0xffe5508c` 和入口 `0xffe5509e`，两处共用「显示设置」这条译文。`slot_bytes` 包含结尾的 NUL，菜单正文区的宽度上限为 296 px。
-
-清单用 `ascii_only` 标记原文是否只含 ASCII，用 `shared_with_english` 标记槽位是否与英文分支共用。翻译取舍由词表决定，共用槽位保留原文以免改动英文界面。
-
-从仓库根目录执行。uv 管理项目环境，[uv.lock](uv.lock) 锁定 Pillow 12.3.0。
+### 1. 安装依赖并构建汉化包
 
 ```sh
 uv sync --locked
 uv run --locked id52 build --verify
 ```
 
-用日文 EEPROM 在模拟器中查看完整中文菜单。ROM 和外部字库要同时选用 `build/zh/menu/` 下的产物。
+构建流程会自动从 `52E127.dat` 提取原厂文案清单并与 `wordlists/id52e_127_menu_catalog.json` 核对，随后按偏移写回中文译文、注入缺失汉字字形、重绘九宫格主菜单标签，并执行回读测宽校验。
+
+构建产物默认输出至 `build/zh/`：
+
+| 产物路径 | 说明 |
+|---|---|
+| `menu_catalog.json` | 当次构建提取的原厂文案与偏移清单 |
+| `menu/component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
+| `menu/component4.patched.bin` | 注入新增汉字字形与九宫格位图后的外部资源镜像 |
+| `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
+| `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
+| `menu/glyphs.json` | 复用的原厂汉字（`stock_mapping`）与新增光栅化字形（`mapping`）映射 |
+| `menu/52E127-zh-full-verify-only.dat` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
+
+### 2. 在虚拟机中运行汉化界面
+
+指定日文 EEPROM 镜像，并将 ROM 与外部资源同时指向 `build/zh/menu/` 下的补丁产物：
 
 ```sh
 ./emu.sh --eeprom 52_JPN_250909.icf \
@@ -39,94 +47,87 @@ uv run --locked id52 build --verify
   --ext build/zh/menu/component4.patched.bin
 ```
 
-构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。
-
-| 产物 | 用途 |
-|---|---|
-| `build/zh/menu_catalog.json` | 当次构建提取的原厂清单 |
-| `build/zh/menu/wordlist.md` | 逐条复核固件地址、原文、译文和写回状态 |
-| `build/zh/menu/build.json`、`verify.json` | 写回槽位、跳过原因、回读与测宽明细 |
-| `build/zh/menu/glyphs.json` | 汉字码位及字体 0、3、4 的字形记录 |
-| `build/zh/menu/52E127-zh-full-verify-only.dat` | 离线回读包 |
-
-## 更新路径的离线模拟
-
-```sh
-uv run --locked id52 update package
-uv run --locked id52 update audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
-```
-
-`update package` 生成候选 DAT 和同名 JSON 报告。`update audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的比对基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。这两步只在内存模型里推演设备更新程序的选择逻辑，实机更新、显示和恢复待验证。
-
-## 渲染校验：单页预览与对照
-
-单页预览会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并把固件的文字绘制路径跑一遍，与实际像素比对。完整的单页预览流程使用 Ghidra PCode，需要 RX 处理器模块、 `analyzeHeadless`（在 PATH 中，或用 `GHIDRA` 指定路径）与 JDK 21。
-
-- `zh_cn_display.json` 是 Display 首屏的固定验证样本，记录页头、父菜单入口和六个条目的指针位置，以及用于写回与测宽测试的期望译文。[Display 单页验证样本](wordlists/zh_cn_display.json)
-- `time_set_reference.json` 是 TIME SET 原厂截图的比对基准，记录截图来源、原厂文本指针、行位置和选中区域。`screenshot check` 用这些信息验证共用菜单渲染的布局和像素。[TIME SET 截图基准](wordlists/time_set_reference.json)
-
-日常全量翻译通过 `zh_cn_menu.json` 维护。上述两个文件供单页预览和回归测试使用。
-
-```sh
-uv run --locked id52 preview
-```
-
-`pyproject.toml` 只注册两个命令。用 `uv run id52 --help` 查看固件工具，用 `uv run id52-emu --help` 查看模拟器。子命令也支持 `--help`。
-
-| 功能 | 命令 |
-| --- | --- |
-| 检查更新、生成候选包、复核安装和回滚 | `id52 update check`、`package`、`audit` |
-| 截图核对、字体匹配 | `id52 screenshot check`、`match-font` |
-| 测宽、绘制字形或整行文字 | `id52 text measure-width`、`render-glyphs`、`render-lines` |
-| 反汇编 RX 固件 | `id52 disasm` |
-| 启动交互式固件界面 | `id52-emu` |
-
-固件工具位于 `tools/_id52/`，虚拟机位于 `emu/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
-
-离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
-
-当前结果见[验证报告](REPORT.md)。解包、打包与补充复现命令见[汉化与虚拟机操作手册](docs/ID52-固件汉化与虚拟机-操作手册.md)。
-
-## 虚拟机：RX 指令执行与界面模拟
-
-界面相关的结果最终都落到「固件到底算了什么」，因此本工程自带一套 RX 虚拟机：`emu/` 提供 CPU、内存总线、函数级 Hook 和实时 UI 控制台，默认从复位入口跑官方固件，跳过外设等待后进入菜单主循环。
-
-### 首次运行：生成 build/127/component1.bin
-
-在仓库根目录执行以下命令，解包仓库自带的原厂固件 `52E127.dat`。只运行原厂固件时，无需先构建汉化包。
+如果只想体验或调试**原厂固件**，可先解包生成默认镜像再启动模拟器：
 
 ```sh
 uv run --locked id52 unpack 52E127.dat build/127
+./emu.sh --eeprom 52_JPN_250909.icf
 ```
 
-命令会创建 `build/127/` 并生成模拟器默认加载的两个文件：
+> **运行环境说明**：`./emu.sh` 默认调用 **PyPy 3.11** 运行 `id52-emu`。可通过 `--python 3.12` 切换为 CPython，更多参数见 `./emu.sh --help`。
 
-- `build/127/component1.bin`：RX 主控程序，供模拟器取指和反汇编使用。
-- `build/127/component4.bin`：外部 Flash 镜像，包含字库等资源。
+---
 
-同一版本的固件只需解包一次。清理 `build/` 后，重新执行上述命令即可。
+## 汉化原理与译文维护
 
-### 启动模拟器
+全量汉化由两份核心 JSON 文件协同控制：
 
-```sh
-./emu.sh --eeprom 52_JPN_250909.icf       # 默认使用 PyPy 3.11
-./emu.sh --python 3.12 --no-browser       # 选择 CPython，关闭自动打开浏览器
-./emu.sh --help                           # 查看界面参数
+- **[wordlists/id52e_127_menu_catalog.json](wordlists/id52e_127_menu_catalog.json)（自动提取）**  
+  运行 `uv run --locked id52 catalog` 从 `52E127.dat` 生成。记录页面（`pages`）、设置项（`items`）、选项（`options`）及独立界面/弹窗文案（`ui_strings`），并在 `japanese_texts` 中索引每条日文原文的出现位置、指针偏移、`text_offset`、运行地址与可用字节数（`slot_bytes`，含结尾 `NUL`）。
+- **[wordlists/zh_cn_menu.json](wordlists/zh_cn_menu.json)（人工维护）**  
+  编辑 `translations` 字段（schema：`id52-zh-menu-v2`）。以 `component1` 的十六进制偏移为键、值为 `[原文, 译文]`，支持同一日文词在不同语境下独立翻译。译文留空或缺失时自动回退为日文原文；若存在重复键或未收录偏移，构建时会直接报错拦截。
+
+### 关键约束与处理机制
+
+- **英文分支隔离**：清单通过 `ascii_only` 与 `shared_with_english` 标记中英文共用槽位，构建时自动跳过这些槽位，确保英文界面保持字节级原样。
+- **字库复用与动态注入**：菜单正文区最大显示宽度为 `296 px`。构建时优先复用字体 0、3、4 共有的原厂汉字（`stock_mapping`），缺失汉字通过 `NotoSansSC-Regular.otf` 光栅化后追加写入 `component4`（`mapping`）。
+- **九宫格主菜单重绘**：由 [menu_tiles.py](tools/_id52/menu_tiles.py) 生成浅色与深色主题下的普通/选中态 RGB565 位图，直接替换 `component4` 中对应的图像资源槽位。
+
+---
+
+## 项目结构
+
+```text
+.
+├── emu/                        # Python RX 固件虚拟机（CLI: id52-emu）
+│   ├── cpu.py / rxops.py       # RXv1/v2/v3（大端 MDE=0）指令解码与执行
+│   ├── memory.py / rtc.py      # 内存总线映射与节拍驱动日历时钟
+│   ├── hooks.py                # 函数级 Hook 与 CC-RX ABI 辅助
+│   ├── stream.py / ui_server.py# WebSocket 帧缓冲推流与本地 HTTP 服务
+│   └── web/ & dist/            # Web 控制台前端源码与构建产物
+├── tools/
+│   ├── _id52/                  # 固件解包、汉化构建与校验工具集（CLI: id52）
+│   │   ├── display/            # 菜单坐标布局（layout）与原厂 SET 菜单渲染模拟
+│   │   └── research/           # 像素写入验证、PCode 渲染对照与手册截图比对
+│   └── analysis/               # 可选的 Ghidra analyzeHeadless 离线分析脚本
+├── wordlists/                  # 原厂文案清单、简体中文译文词表与截图比对基准
+├── tests/                      # 单元测试与渲染回归测试
+└── docs/                       # 操作手册、虚拟机设计文档与逆向分析笔记
 ```
 
-`emu.sh` 通过 uv 在隔离环境中运行所选命令，首次使用可能需要下载解释器和依赖。PyPy 启动 UI 时先用一次性会话运行 600 tick 预热 JIT，再用原始 EEPROM 新建正式会话。每 tick 的指令预算为 10,000 步。控制台的模拟时间与执行耗时之比达到 1 即表示解释器跟得上实时。浏览器渲染和请求间隔也会影响界面实际速度。
+---
 
-### 字形验证与反汇编
+## CLI 常用命令与进阶验证
 
-```sh
-uv run id52 disasm 0xFFE00A84 0xFFE00B25
-uv run id52 text render-glyphs --backend emu
-uv run id52 text render-glyphs --backend ghidra
-```
+[pyproject.toml](pyproject.toml) 注册了 `id52` 与 `id52-emu` 两个入口命令，均可通过 `uv run --locked <命令> --help` 查看完整参数：
 
-两种后端都可从中文组件和补丁记录生成字形清单。默认的 `ghidra` 后端验证像素后生成小端参考帧 `build/p1_render/text.bin`。选用 `emu` 可直接调用 RX 模拟器，无需 Ghidra。它输出大端帧 `build/p1_render/emu_text.bin`，发现参考帧时自动换序比对。可用 `--spec` 复用已有清单，用 `--compare` 指定参考帧。
+| 用途 | 命令 |
+|---|---|
+| 全量汉化构建与回读校验 | `id52 build --verify` |
+| 从原厂固件提取文案与偏移清单 | `id52 catalog` |
+| 固件解包 / 装包与 DAT 容器检查 | `id52 unpack` / `id52 pack` / `id52 dat` |
+| Display 单页预览（含对照图） | `id52 preview` |
+| 官方手册截图核对与字体匹配 | `id52 screenshot check` / `id52 screenshot match-font` |
+| 文字测宽、字形与行绘制验证 | `id52 text measure-width` / `render-glyphs` / `render-lines` |
+| RX 固件反汇编 | `id52 disasm` |
+| 模拟 Bank 1 更新选择与回滚 | `id52 update check` |
+| 启动交互式固件虚拟机 | `id52-emu`（或 `./emu.sh`） |
 
-`build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 作为外部基准，逐条比对虚拟机实际执行过的指令（长度 + 助记符）。基准工具怎么编、比对口径与据此修正的 5 处解码错误见
-[RX 解码器对照校验](docs/evidence/rx-decode-audit.md)。
+### 进阶验证与测试
 
-虚拟机侧的任务表布局、调度扫描范围与开机轮询阻塞点见 [RTOS 任务模型](docs/evidence/rtos-task-model.md)，整体方案见 [UI 虚拟机设计方案](docs/ui-emulator-plan.md)。
+- **Display 单页与截图基准**：[zh_cn_display.json](wordlists/zh_cn_display.json) 与 [time_set_reference.json](wordlists/time_set_reference.json) 分别用于 Display 首屏写回测试与 TIME SET 官方截图比对。运行完整 `id52 preview`（Ghidra PCode 路径）需预先配置 RX 处理器模块、`analyzeHeadless`（位于 `PATH` 中或通过 `GHIDRA` 环境变量指定）及 JDK 21。
+- **双后端字形渲染对照**：`id52 text render-glyphs --backend emu` 可直接调用内置虚拟机生成大端帧 `build/p1_render/emu_text.bin`（无需依赖 Ghidra）；`--backend ghidra` 则生成小端参考帧 `build/p1_render/text.bin`。当参考帧存在时，`emu` 后端会自动执行字节序转换并比对一致性。
+- **指令解码交叉校验**：`build/verify-disasm.py` 支持调用 `rx-elf-objdump` 逐条核对虚拟机执行过的指令长度与助记符，详细审计记录见 [docs/evidence/rx-decode-audit.md](docs/evidence/rx-decode-audit.md)。
+- **运行测试套件**：
+  ```sh
+  uv run --locked python -m unittest discover -s tests
+  ```
+  *注：部分依赖单页预览产物（如 `build/zh/component4.patched.bin`）或官方手册截图的测试用例，在缺少对应前置文件时会自动跳过。*
+
+---
+
+## 相关文档
+
+- [汉化与虚拟机操作手册](docs/ID52-固件汉化与虚拟机-操作手册.md) — 完整操作流程与复现命令
+- [UI 虚拟机设计方案](docs/ui-emulator-plan.md) — 虚拟机架构与外设模拟说明
+- [RTOS 任务模型](docs/evidence/rtos-task-model.md) — 固件任务调度逆向分析记录
