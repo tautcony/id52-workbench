@@ -26,7 +26,7 @@ class BuildError(RuntimeError):
     pass
 
 
-def load_translations(path: Path) -> dict[str, str]:
+def load_translations(path: Path) -> dict[str, str | tuple[str, str]]:
     def unique_keys(pairs):
         result = {}
         for key, value in pairs:
@@ -39,20 +39,30 @@ def load_translations(path: Path) -> dict[str, str]:
     table = data.get("translations") if isinstance(data, dict) else None
     if not isinstance(table, dict):
         raise BuildError(f"{path} 缺少 translations 字典")
+    parsed: dict[str, str | tuple[str, str]] = {}
     for key, value in table.items():
-        if not isinstance(key, str) or not isinstance(value, str):
-            raise BuildError(f"{path} 的 translations 必须是字符串到字符串")
-    return table
+        if not isinstance(key, str):
+            raise BuildError(f"{path} 的 translations 键必须是字符串")
+        if isinstance(value, str):
+            parsed[key] = value
+        elif isinstance(value, list) and len(value) == 2 and all(isinstance(v, str) for v in value):
+            parsed[key] = (value[0], value[1])
+        else:
+            raise BuildError(f"{path} 的 translations 值必须是译文字符串或 [原文, 译文]：{key!r}")
+    return parsed
 
 
-def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, dict]:
-    """按偏移合并写回目标，因为同一字符串可由多处菜单引用。"""
+def collect_targets(catalog: dict,
+                    translations: dict[str, str | tuple[str, str]]) -> dict[int, dict]:
+    """按偏移合并写回目标，支持按地址 [原文, 译文] 与按原文键两种格式。"""
     sources = catalog.get("japanese_texts")
     if sources is None:
         sources = catalog_tool.index_japanese_texts(catalog)
-    unknown = translations.keys() - sources.keys()
-    if unknown:
-        raise BuildError("原厂清单未收录的译文键：" + "、".join(map(repr, sorted(unknown))))
+    by_offset: dict[int, tuple[str, dict]] = {}
+    for source, slots in sources.items():
+        for slot in slots:
+            by_offset[int(slot["text_offset"], 16)] = (source, slot)
+
     targets: dict[int, dict] = {}
 
     def add(offset: int, size: int, zh: str, ref: dict, icon: int) -> None:
@@ -68,7 +78,23 @@ def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, di
                 f"{record['zh']!r} / {zh!r}（{record['refs'][0]['where']} 与 {ref['where']}）")
         record["refs"].append(ref)
 
-    for source, zh in translations.items():
+    for key, value in translations.items():
+        if isinstance(value, tuple):
+            expected_jp, zh = value
+            offset = int(key, 16)
+            entry = by_offset.get(offset)
+            if entry is None or entry[0] != expected_jp:
+                raise BuildError(f"原厂清单未收录或原文不符：{key} ({expected_jp!r})")
+            source, slot = entry
+            if slot["shared_with_english"] or not zh or zh == source:
+                continue
+            add(offset, slot["slot_bytes"], zh,
+                {"where": slot["where"], "jp": source, "en": slot["en"]}, slot["icon_prefix_bytes"])
+            continue
+
+        source, zh = key, value
+        if source not in sources:
+            raise BuildError(f"原厂清单未收录的译文键：{source!r}")
         if not zh or zh == source:
             continue
         for slot in sources[source]:
@@ -77,22 +103,6 @@ def collect_targets(catalog: dict, translations: dict[str, str]) -> dict[int, di
             add(int(slot["text_offset"], 16), slot["slot_bytes"], zh,
                 {"where": slot["where"], "jp": source, "en": slot["en"]}, slot["icon_prefix_bytes"])
 
-    return targets
-
-
-UI_WORDS = ROOT / "wordlists/zh_cn_ui.json"
-
-
-def ui_targets(component1: bytes) -> dict[int, dict]:
-    """独立菜单和弹窗按地址区分同名字符串及分行片段。"""
-    targets = {}
-    for key, (jp, zh) in json.loads(UI_WORDS.read_text(encoding="utf-8")).items():
-        offset = int(key, 16)
-        raw = jp.encode("cp932") + b"\0"
-        if not jp or not zh or not component1.startswith(raw, offset) or offset in targets:
-            raise BuildError(f"扩展文案与原厂地址不符：{key}")
-        targets[offset] = {"offset": offset, "string_start": offset, "size": len(raw),
-                           "zh": zh, "refs": [{"where": "ui", "jp": jp, "en": ""}]}
     return targets
 
 
@@ -341,16 +351,13 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
         check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
     translations = load_translations(words)
     targets = collect_targets(catalog, translations)
-    extra = ui_targets(component1) if words.resolve() == ROOT / "wordlists/zh_cn_menu.json" else {}
-    if targets.keys() & extra.keys():
-        raise BuildError("独立文案与菜单目标重复")
-    targets.update(extra)
+    render_tiles = words.resolve() == ROOT / "wordlists/zh_cn_menu.json"
     if catalog_path is None:
         generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
     texts = sorted({record["zh"] for record in targets.values()})
-    if extra:
+    if render_tiles:
         texts.extend(label for label in menu_tiles.LABELS if label)
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
 
@@ -366,7 +373,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
 
     glyphs["stock_mapping"] = {c: hex(code) for c, code in stock_mapping.items()}
     mapping.update(stock_mapping)
-    if extra:
+    if render_tiles:
         patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
     patched_c1 = bytearray(component1)
     written, skipped = apply_patches(patched_c1, targets, mapping)
@@ -398,7 +405,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     report = {
         "schema": "id52-zh-full-build-v1",
         "source": catalog["source"],
-        "wordlist": {"file": str(words), "entries": len(translations), "ui_slots": len(extra)},
+        "wordlist": {"file": str(words), "entries": len(translations)},
         "targets": len(targets),
         "written": len(written),
         "skipped": len(skipped),

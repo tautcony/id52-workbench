@@ -116,8 +116,9 @@ class MenuCatalogTests(unittest.TestCase):
         for option in self.options:
             if option["lang"] == "jp":
                 needed.add(option["text"])
+        translated_jps = {v[0] if isinstance(v, tuple) else k for k, v in self.translations.items()}
         missing = sorted(text for text in needed
-                         if has_kana(text) and text not in self.translations)
+                         if has_kana(text) and text not in translated_jps)
         # 方位角与坐标模板使用半角 ﾟ 作为拼接符。
         self.assertEqual(missing, ["135ﾟSE", "180ﾟS", "225ﾟSW", "270ﾟW", "315ﾟNW",
                                    "360ﾟN", "45ﾟNE", "90ﾟE", "ddd.ddddﾟ",
@@ -173,14 +174,13 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertGreaterEqual(len(shared), len(hanzi))
 
     def test_ui_slots_include_return_prompts_and_active_log(self):
-        extra = menu.ui_targets(self.main)
-        self.assertFalse(extra.keys() & self.targets.keys())
         for offset, label in {0x5b9c4: "是", 0x5b9c9: "否", 0x5b9dd: "确认取消编辑",
                               0x5e4c1: "以下功能正在运行", 0x5e4eb: "  通联日志",
-                              0x54485: "语音发送"}.items():
-            self.assertEqual(extra[offset]["zh"], label)
+                              0x54485: "语音发送", 0x59a84: "小时",
+                              0x5b5c0: "时间"}.items():
+            self.assertEqual(self.targets[offset]["zh"], label)
         fonts = [f for f in core.read_fonts(self.main, self.nor) if f["index"] in menu.TARGET_FONTS]
-        labels = [r["zh"] for r in extra.values()] + list(filter(None, menu_tiles.LABELS))
+        labels = [r["zh"] for r in self.targets.values()] + list(filter(None, menu_tiles.LABELS))
         chars = sorted({c for label in labels for c in label if proto.is_hanzi(c)})
         stock = menu.stock_codes(chars, fonts, self.nor)
         injected = sorted(set(chars) - stock.keys())
@@ -189,12 +189,12 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertLessEqual(len(injected), len(available))
         mapping = stock | dict(zip(injected, available))
         patched = bytearray(self.main)
-        written, skipped = menu.apply_patches(patched, extra, mapping)
-        self.assertEqual(skipped, [])
-        self.assertEqual(len(written), len(extra))
-        for offset, record in extra.items():
+        written, _ = menu.apply_patches(patched, self.targets, mapping)
+        written_offsets = {int(item["offset"], 16) for item in written}
+        for offset in (0x5b9c4, 0x5b9c9, 0x5b9dd, 0x5e4c1, 0x5e4eb, 0x54485):
+            self.assertIn(offset, written_offsets)
             raw = bytes(patched[offset:patched.index(0, offset)])
-            self.assertEqual(proto.decode_text(raw, mapping), record["zh"])
+            self.assertEqual(proto.decode_text(raw, mapping), self.targets[offset]["zh"])
 
     def test_menu_tiles_preserve_english_gps_and_selection_frame(self):
         font = core.read_fonts(self.main, self.nor)[3]
@@ -231,16 +231,19 @@ class MenuCatalogTests(unittest.TestCase):
 class WordlistFileTests(unittest.TestCase):
     def test_schema_and_string_types(self):
         data = json.loads(WORDS.read_text(encoding="utf-8"))
-        self.assertEqual(data["schema"], "id52-zh-menu-v1")
+        self.assertEqual(data["schema"], "id52-zh-menu-v2")
         self.assertIn("glossary", data)
         for key, value in data["translations"].items():
             self.assertIsInstance(key, str)
-            self.assertIsInstance(value, str)
+            self.assertIsInstance(value, list)
+            self.assertEqual(len(value), 2)
+            self.assertTrue(all(isinstance(item, str) for item in value))
 
     def test_translations_are_chinese_or_latin_only(self):
         data = json.loads(WORDS.read_text(encoding="utf-8"))
         for key, value in data["translations"].items():
-            self.assertFalse(has_kana(value), f"{key} 的译文仍含假名：{value}")
+            zh = value[1] if isinstance(value, list) else value
+            self.assertFalse(has_kana(zh), f"{key} 的译文仍含假名：{zh}")
 
     def test_duplicate_translation_keys_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
