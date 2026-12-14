@@ -11,6 +11,7 @@ anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 from __future__ import annotations
 
 from .memory import MemoryBus
+from .rxops import EXT_ALU
 
 CC = ("EQ", "NE", "GEU", "LTU", "GTU", "LEU", "PZ", "N",
       "GE", "LT", "GT", "LE", "O", "NO", "", "")
@@ -73,9 +74,9 @@ class RxDisassembler:
         if ld == 0:
             return f"[R{reg}]", 0
         if ld == 1:
-            return f"{_s8(self.f8(pos)) * scale}[R{reg}]", 1
+            return f"{self.f8(pos) * scale}[R{reg}]", 1
         if ld == 2:
-            return f"{_s16(self.le16(pos)) * scale}[R{reg}]", 2
+            return f"{self.le16(pos) * scale}[R{reg}]", 2
         return f"R{reg}", 0
 
     # -- main decoder -----------------------------------------------------
@@ -174,13 +175,14 @@ class RxDisassembler:
         mi, subop, ld = (b1 >> 6) & 3, (b1 >> 2) & 0xF, b1 & 3
         sz = (SZNAME[2] if mi == 2 else ("UW" if mi == 3 else SZNAME[mi]))
         rs, rd = (b2 >> 4) & 0xF, b2 & 0xF
-        if subop == 0x8:  # XCHG
-            b3 = self.f8(pc + 3)
-            rs, rd = (b3 >> 4) & 0xF, b3 & 0xF
-            if ld == 3:
-                return f"XCHG R{rs}, R{rd}", 4
-            ea, n = self.ea(pc + 4, ld, rs, 1 << mi if mi < 3 else 2)
-            return f"XCHG {ea}, R{rd}", 4 + n
+        if subop == 0x8:
+            regs = self.f8(pc + 3)
+            rs, rd = regs >> 4, regs & 15
+            ea, n = self.ea(pc + 4, ld, rs, (1, 2, 4, 2)[mi])
+            if b2 not in EXT_ALU or (b2 == 2 and mi != 2):
+                return f".byte 0x06, 0x{b1:02X}, 0x{b2:02X}, 0x{regs:02X}", 4 + n
+            suffix = "" if ld == 3 else f".{sz}"
+            return f"{EXT_ALU[b2]} {ea}{suffix}, R{rd}", 4 + n
         if ld == 3:
             return f"{ALU.get(subop, '?')}.{sz} R{rs}, R{rd}", 3
         ea, n = self.ea(pc + 3, ld, rs, 1 << mi if mi < 3 else 2)
@@ -328,21 +330,20 @@ class RxDisassembler:
         rs, rd = (b2 >> 4) & 0xF, b2 & 0xF
         if ld == 3:
             ea, n = f"R{rs}", 0
-        elif 0x04 <= subop <= 0x0D:
+        elif subop in EXT_ALU:
             ea, n = self.ea(pc + 3, ld, rs, 1)
+            ea += ".UB"
         else:
             ea, n = self.ea(pc + 3, ld, rs, 4)
-        direct = {0x03: "SBB", 0x07: "NEG", 0x0B: "ADC", 0x0F: "ABS"}
-        if b1 in direct:
-            return f"{direct[b1]} {ea}, R{rd}", 3 + n
-        names = {0x04: "MAX", 0x05: "MIN", 0x06: "EMUL", 0x07: "EMULU", 0x08: "DIV",
-                 0x09: "DIVU", 0x0C: "TST", 0x0D: "XOR", 0x0E: "NOT", 0x10: "XCHG",
-                 0x12: "STZ", 0x13: "STNZ", 0x18: "BSET", 0x19: "BCLR", 0x1A: "BTST",
-                 0x1B: "BNOT"}
-        if subop in names:
-            if subop in (0x18, 0x19, 0x1A, 0x1B) and ld != 3:
-                ea, n = self.ea(pc + 3, ld, rd, 1)
-            return f"{names[subop]} {ea}, R{rd}", 3 + n
+        if 0x18 <= subop <= 0x1B:
+            name = ("BSET", "BCLR", "BTST", "BNOT")[subop - 0x18]
+            dest, n = self.ea(pc + 3, ld, rs, 1)
+            return f"{name} R{rd}, {dest}", 3 + n
+        if subop in EXT_ALU and (ld == 3 or subop not in (0, 2)):
+            return f"{EXT_ALU[subop]} {ea}, R{rd}", 3 + n
+        names = {0x07: "NEG", 0x0F: "ABS", 0x3B: "NOT", 0x4B: "STZ", 0x4F: "STNZ"}
+        if b1 in names:
+            return f"{names[b1]} {ea}, R{rd}", 3 + n
         if 0xD0 <= b1 <= 0xDB:  # SCCnd.B/W/L dsp[Rd] / [Rd] / Rd
             sz = (b1 >> 2) & 3
             ld2 = b1 & 3
@@ -352,9 +353,9 @@ class RxDisassembler:
             ea, n = self.ea(pc + 3, ld2, dest, 1 << sz)
             return f"SC{CC[cc]}.{SZNAME[sz]} {ea}", 3 + n
         if 0x38 <= subop <= 0x3F:
-            return f"BM{CC[b2 & 0xF]}.{subop & 7:X} {ea}", 3 + n
-        if b1 == 0x57:  # UTOF
-            return f"UTOF {ea}, R{rd}", 3 + n
+            dest, n = self.ea(pc + 3, ld, rs, 1)
+            name = "BNOT" if rd == 15 else f"BM{CC[rd]}"
+            return f"{name} #0x{subop & 7:X}, {dest}", 3 + n
         if subop in (0x21, 0x22, 0x23, 0x24, 0x25, 0x29):
             fname = {0x21: "FCMP", 0x22: "FADD", 0x23: "FMUL", 0x24: "FDIV",
                      0x25: "FTOI", 0x29: "FTOU"}[subop]
