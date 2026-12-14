@@ -1,0 +1,490 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ID-52 固件 UI 实时仿真</title>
+<style>
+  :root {
+    --bg: #0f131a;
+    --panel: #171d27;
+    --panel-2: #1c2432;
+    --border: #2a3446;
+    --text: #e6ecf5;
+    --muted: #8b9bb4;
+    --accent: #4c8dff;
+    --accent-hover: #649dff;
+    --ok: #2ecc71;
+    --warn: #f1c40f;
+    --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 20px;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    line-height: 1.45;
+  }
+  .shell { max-width: 1020px; margin: 0 auto; }
+  .topbar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 16px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar h1 { margin: 0; font-size: 18px; font-weight: 600; letter-spacing: .2px; }
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.run { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .dot.idle { background: var(--warn); }
+  .dot.bad { background: var(--bad); }
+
+  .workspace {
+    display: grid;
+    grid-template-columns: 360px 1fr;
+    gap: 18px;
+    align-items: start;
+  }
+  @media (max-width: 820px) { .workspace { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 14px;
+    margin-bottom: 14px;
+  }
+  .card:last-child { margin-bottom: 0; }
+  .card-title {
+    margin: 0 0 10px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: .7px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  /* 机身区：侧键 + 屏幕 + 前面板按键 */
+  .radio-body {
+    background: linear-gradient(180deg, #1b2230 0%, #141923 100%);
+    border: 1px solid #313d52;
+    border-radius: 14px;
+    padding: 14px;
+  }
+  .side-bar {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .bezel {
+    background: #07090d;
+    border: 2px solid #2e384b;
+    border-radius: 8px;
+    padding: 6px;
+    box-shadow: inset 0 0 0 1px #000;
+  }
+  .screen {
+    width: 100%;
+    aspect-ratio: 320 / 280;
+    display: block;
+    background: #000;
+    border-radius: 4px;
+    image-rendering: pixelated;
+  }
+
+  .keypad-group { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .row { display: grid; gap: 8px; }
+  .row.c2 { grid-template-columns: 1fr 1fr; }
+  .row.c3 { grid-template-columns: repeat(3, 1fr); }
+  .row.c4 { grid-template-columns: repeat(4, 1fr); }
+  .row.align { align-items: center; }
+
+  button, select, input[type=number] {
+    font: inherit;
+    font-size: 13px;
+    color: var(--text);
+    background: #232c3c;
+    border: 1px solid #344156;
+    border-radius: 8px;
+    padding: 8px 10px;
+  }
+  button {
+    cursor: pointer;
+    font-weight: 500;
+    transition: background .12s, border-color .12s, transform .05s;
+  }
+  button:hover:not(:disabled) { background: #2c374b; border-color: #4a5b78; }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.primary:hover:not(:disabled) { background: var(--accent-hover); }
+  button.primary.running { background: #2d7a53; border-color: #2d7a53; }
+  button.key-ptt { background: #4a2328; border-color: #70343c; color: #ffd7db; }
+  button.key-ptt:hover:not(:disabled) { background: #5e2c33; }
+  button.key-ent { background: #263959; border-color: #3d5d91; font-weight: 600; }
+  button.key-fn { background: #1e2634; border-color: #303c52; }
+
+  .stat {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px 14px;
+    font-size: 13px;
+  }
+  .stat-item {
+    background: var(--panel-2);
+    border: 1px solid #252f42;
+    border-radius: 8px;
+    padding: 7px 10px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+  .stat-item .k { color: var(--muted); font-size: 12px; }
+  .stat-item .v { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; text-align: right; }
+  .stat-item.highlight { border-color: #365180; background: #182336; }
+  .stat-item.highlight .v { color: #8ab4ff; font-weight: 600; }
+
+  .ctrl-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--muted); }
+  .ctrl-label select { flex: 1; }
+  .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+  .hint { font-size: 11.5px; color: var(--muted); margin-top: 8px; }
+  .note { font-size: 12px; color: var(--bad); margin-top: 8px; min-height: 16px; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <h1>ICOM ID-52 固件 UI 实时仿真控制台</h1>
+    <div class="badge"><span class="dot" id="dot"></span><span id="statusBadge">连接中…</span></div>
+  </div>
+
+  <div class="workspace">
+    <!-- 左列：机身屏幕 + 物理按键 -->
+    <div class="radio-body">
+      <div class="side-bar">
+        <button class="key-fn" onclick="sendKey('K0_1')">侧键 SQL / MONI</button>
+        <button class="key-ptt" onclick="sendKey('K0_8')">侧键 PTT</button>
+      </div>
+      <div class="bezel">
+        <img id="screen" class="screen" width="320" height="280" src="/api/frame.png" alt="ID-52 LCD">
+      </div>
+      <div class="keypad-group">
+        <div class="row c3">
+          <button class="key-fn" onclick="sendKey('K1_4')">MENU</button>
+          <button onclick="sendKey('K2_4')">▲ UP</button>
+          <button class="key-fn" onclick="sendKey('K4_1')">QUICK</button>
+        </div>
+        <div class="row c3">
+          <button onclick="sendKey('K1_2')">◀ LEFT</button>
+          <button class="key-ent" onclick="sendKey('K2_2')">● ENT</button>
+          <button onclick="sendKey('K3_2')">▶ RIGHT</button>
+        </div>
+        <div class="row c3">
+          <button class="key-fn" onclick="sendKey('K3_4')">BACK</button>
+          <button onclick="sendKey('K2_1')">▼ DOWN</button>
+          <button class="key-fn" onclick="sendKey('K4_4')">MAIN / DUAL</button>
+        </div>
+        <div class="row c2">
+          <button class="key-fn" onclick="sendKey('K1_1')">DR (K1·1)</button>
+          <button class="key-fn" onclick="sendKey('K3_1')">V/M (K3·1)</button>
+        </div>
+      </div>
+      <div class="hint">点击按键注入脉冲（45 ms 按下 + 120 ms 释放渲染）；主屏未进入时请先点「600 tick ×2」。</div>
+    </div>
+
+    <!-- 右列：运行控制 + 仿真状态与时间比值 -->
+    <div>
+      <div class="card">
+        <h2 class="card-title"><span>运行控制</span><span style="font-weight:400;text-transform:none">Space 启停 · → 单步 · R 复位</span></h2>
+        <div class="row c4">
+          <button id="run" class="primary" onclick="toggleRun()">▶ 连续运行</button>
+          <button onclick="tick(600)">+600 tick</button>
+          <button onclick="tick(60)">+60 tick</button>
+          <button onclick="doReset()">复位</button>
+        </div>
+        <div class="row c3 align" style="margin-top:10px">
+          <label class="ctrl-label">每轮
+            <select id="chunk" aria-label="每轮 tick 数">
+              <option value="1">1 tick</option>
+              <option value="2">2 tick</option>
+              <option value="5" selected>5 tick</option>
+              <option value="10">10 tick</option>
+            </select>
+          </label>
+          <label class="ctrl-label">刷新
+            <select id="interval" onchange="schedulePoll()" aria-label="刷新频率">
+              <option value="120">~8 fps</option>
+              <option value="250" selected>4 fps</option>
+              <option value="500">2 fps</option>
+              <option value="1000">1 fps</option>
+            </select>
+          </label>
+          <label class="switch"><input type="checkbox" id="auto" checked onchange="schedulePoll()"> 自动刷屏</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">仿真状态 &amp; 时间比值</h2>
+        <div class="stat" id="stats">连接中…</div>
+        <div class="note" id="note"></div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">调试 · 单步裸跑（不注中断）</h2>
+        <div class="row c2">
+          <input id="raw" type="number" min="1" max="5000000" value="50000" aria-label="裸跑指令数">
+          <button onclick="rawStep()">执行指令</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let lastSeq = -1;
+let running = false;
+let busy = false;
+let runTimer = null;
+let pollTimer = null;
+let prevSteps = 0;
+let prevAt = 0;
+let speed = 0;
+let primed = false;
+let lastFrameAt = 0;
+
+const fmt = (n) => Number(n).toLocaleString('en-US');
+const item = (k, v, cls = '') =>
+  `<div class="stat-item ${cls}"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+
+function statusOf(s) {
+  if (running) return ['运行中', 'run'];
+  if (s.status.startsWith('trap')) return [s.status, 'bad'];
+  if (s.status === 'max_steps') return ['已暂停', 'idle'];
+  if (s.status === 'breakpoint') return ['断点', 'idle'];
+  if (s.status === 'init') return ['已复位', 'idle'];
+  return [s.status, ''];
+}
+
+function formatRatio(s) {
+  if (!s.wall_ms || s.wall_ms <= 0 || s.emulated_ms <= 0) return '—';
+  const ratio = s.emulated_ms / s.wall_ms;
+  if (ratio >= 1) return `${ratio.toFixed(2)}×`;
+  const inv = 1 / ratio;
+  return `${ratio.toFixed(3)}× (1:${inv.toFixed(1)})`;
+}
+
+function paint(s) {
+  const [label, cls] = statusOf(s);
+  $('dot').className = 'dot' + (cls ? ' ' + cls : '');
+  $('statusBadge').textContent = `${label} · ${fmt(s.ticks)} ms`;
+
+  const emu = s.emulated_ms;
+  const emuTxt = emu >= 1000 ? (emu / 1000).toFixed(3) + ' s' : emu + ' ms';
+  const wallSec = s.wall_ms ? (s.wall_ms / 1000).toFixed(2) + ' s' : '0.00 s';
+
+  $('stats').innerHTML = [
+    item('虚拟机时间', emuTxt),
+    item('真实耗时', wallSec),
+    item('虚实时间比', formatRatio(s), 'highlight'),
+    item('执行速度', speed ? fmt(Math.round(speed)) + ' 步/秒' : '—'),
+    item('PC', '0x' + s.pc),
+    item('SP', '0x' + s.sp),
+    item('指令步数', fmt(s.steps)),
+    item('tick 中断', `${fmt(s.tick_irq)} / ${fmt(s.ticks)}`),
+    item('帧非零字节', `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}`),
+    item('EEPROM 写入', fmt(s.eeprom_writes) + ' B'),
+  ].join('');
+
+  const now = performance.now();
+  if (s.seq !== lastSeq && (now - lastFrameAt > 60 || !running)) {
+    lastSeq = s.seq;
+    lastFrameAt = now;
+    $('screen').src = '/api/frame.png?seq=' + s.seq;
+  }
+  if (primed && now > prevAt && s.steps >= prevSteps) {
+    speed = (s.steps - prevSteps) * 1000 / (now - prevAt);
+  }
+  prevSteps = s.steps;
+  prevAt = now;
+  primed = true;
+}
+
+function setBusy(on) {
+  busy = on;
+  for (const b of document.querySelectorAll('button')) {
+    if (b.id !== 'run') b.disabled = on;
+  }
+}
+
+const note = (msg) => { $('note').textContent = msg || ''; };
+
+async function post(payload) {
+  const r = await fetch('/api/action', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
+  paint(data);
+  return data;
+}
+
+async function tick(n) {
+  if (busy) return;
+  n = Math.max(1, Math.min(600, Math.round(Number(n)) || 1));
+  setBusy(true);
+  try {
+    const s = await post({type: 'tick', count: n});
+    if (s.status.startsWith('trap')) {
+      note('固件异常：' + s.status);
+      stop();
+    }
+  } catch (e) {
+    note('推进失败：' + e.message);
+    stop();
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function rawStep() {
+  if (busy) return;
+  const n = Math.max(1, Math.min(5000000, Math.round(Number($('raw').value)) || 1));
+  $('raw').value = n;
+  setBusy(true);
+  try {
+    await post({type: 'steps', count: n});
+    note('已裸跑 ' + fmt(n) + ' 条指令（未注入中断）');
+  } catch (e) {
+    note('裸跑失败：' + e.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function sendKey(k) {
+  if (busy) return;
+  const wasRunning = running;
+  if (wasRunning) stop();
+  setBusy(true);
+  try {
+    const s = await post({type: 'key', key: k});
+    if (s.status.startsWith('trap')) {
+      note('固件异常：' + s.status);
+    }
+  } catch (e) {
+    note('按键失败：' + e.message);
+  } finally {
+    setBusy(false);
+    if (wasRunning) start();
+  }
+}
+
+async function doReset() {
+  stop();
+  try {
+    await post({type: 'reset'});
+    speed = 0;
+    primed = false;
+    note('已复位并重新冷启动 60,000 步，EEPROM 内容保留');
+  } catch (e) {
+    note('复位失败：' + e.message);
+  }
+}
+
+async function refresh(force) {
+  if (force) lastSeq = -1;
+  try {
+    const s = await (await fetch('/api/state')).json();
+    paint(s);
+  } catch (e) {
+    note('无法连接模拟器：' + e.message);
+  }
+}
+
+function stop() {
+  running = false;
+  clearTimeout(runTimer);
+  runTimer = null;
+  const b = $('run');
+  b.textContent = '▶ 连续运行';
+  b.classList.remove('running');
+  b.disabled = false;
+  refresh(false);
+}
+
+function start() {
+  running = true;
+  const b = $('run');
+  b.textContent = '⏸ 暂停';
+  b.classList.add('running');
+  note('');
+  loop();
+}
+
+function toggleRun() {
+  if (running) stop(); else start();
+}
+
+async function loop() {
+  if (!running) return;
+  const chunk = Math.max(1, Math.min(10, Number($('chunk').value) || 1));
+  let s;
+  try {
+    s = await post({type: 'tick', count: chunk});
+  } catch (e) {
+    note('执行失败：' + e.message);
+    stop();
+    return;
+  }
+  if (s.status.startsWith('trap')) {
+    note('固件异常：' + s.status);
+    stop();
+    return;
+  }
+  if (running) runTimer = setTimeout(loop, 0);
+}
+
+function schedulePoll() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+  if ($('auto').checked) pollTimer = setInterval(() => refresh(false), Number($('interval').value));
+}
+
+document.addEventListener('keydown', (e) => {
+  const t = e.target;
+  if (t && ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (e.code === 'Space') { e.preventDefault(); toggleRun(); }
+  else if (e.code === 'ArrowRight') { e.preventDefault(); tick(1); }
+  else if (e.key === 'r' || e.key === 'R') { doReset(); }
+});
+
+schedulePoll();
+refresh(true);
+</script>
+</body>
+</html>
