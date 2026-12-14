@@ -263,6 +263,24 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(state["status"], "max_steps")
         self.assertGreater(state["fb_nonzero"], 100_000)
         self.assertGreater(state["tick_irq"], 0)
+        self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"010000010000")
+        self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
+        self.assertEqual(session.mem.read_u8(0x4B29E), 1)
+
+    def test_parse_icf_and_real_icf_if_present(self):
+        from _id52.emu.ui_server import parse_icf
+
+        icf = "38670001\r\n#Comment=\r\n#MapRev=3\r\n0000001004DEADBEEF\r\n#CD=00\r\n"
+        img = parse_icf(icf)
+        self.assertEqual(len(img), 0x40000)
+        self.assertEqual(img[0x10:0x14], bytes.fromhex("DEADBEEF"))
+        self.assertEqual(img[0:4], b"\xff\xff\xff\xff")
+
+        real_icf = ROOT / "52_JPN_250909.icf"
+        if real_icf.exists():
+            parsed = parse_icf(real_icf.read_text(encoding="ascii"))
+            self.assertEqual(len(parsed), 0x40000)
+            self.assertIn(b"IcomCloneFormat3", parsed)
 
 
 class TestRxDisassembler(unittest.TestCase):

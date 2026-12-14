@@ -29,6 +29,38 @@ FB_SIZE = FB_STRIDE * FB_HEIGHT
 STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
+EEPROM_SIZE = 0x40000
+
+
+def parse_icf(text: str) -> bytes:
+    """Parse an Icom Clone Format (.icf) ASCII hex file into a 256 KB EEPROM image."""
+    buf = bytearray(b"\xff" * EEPROM_SIZE)
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if len(line) == 8:
+            int(line, 16)  # model/header line, e.g. 38670001
+            continue
+        if len(line) < 10:
+            raise ValueError(f"无效的 ICF 数据行：{line!r}")
+        addr = int(line[:8], 16)
+        length = int(line[8:10], 16)
+        data = bytes.fromhex(line[10:])
+        if len(data) != length:
+            raise ValueError(f"ICF 行长度不匹配：0x{addr:08X} 声明 {length} B，实际 {len(data)} B")
+        if addr + length > EEPROM_SIZE:
+            raise ValueError(f"ICF 地址超出 256 KB EEPROM 范围：0x{addr:08X}+{length}")
+        buf[addr:addr + length] = data
+    return bytes(buf)
+
+
+def load_eeprom_file(path: Path) -> bytes:
+    """Load either a raw binary EEPROM dump (<=256 KB) or an Icom .icf text file."""
+    raw = path.read_bytes()
+    if path.suffix.lower() == ".icf" or raw.lstrip().startswith((b"3867", b"#Comment=", b"#MapRev=")):
+        return parse_icf(raw.decode("ascii"))
+    return raw
 
 _HTML_PAGE = """<!DOCTYPE html>
 <html lang="zh-CN">
@@ -432,9 +464,24 @@ class EmuSession:
 
         self.hooks.register(0xFFF01A80, eeprom_transfer)
         self.hooks.register(0xFFF019ED, eeprom_transfer)
+        def subcpu_sync(c: RxCpu, m: MemoryBus) -> bool:
+            """Inject a 53-byte coprocessor frame into 0x4B252 and let 0xFFE974FA copy it to 0x4B21A."""
+            payload = bytearray(53)
+            payload[0:6] = b"010000"
+            payload[6:12] = b"010000"
+            for off in range(32, 48, 2):
+                payload[off] = 0x0C
+                payload[off + 1] = 0x00
+            m.write_u8(0x4B252, 0)
+            m.write_u8(0x4B253, 0)
+            m.write_bytes(0x4B254, bytes(payload))
+            m.write_u8(0x4B252 + 75, len(payload) + 2)
+            c.pc = 0xFFE974FA
+            return True
+
         self.hooks.register(0xFFEB6CF4, lambda c, m: self.hooks.ret(c, m, 0))
         self.hooks.register(0xFFE97353, lambda c, m: self.hooks.ret(c, m, 0))
-        self.hooks.register(0xFFE96F28, lambda c, m: self.hooks.ret(c, m, 0))
+        self.hooks.register(0xFFE96F28, subcpu_sync)
         self.hooks.register(0xFFE97095, lambda c, m: self.hooks.ret(c, m, 0))
         self.hooks.register(0xFFEB6D94, lambda c, m: self.hooks.ret(c, m, 1))
         self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
@@ -578,12 +625,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="启动 ID-52 固件 UI 实时交互控制台")
     parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
     parser.add_argument("--ext", type=Path, default=ROOT / "build/127/component4.bin")
+    parser.add_argument("--eeprom", type=Path, default=None, help="可选 256 KB EEPROM 镜像文件")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args(argv)
 
-    session = EmuSession(args.rom.read_bytes(), args.ext.read_bytes())
+    eeprom = load_eeprom_file(args.eeprom) if args.eeprom is not None else b""
+    session = EmuSession(args.rom.read_bytes(), args.ext.read_bytes(), eeprom=eeprom)
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     print(f"ID-52 UI Emulator listening at {url}")
