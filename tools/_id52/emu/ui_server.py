@@ -458,9 +458,9 @@ class EmuSession:
         self.seq += 1
 
     def _advance_ticks(self, count: int) -> None:
-        """每 tick = 1 ms：先送矢量 164（RTOS 时基中断），再跑 10,000 条指令。"""
+        """每 tick = 1 ms：先送矢量 164（RTOS 时基中断，IPL=1 不抢占 IPL=2 内核临界区），再跑 10,000 条指令。"""
         for _ in range(count):
-            if self.cpu.trigger_interrupt(164, ipl=15):
+            if self.cpu.trigger_interrupt(164, ipl=1):
                 self.tick_irq += 1
             self._run_steps(STEPS_PER_TICK)
             self.ticks += 1

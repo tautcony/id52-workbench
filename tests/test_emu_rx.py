@@ -256,12 +256,12 @@ class TestRxEmuCore(unittest.TestCase):
 
         from _id52.emu.ui_server import EmuSession
 
-        image = bytearray(b"\xff" * 0x40000)
-        image[0x3F943] = 0
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image)
-        session.handle_action({"type": "tick", "count": 300})
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
+        session.handle_action({"type": "tick", "count": 600})
+        session.handle_action({"type": "tick", "count": 400})
         state = session.state_dict()
-        self.assertGreater(state["fb_nonzero"], 0)
+        self.assertEqual(state["status"], "max_steps")
+        self.assertGreater(state["fb_nonzero"], 100_000)
         self.assertGreater(state["tick_irq"], 0)
 
 
