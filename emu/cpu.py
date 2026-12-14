@@ -446,11 +446,14 @@ class RxCpu:
     def run(self, max_steps: int = 1_000_000) -> str:
         """Execute until breakpoint, RTS to sentinel, or ``max_steps``."""
         remaining = max_steps
+        mem = self.mem
+        hook_map = self.hooks._hooks
+        breakpoints = self.breakpoints
         while remaining > 0:
             if self.waiting:
                 return "waiting"
             pc = self.pc & 0xFFFFFFFF
-            if pc in self.breakpoints:
+            if breakpoints and pc in breakpoints:
                 return "breakpoint"
             if pc == 0xFFED7EEC and remaining >= 3:
                 skipped = self._batch_poll(remaining)
@@ -473,7 +476,7 @@ class RxCpu:
                     remaining -= skipped
                     continue
             remaining -= 1
-            if pc in self.hooks._hooks and self.hooks.dispatch(pc, self, self.mem):
+            if pc in hook_map and self.hooks.dispatch(pc, self, mem):
                 self.steps += 1
                 continue
             self.step()
@@ -516,11 +519,24 @@ class RxCpu:
 
         # Hot opcodes in the steady-state UI profile.
         if op == 0xFB:  # MOV.L #imm32, Rd (li=0 form)
-            b1 = self._f8(pc + 1)
-            if (b1 & 0x0F) == 0x02:
-                self.r[(b1 >> 4) & 0xF] = self._f_le32(pc + 2)
-                self.pc = (pc + 6) & 0xFFFFFFFF
-                return
+            off = pc - mem.ROM_BASE
+            if 0 <= off and pc + 6 <= mem.code_end:
+                b1 = mem.code[off + 1]
+                if (b1 & 0x0F) == 0x02:
+                    self.r[(b1 >> 4) & 0xF] = (
+                        mem.code[off + 2]
+                        | (mem.code[off + 3] << 8)
+                        | (mem.code[off + 4] << 16)
+                        | (mem.code[off + 5] << 24)
+                    )
+                    self.pc = (pc + 6) & 0xFFFFFFFF
+                    return
+            else:
+                b1 = self._f8(pc + 1)
+                if (b1 & 0x0F) == 0x02:
+                    self.r[(b1 >> 4) & 0xF] = self._f_le32(pc + 2)
+                    self.pc = (pc + 6) & 0xFFFFFFFF
+                    return
         if op == 0x61:  # CMP #uimm4, Rd
             b1 = self._f8(pc + 1)
             self._sub32(self.r[b1 & 0xF], (b1 >> 4) & 0xF)
@@ -605,7 +621,9 @@ class RxCpu:
         if op == 0x00:  # BRK
             raise RxTrap(f"BRK at 0x{pc:08X}")
         if op == 0x02:  # RTS
-            self.pc = self._pop32()
+            sp = self.r[0]
+            self.pc = self.mem.read_u32(sp)
+            self.r[0] = (sp + 4) & 0xFFFFFFFF
             return
         if op == 0x03:  # NOP (fast-skip NOP sleds unless a breakpoint/hook is inside)
             nxt = (pc + 1) & 0xFFFFFFFF
