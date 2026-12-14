@@ -196,13 +196,14 @@ class RxDisassembler:
             if subop == 7:
                 return f"MOVU.W R{rs}, R{rd}", 2
             return f"{ALU[subop]}.L R{rs}, R{rd}", 2
-        sz = "B" if subop >= 6 else "L"
-        ea, n = self.ea(pc + 2, ld, rs, 1 if sz == "B" else 4)
         if subop == 6:
+            ea, n = self.ea(pc + 2, ld, rs, 1)
             return f"MOVU.B {ea}, R{rd}", 2 + n
         if subop == 7:
+            ea, n = self.ea(pc + 2, ld, rs, 2)
             return f"MOVU.W {ea}, R{rd}", 2 + n
-        return f"{ALU[subop]}.L {ea}, R{rd}", 2 + n
+        ea, n = self.ea(pc + 2, ld, rs, 1)
+        return f"{ALU[subop]}.UB {ea}, R{rd}", 2 + n
 
     def _op60(self, pc: int, op: int) -> tuple[str, int]:
         b1 = self.f8(pc + 1)

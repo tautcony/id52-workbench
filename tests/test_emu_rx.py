@@ -403,6 +403,17 @@ class TestRxDecodeFixes(unittest.TestCase):
         self.assertEqual(cpu.pc, mem.ROM_BASE + 3)
         self.assertEqual(cpu.r[0], 0xFFFE_0000)
 
+    def test_op40_mem_ub_and_movuw(self):
+        # 49 EF 29 -> add 41[r14].ub, r15 (previously scaled disp by 4 as 164[R14])
+        # 5D EF 05 -> movu.w 10[r14], r15 (previously scaled disp by 1 as 5[R14])
+        self.assertEqual(self._disasm(bytes.fromhex("49ef29")), ["ADD.UB 41[R14], R15"])
+        self.assertEqual(self._disasm(bytes.fromhex("5def05")), ["MOVU.W 10[R14], R15"])
+        cpu, mem = self._cpu(bytes.fromhex("49ef29"))
+        mem.write_u8(0x1029, 0xAB)
+        cpu.r[14], cpu.r[15] = 0x1000, 0x80
+        cpu.step()
+        self.assertEqual(cpu.r[15], 0x12B)
+
 
 if __name__ == "__main__":
     unittest.main()
