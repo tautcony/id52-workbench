@@ -2,6 +2,7 @@
 
 import sys
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -13,6 +14,29 @@ from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
 from emu.ui_server import EmuSession
+from emu.rtc import CalendarClock
+
+
+class CalendarClockTests(unittest.TestCase):
+    def test_bcd_and_irq_across_midnight(self):
+        clock = CalendarClock(datetime(2024, 2, 28, 23, 59, 59))
+        mem = MemoryBus(b"")
+        ticks = 999
+        clock.install(HookManager(), mem, lambda: ticks)
+        self.assertEqual(clock.read(ticks), bytes.fromhex("24022803235959"))
+        self.assertEqual(mem.read_u8(0x87040), 0)
+        ticks += 1
+        self.assertEqual(mem.read_u8(0x87040), 1)
+        self.assertEqual(clock.read(ticks), bytes.fromhex("24022904000000"))
+        mem.write_u8(0x87040, 0)
+        self.assertEqual(mem.read_u8(0x87040), 0)
+
+    def test_set_time_restarts_second(self):
+        clock = CalendarClock(datetime(2024, 1, 1))
+        clock.write(bytes.fromhex("25123103235959"), 750)
+        clock.write(bytes.fromhex("25133203235959"), 800)
+        self.assertEqual(clock.read(1749), bytes.fromhex("25123103235959"))
+        self.assertEqual(clock.read(1750), bytes.fromhex("26010104000000"))
 
 
 def _word_swap(insn_bytes: bytes) -> bytes:
@@ -356,6 +380,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(state["status"], "max_steps")
         self.assertGreater(state["fb_nonzero"], 0)
         self.assertGreater(state["tick_irq"], 0)
+        self.assertEqual(session.mem.read_bytes(0x50360, 7), session.rtc.read(1200))
         self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
         self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)

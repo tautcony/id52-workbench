@@ -3,7 +3,10 @@ name = "id52-firmware"
 version = "0.1.0"
 description = "Offline localization and firmware analysis for the Icom ID-52E"
 requires-python = ">=3.10"
-dependencies = ["Pillow==12.3.0"]
+dependencies = [
+    "Pillow==12.3.0",
+    "simple-websocket",
+]
 
 [project.scripts]
 id52 = "tools._id52.cli:main"
