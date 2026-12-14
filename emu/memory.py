@@ -29,6 +29,8 @@ class MemoryBus:
     EXT_FLASH_BASE = 0x05000000
     EXT_RAM_BASE = 0x07000000
     EXT_RAM_SIZE = 0x00800000  # 8 MB external SRAM/SDRAM
+    DISPLAY_IO_BASE = 0x06000000
+    DISPLAY_IO_SIZE = 0x00020000  # output-only LCD data ports
     ROM_BASE = 0xFFE00000
 
     def __init__(
@@ -80,6 +82,8 @@ class MemoryBus:
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             cb = self.mmio_reads.get(addr)
             return cb(addr, 1) & 0xFF if cb else 0
+        if self.DISPLAY_IO_BASE <= addr and addr + 1 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
+            return 0
         self.unmapped_accesses.append(("r8", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read8 at 0x{addr:08X}")
@@ -93,6 +97,8 @@ class MemoryBus:
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             cb = self.mmio_reads.get(addr)
             return cb(addr, 2) & 0xFFFF if cb else 0
+        if self.DISPLAY_IO_BASE <= addr and addr + 2 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
+            return 0
         self.unmapped_accesses.append(("r16", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read16 at 0x{addr:08X}")
@@ -106,6 +112,8 @@ class MemoryBus:
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             cb = self.mmio_reads.get(addr)
             return cb(addr, 4) & 0xFFFFFFFF if cb else 0
+        if self.DISPLAY_IO_BASE <= addr and addr + 4 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
+            return 0
         self.unmapped_accesses.append(("r32", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read32 at 0x{addr:08X}")
@@ -122,6 +130,8 @@ class MemoryBus:
             cb = self.mmio_writes.get(addr)
             if cb:
                 cb(addr, 1, val)
+            return
+        if self.DISPLAY_IO_BASE <= addr and addr + 1 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
             return
         self.unmapped_accesses.append(("w8", addr, val))
         if self.strict:
@@ -140,6 +150,8 @@ class MemoryBus:
             if cb:
                 cb(addr, 2, val)
             return
+        if self.DISPLAY_IO_BASE <= addr and addr + 2 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
+            return
         self.unmapped_accesses.append(("w16", addr, val))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped write16 0x{val:04X} at 0x{addr:08X}")
@@ -155,6 +167,8 @@ class MemoryBus:
             cb = self.mmio_writes.get(addr)
             if cb:
                 cb(addr, 4, val)
+            return
+        if self.DISPLAY_IO_BASE <= addr and addr + 4 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
             return
         self.unmapped_accesses.append(("w32", addr, val))
         if self.strict:
