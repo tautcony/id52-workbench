@@ -32,6 +32,8 @@ STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的�
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
 EEPROM_SIZE = 0x40000
+KEY_PRESS_TICKS = 45
+KEY_RELEASE_TICKS = 120
 
 # 13 physical keys from 0xFFE650E9..0xFFE652C9 -> (byte_offset_in_0x4BE1E, bit_mask)
 KEY_MATRIX: dict[str, tuple[int, int]] = {
@@ -290,7 +292,7 @@ class EmuSession:
                 key_name = str(payload.get("key", ""))
                 if key_name not in KEY_MATRIX:
                     raise ValueError(f"未知按键：{key_name!r}")
-                hold = _clamp_int(payload.get("ticks"), 1, 200, 45)
+                hold = _clamp_int(payload.get("ticks"), 1, 200, KEY_PRESS_TICKS)
                 if self.mem.read_u8(0x4BE0C) != 0:
                     self.mem.write_u8(0x4BE0C, 0)
                 self._active_key = KEY_MATRIX[key_name]
@@ -298,7 +300,7 @@ class EmuSession:
                     self._advance_ticks(hold)
                 finally:
                     self._active_key = None
-                self._advance_ticks(120)
+                self._advance_ticks(KEY_RELEASE_TICKS)
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key_hold":
                 key_name = str(payload.get("key", ""))

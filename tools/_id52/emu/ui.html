@@ -114,9 +114,10 @@
 
   .keypad-group { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
   .row { display: grid; gap: 8px; }
-  .row.c2 { grid-template-columns: 1fr 1fr; }
-  .row.c3 { grid-template-columns: repeat(3, 1fr); }
-  .row.c4 { grid-template-columns: repeat(4, 1fr); }
+  .row.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .row.c4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .keypad-group .row > button { width: 100%; min-width: 0; }
   .row.align { align-items: center; }
 
   button, select, input[type=number] {
@@ -183,34 +184,34 @@
     <!-- 左列：机身屏幕 + 物理按键 -->
     <div class="radio-body">
       <div class="side-bar">
-        <button class="key-fn" onclick="sendKey('K0_1')">侧键 SQL / MONI</button>
-        <button class="key-ptt" onclick="sendKey('K0_8')">侧键 PTT</button>
+        <button class="key-input key-fn" onclick="sendKey('K0_1')">侧键 SQL / MONI</button>
+        <button class="key-input key-ptt" onclick="sendKey('K0_8')">侧键 PTT</button>
       </div>
       <div class="bezel">
         <img id="screen" class="screen" width="320" height="280" src="/api/frame.png" alt="ID-52 LCD">
       </div>
       <div class="keypad-group">
         <div class="row c3">
-          <button class="key-fn" onclick="sendKey('K1_4')">MENU</button>
-          <button onclick="sendKey('K2_4')">▲ UP</button>
-          <button class="key-fn" onclick="sendKey('K4_1')">QUICK</button>
+          <button class="key-input key-fn" onclick="sendKey('K1_4')">MENU</button>
+          <button class="key-input" onclick="sendKey('K2_4')">▲ UP</button>
+          <button class="key-input key-fn" onclick="sendKey('K4_1')">QUICK</button>
         </div>
         <div class="row c3">
-          <button onclick="sendKey('K1_2')">◀ LEFT</button>
-          <button class="key-ent" onclick="sendKey('K2_2')">● ENT</button>
-          <button onclick="sendKey('K3_2')">▶ RIGHT</button>
+          <button class="key-input" onclick="sendKey('K1_2')">◀ LEFT</button>
+          <button class="key-input key-ent" onclick="sendKey('K2_2')">● ENT</button>
+          <button class="key-input" onclick="sendKey('K3_2')">▶ RIGHT</button>
         </div>
         <div class="row c3">
-          <button class="key-fn" onclick="sendKey('K3_4')">BACK</button>
-          <button onclick="sendKey('K2_1')">▼ DOWN</button>
-          <button class="key-fn" onclick="sendKey('K4_4')">MAIN / DUAL</button>
+          <button class="key-input key-fn" onclick="sendKey('K3_4')">BACK</button>
+          <button class="key-input" onclick="sendKey('K2_1')">▼ DOWN</button>
+          <button class="key-input key-fn" onclick="sendKey('K4_4')">MAIN / DUAL</button>
         </div>
         <div class="row c2">
-          <button class="key-fn" onclick="sendKey('K1_1')">DR (K1·1)</button>
-          <button class="key-fn" onclick="sendKey('K3_1')">V/M (K3·1)</button>
+          <button class="key-input key-fn" onclick="sendKey('K1_1')">DR (K1·1)</button>
+          <button class="key-input key-fn" onclick="sendKey('K3_1')">V/M (K3·1)</button>
         </div>
       </div>
-      <div class="hint">点击按键注入脉冲（45 ms 按下 + 120 ms 释放渲染）；主屏未进入时请先点「600 tick ×2」。</div>
+      <div class="hint">点击按键注入按下 45 ms、释放 120 ms；处理期间连按会排队。主屏未进入时请先点「600 tick ×2」。 <span id="keyQueueNote"></span></div>
     </div>
 
     <!-- 右列：运行控制 + 仿真状态与时间比值 -->
@@ -266,6 +267,8 @@ const $ = (id) => document.getElementById(id);
 let lastSeq = -1;
 let running = false;
 let busy = false;
+let keyQueueActive = false;
+const keyQueue = [];
 let runTimer = null;
 let pollTimer = null;
 let prevSteps = 0;
@@ -334,7 +337,8 @@ function paint(s) {
 function setBusy(on) {
   busy = on;
   for (const b of document.querySelectorAll('button')) {
-    if (b.id !== 'run') b.disabled = on;
+    if (b.id === 'run') continue;
+    else b.disabled = on && !(keyQueueActive && b.classList.contains('key-input'));
   }
 }
 
@@ -386,20 +390,32 @@ async function rawStep() {
 }
 
 async function sendKey(k) {
-  if (busy) return;
-  const wasRunning = running;
-  if (wasRunning) stop();
+  if (busy && !keyQueueActive) return;
+  keyQueue.push(k);
+  $('keyQueueNote').textContent = keyQueue.length ? `排队中 ${keyQueue.length} 键` : '';
+  if (keyQueueActive) return;
+
+  keyQueueActive = true;
   setBusy(true);
   try {
-    const s = await post({type: 'key', key: k});
-    if (s.status.startsWith('trap')) {
-      note('固件异常：' + s.status);
+    while (keyQueue.length) {
+      const nextKey = keyQueue.shift();
+      $('keyQueueNote').textContent = keyQueue.length ? `排队中 ${keyQueue.length} 键` : '';
+      const s = await post({type: 'key', key: nextKey});
+      if (s.status.startsWith('trap')) {
+        keyQueue.length = 0;
+        $('keyQueueNote').textContent = '';
+        note('固件异常：' + s.status);
+        break;
+      }
     }
   } catch (e) {
+    keyQueue.length = 0;
+    $('keyQueueNote').textContent = '';
     note('按键失败：' + e.message);
   } finally {
+    keyQueueActive = false;
     setBusy(false);
-    if (wasRunning) start();
   }
 }
 
@@ -451,6 +467,10 @@ function toggleRun() {
 
 async function loop() {
   if (!running) return;
+  if (busy) {
+    runTimer = setTimeout(loop, 20);
+    return;
+  }
   const chunk = Math.max(1, Math.min(10, Number($('chunk').value) || 1));
   let s;
   try {

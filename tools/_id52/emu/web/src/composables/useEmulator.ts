@@ -9,6 +9,8 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   const state = ref<EmulatorState | null>(null)
   const running = ref(false)
   const busy = ref(false)
+  const keyQueueActive = ref(false)
+  const queuedKeyCount = ref(0)
   const note = ref('')
   const noteType = ref<'error' | 'info'>('info')
 
@@ -31,6 +33,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
 
   let runTimer: number | null = null
   let pollTimer: number | null = null
+  const keyQueue: string[] = []
 
   // Pre-allocated offscreen ImageData buffer for zero-GC RGB565 -> RGBA decoding
   let ctx: CanvasRenderingContext2D | null = null
@@ -164,6 +167,10 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
 
   async function loop() {
     if (!running.value) return
+    if (busy.value) {
+      runTimer = window.setTimeout(loop, 20)
+      return
+    }
     const chunk = Math.max(1, Math.min(10, Math.round(chunkTicks.value) || 1))
     try {
       const s = await postAction({ type: 'tick', count: chunk })
@@ -243,20 +250,32 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   }
 
   async function sendKey(key: string) {
-    if (busy.value) return
-    const wasRunning = running.value
-    if (wasRunning) stop()
+    if (busy.value && !keyQueueActive.value) return
+    keyQueue.push(key)
+    queuedKeyCount.value = keyQueue.length
+    if (keyQueueActive.value) return
+
+    keyQueueActive.value = true
     busy.value = true
     try {
-      const s = await postAction({ type: 'key', key }, true)
-      if (s.status.startsWith('trap')) {
-        setNote(`固件异常：${s.status}`, 'error')
+      while (keyQueue.length) {
+        const nextKey = keyQueue.shift()!
+        queuedKeyCount.value = keyQueue.length
+        const s = await postAction({ type: 'key', key: nextKey }, true)
+        if (s.status.startsWith('trap')) {
+          keyQueue.length = 0
+          queuedKeyCount.value = 0
+          setNote(`固件异常：${s.status}`, 'error')
+          break
+        }
       }
     } catch (err) {
+      keyQueue.length = 0
+      queuedKeyCount.value = 0
       setNote(`按键失败：${(err as Error).message}`, 'error')
     } finally {
+      keyQueueActive.value = false
       busy.value = false
-      if (wasRunning) start()
     }
   }
 
@@ -334,6 +353,8 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     state,
     running,
     busy,
+    keyQueueActive,
+    queuedKeyCount,
     note,
     noteType,
     chunkTicks,
