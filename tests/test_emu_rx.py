@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from _id52.emu import HookManager, MemoryBus, RxCpu
-from _id52.emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z
+from _id52.emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from _id52.emu.cli import run_p1_spec
 from _id52.emu.rxdis import RxDisassembler, disasm_range
 from _id52.emu.ui_server import EmuSession
@@ -381,6 +381,133 @@ class TestRxDecodeFixes(unittest.TestCase):
     def _disasm(self, code: bytes) -> list[str]:
         mem = MemoryBus(_word_swap(code))
         return [line.split(maxsplit=2)[2] for line in disasm_range(mem, mem.ROM_BASE, mem.ROM_BASE + len(code))]
+
+    def test_fc_bit_register_order(self):
+        for opcode, name, expected in [
+            (0x63, "BSET", 0x18), (0x67, "BCLR", 0x10),
+            (0x6B, "BTST", 0x10), (0x6F, "BNOT", 0x18),
+        ]:
+            code = bytes([0xFC, opcode, 0xEF])
+            self.assertEqual(self._disasm(code), [f"{name} R15, R14"])
+            cpu, mem = self._cpu(code)
+            cpu.r[14:] = [0x18 if name == "BCLR" else 0x10, 3]
+            cpu.step()
+            self.assertEqual(cpu.r[14:], [expected, 3])
+            self.assertEqual(cpu.pc, mem.ROM_BASE + 3)
+
+        # GPIO query at FFECA7A5, including the consumer of Z.
+        cpu, _ = self._cpu(bytes.fromhex("fc 6b ef fc db 11"))
+        cpu.r[14:] = [0, 1]
+        cpu.r[1] = 1
+        cpu.run(2)
+        self.assertEqual((cpu.psw, cpu.r[1]), (PSW_Z, 0))
+
+    def test_fc_mmio_operands(self):
+        for code, expected in [
+            ("fc611203", [("r", 1), ("w", 1, 9)]),
+            ("fc651203", [("r", 1), ("w", 1, 1)]),
+            ("fc691203", [("r", 1)]),
+            ("fc6d1203", [("r", 1), ("w", 1, 1)]),
+            ("fcd11003", [("w", 1, 1)]),
+        ]:
+            with self.subTest(code=code):
+                cpu, mem = self._cpu(bytes.fromhex(code))
+                cpu.r[1:3] = [mem.MMIO_BASE, 11]
+                cpu.psw = PSW_Z
+                calls = []
+                mem.mmio_reads[mem.MMIO_BASE] = lambda a, n: calls.append(("extra", n)) or 0
+                mem.mmio_reads[mem.MMIO_BASE + 3] = lambda a, n: calls.append(("r", n)) or 9
+                mem.mmio_writes[mem.MMIO_BASE + 3] = lambda a, n, v: calls.append(("w", n, v))
+                cpu.step()
+                self.assertEqual(calls, expected)
+                self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
+                if code == "fc691203":
+                    self.assertEqual(cpu.psw, PSW_C)
+        self.assertEqual(self._disasm(bytes.fromhex("fc611203")), ["BSET R2, 3[R1]"])
+
+    def test_fc_bnot_and_byte_exchange(self):
+        code = bytes.fromhex("fce01f fce01f fc4112ff")
+        self.assertEqual(self._disasm(code), ["BNOT #0x0, [R1]", "BNOT #0x0, [R1]", "XCHG 255[R1].UB, R2"])
+        cpu, mem = self._cpu(code)
+        cpu.r[1:3] = [0x1000, 0xAB]
+        mem.write_u32(0x10FF, 0x92345678)
+        for expected in (1, 0):
+            cpu.step()
+            self.assertEqual(mem.read_u8(0x1000), expected)
+        cpu.step()
+        self.assertEqual(cpu.r[2], 0x92)
+        self.assertEqual(mem.read_u32(0x10FF), 0xAB345678)
+
+    def test_extended_alu_dispatch(self):
+        for op, name, expected in [
+            (0, "SBB", 9), (2, "ADC", 16), (4, "MAX", 12), (5, "MIN", 3),
+            (6, "EMUL", 36), (7, "EMULU", 36), (8, "DIV", 4), (9, "DIVU", 4),
+            (12, "TST", 12), (13, "XOR", 15), (16, "XCHG", 3),
+            (17, "ITOF", 0x40400000), (21, "UTOF", 0x40400000),
+        ]:
+            with self.subTest(name=name):
+                code = bytes([6, 0xA1, op, 0x12, 2])
+                self.assertEqual(self._disasm(code), [f"{name} 8[R1].L, R2"])
+                cpu, mem = self._cpu(code)
+                cpu.r[1:3] = [0x1000, 12]
+                cpu.psw = PSW_C
+                mem.write_u32(0x1008, 3)
+                cpu.step()
+                self.assertEqual(cpu.r[2], expected)
+                self.assertEqual(mem.read_u32(0x1008), 12 if name == "XCHG" else 3)
+                self.assertEqual(cpu.pc, mem.ROM_BASE + 5)
+        cpu, mem = self._cpu(bytes.fromhex("06a0ff12"))
+        cpu.r[1:3] = [0x1000, 1]
+        with self.assertRaises(RxTrap):
+            cpu.step()
+        self.assertEqual(mem.read_u32(0x1000), 0)
+
+    def test_shift_flags_across_encodings(self):
+        for kind, src, result, flags in [
+            (0, 1, 0, PSW_O | PSW_C | PSW_Z),
+            (1, 0x80000001, 0xC0000000, PSW_S | PSW_C),
+            (2, 0x40000000, 0x80000000, PSW_S | PSW_O),
+            (2, 0xFFFFFFFF, 0xFFFFFFFE, PSW_S | PSW_C),
+        ]:
+            for code in (bytes([0x68 + 2 * kind, 0x12]), bytes([0xFD, 0x60 + kind, 0x12]),
+                         bytes([0xFD, 0x81 + 32 * kind, 0x32])):
+                with self.subTest(code=code.hex(), src=src):
+                    cpu, _ = self._cpu(code)
+                    cpu.r[1:4] = [1, src, src]
+                    cpu.psw = PSW_C | (PSW_O if kind != 2 else 0)
+                    cpu.step()
+                    self.assertEqual((cpu.r[2], cpu.psw), (result, flags))
+        cpu, _ = self._cpu(bytes.fromhex("fd6212"))
+        cpu.r[1:3] = [32, 0xFFFFFFFF]
+        cpu.psw = PSW_C | PSW_O
+        cpu.step()
+        self.assertEqual(cpu.psw, PSW_S)
+
+    def test_div_immediate_overflow(self):
+        cpu, _ = self._cpu(bytes.fromhex("fd7482ff"))
+        cpu.r[2] = 0x80000000
+        cpu.step()
+        self.assertEqual((cpu.r[2], cpu.psw), (0x80000000, PSW_O))
+
+    def test_smovf_forward_overlap(self):
+        cpu, mem = self._cpu(bytes.fromhex("7f8f"))
+        mem.write_bytes(0x1000, b"ABCDE")
+        cpu.r[1:4] = [0x1001, 0x1000, 4]
+        cpu.step()
+        self.assertEqual(mem.read_bytes(0x1000, 5), b"AAAAA")
+        self.assertEqual(cpu.r[1:4], [0x1005, 0x1004, 0])
+
+    def test_wait_until_interrupt_accepted(self):
+        cpu, mem = self._cpu(bytes.fromhex("7f96 6611 7f95"))
+        cpu.r[0] = 0x1000
+        mem.write_u32(4, mem.ROM_BASE + 4)
+        self.assertEqual(cpu.run(10), "waiting")
+        self.assertFalse(cpu.trigger_interrupt(1, ipl=0))
+        cpu.step()
+        self.assertEqual((cpu.pc, cpu.steps), (mem.ROM_BASE + 2, 1))
+        self.assertTrue(cpu.trigger_interrupt(1, ipl=1))
+        cpu.run(2)
+        self.assertEqual(cpu.r[1], 1)
 
     def test_sccnd_memory_operand(self):
         # FC D1 60 14 -> sceq.b 20[r6] (4 bytes). Previously decoded as
