@@ -36,8 +36,6 @@ def validate_translation_payload(directory: Path, original: list[bytes], patched
     stock = build.stock_codes(glyphs.get("stock_mapping", {}), fonts, original[3])
     if {c: hex(code) for c, code in stock.items()} != glyphs.get("stock_mapping", {}):
         raise ValueError("复用字形与原厂码位不符")
-    extra = build.ui_targets(original[0]) if report["wordlist"].get("ui_slots") else {}
-    slots.update({(k, v["size"]): v["refs"][0]["jp"] for k, v in extra.items()})
     targets = {}
     for entry in report["written_entries"]:
         start, size = int(entry["offset"], 16), entry["size"]

@@ -11,7 +11,6 @@ COMMANDS = {
     "build": (build.main, "构建全量中文离线回读包"),
     "preview": (preview.main, "复现 Display 单页预览，或单独运行其中一步"),
     "catalog": (catalog.main, "从原厂 DAT 提取文案和固件地址"),
-    "audit-ui": (catalog.audit_ui_main, "扫描固件中被指针引用的全部日文界面文案"),
     "unpack": (unpack.main, "从 DAT 提取裸组件和可载入分析环境的 ELF"),
     "pack": (pack.main, "把 ELF 或裸组件装回 DAT 并校验"),
     "disasm": (rxdis.main, "反汇编指定的 RX 固件地址范围"),
