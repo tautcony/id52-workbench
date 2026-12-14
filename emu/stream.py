@@ -40,6 +40,8 @@ class EmulatorStream:
 
     def __init__(self, session):
         self.session = session
+        self.key_owner = None
+        self.pressed_at = 0.0
         self.driver = None
         self.run_start = None
         self.run_ratio = None
@@ -68,9 +70,15 @@ class EmulatorStream:
             return
         finally:
             with self.session.lock:
+                self._cancel_key(ws)
                 if self.driver is ws:
                     self.driver = None
                     self.run_start = None
+
+    def _cancel_key(self, ws):
+        if self.key_owner is ws:
+            self.session.cancel_hold()
+            self.key_owner = None
 
     def messages(self, sock, ws, pacer):
         fragment = ""
@@ -130,13 +138,32 @@ class EmulatorStream:
                             self.run_start = (time.monotonic_ns(), session.ticks)
                             self.run_ratio = None
                             self.driver = ws
+                        elif kind == "key_hold":
+                            session.begin_hold(action)
+                            self.key_owner = ws
+                            self.pressed_at = time.perf_counter()
+                        elif kind == "key_release":
+                            if self.key_owner is ws:
+                                self.key_owner = None
+                                if self.driver is None:
+                                    elapsed = round((time.perf_counter() - self.pressed_at) * 1000)
+                                    session.end_hold(elapsed, paused=True)
+                                else:
+                                    session.end_hold()
+                        elif kind == "key_cancel":
+                            self._cancel_key(ws)
                         elif kind == "pause":
+                            if self.key_owner is not None:
+                                self._cancel_key(self.key_owner)
                             self.driver = None
                         else:
                             if kind == "reset":
+                                self.key_owner = None
                                 self.driver = None
                                 self.run_ratio = None
                                 self.run_start = None
+                            if kind == "key" and self.key_owner is not None:
+                                raise ValueError("已有按键按下")
                             if kind == "key" and self.driver is not None:
                                 session.schedule_key(action)
                             elif kind == "encoder" and self.driver is not None:
@@ -154,6 +181,8 @@ class EmulatorStream:
 
                 if session.status.startswith("trap") or session.status == "breakpoint":
                     self.driver = None
+                    if self.key_owner is not None:
+                        self._cancel_key(self.key_owner)
                 running = self.driver is not None
                 now = time.monotonic()
                 force = message is not None or running != last_running
