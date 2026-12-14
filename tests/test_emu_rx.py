@@ -449,6 +449,39 @@ class TestRxEmuCore(unittest.TestCase):
             self.assertEqual(s2.mem.read_u32(0x3F4BC), 0)
             self.assertEqual(s2.status, "max_steps")
 
+    def test_quick_speech_stop_returns_to_ui_polling(self):
+        from emu.ui_server import load_eeprom_file
+
+        rom = ROOT / "build/127/component1.bin"
+        ext = ROOT / "build/127/component4.bin"
+        icf = ROOT / "52_JPN_250909.icf"
+        if not all(path.exists() for path in (rom, ext, icf)):
+            self.skipTest("Firmware and EEPROM fixtures required")
+        session = EmuSession(rom.read_bytes(), ext.read_bytes(), eeprom=load_eeprom_file(icf))
+        session._advance_ticks(3000)
+        session.begin_hold({"key": "QUICK"})
+        session._advance_ticks(2000)
+        session.end_hold()
+        session._advance_ticks(600)
+        self.assertEqual(session.mem.read_u8(0x4D9D8), 1)
+        self.assertEqual(session.mem.read_u8(0x8A504) & 0x20, 0)
+        before = session.frame_raw()
+        visits = []
+
+        def observe_poll(cpu, mem):
+            visits.append(session.ticks)
+            return False
+
+        session.hooks.register(0xFFEAF6F3, observe_poll)
+        session.schedule_key({"key": "MENU"})
+        session._advance_ticks(700)
+        self.assertEqual(session.status, "max_steps")
+        self.assertEqual(session.mem.read_u8(0x4D9D8), 0)
+        self.assertEqual(session.mem.read_u8(0x8A504) & 0x20, 0)
+        self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), bytes(5))
+        self.assertTrue(visits and visits[-1] > session.ticks - 50)
+        self.assertNotEqual(before, session.frame_raw())
+
     def test_parse_icf_and_real_icf_if_present(self):
         from emu.ui_server import parse_icf
 

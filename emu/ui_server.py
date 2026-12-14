@@ -179,9 +179,29 @@ class EmuSession:
         self._control_8a510 = 0
         self.mem.mmio_reads[0x8A510] = lambda a, size: self._control_8a510
         self.mem.mmio_writes[0x8A510] = write_control
+
+        # SPCH starts output at FFED7E2A. With no audio sink, draining is
+        # immediate when output stops. FFED7E69 polls and FFED7E74 acknowledges.
+        self._audio_control = 0
+        self._audio_status = 0
+
+        def write_audio_control(addr: int, size: int, value: int) -> None:
+            if self._audio_control & 0x08 and not value & 0x08:
+                self._audio_status |= 0x20
+            self._audio_control = value
+
+        def acknowledge_audio(addr: int, size: int, value: int) -> None:
+            self._audio_status &= value
+
+        self.mem.mmio_reads[0x8A513] = lambda a, size: self._audio_control
+        self.mem.mmio_writes[0x8A513] = write_audio_control
+        self.mem.mmio_reads[0x8A504] = lambda a, size: self._audio_status
+        self.mem.mmio_writes[0x8A504] = acknowledge_audio
+
         self._active_key: tuple[int, int] | None = None
         self._key_events = deque()
         self._key_ready = 0
+        self._hold_start: int | None = None
         self._encoders = [0, 0]
         self._encoder_events: deque[tuple[int, int, int]] = deque()
         # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
@@ -302,17 +322,45 @@ class EmuSession:
             if self.status != "max_steps":
                 return
 
-    def schedule_key(self, action: dict[str, Any]) -> None:
-        """Queue a pulse on the guest timeline without jumping ahead of real time."""
+    def begin_hold(self, action: dict[str, Any]) -> None:
         name = str(action.get("key", ""))
         if name not in KEY_MATRIX:
             raise ValueError(f"未知按键：{name!r}")
+        if self._hold_start is not None:
+            raise ValueError("已有按键按下")
         if len(self._key_events) >= 64:
             raise ValueError("按键队列已满")
-        start = max(self.ticks, self._key_ready)
-        end = start + _clamp_int(action.get("ticks"), 1, 200, KEY_PRESS_TICKS)
-        self._key_events.extend(((start, KEY_MATRIX[name]), (end, None)))
+        self._hold_start = max(self.ticks, self._key_ready)
+        self._key_events.append((self._hold_start, KEY_MATRIX[name]))
+
+    def end_hold(self, minimum: int = KEY_PRESS_TICKS, *, paused: bool = False) -> None:
+        if self._hold_start is None:
+            return
+        if paused:
+            # Limit synchronous replay to three seconds of guest time.
+            minimum = max(KEY_PRESS_TICKS, min(minimum, 3000))
+        end = max(self.ticks, self._hold_start + minimum)
+        self._hold_start = None
+        self._key_events.append((end, None))
         self._key_ready = end + KEY_RELEASE_TICKS
+        if paused:
+            self._advance_ticks(self._key_ready - self.ticks)
+
+    def cancel_hold(self) -> None:
+        if self._hold_start is None:
+            return
+        if self._hold_start >= self.ticks:
+            self._key_events.pop()
+        else:
+            self._set_key(None)
+            self._key_ready = self.ticks + KEY_RELEASE_TICKS
+        self._hold_start = None
+
+    def schedule_key(self, action: dict[str, Any]) -> None:
+        """Queue a pulse on the guest timeline without jumping ahead of real time."""
+        duration = _clamp_int(action.get("ticks"), 1, 200, KEY_PRESS_TICKS)
+        self.begin_hold(action)
+        self.end_hold(duration)
 
     def _set_key(self, key: tuple[int, int] | None) -> None:
         if key == KEY_MATRIX["BACK"] and self.mem.read_u32(MESSAGE_ID):

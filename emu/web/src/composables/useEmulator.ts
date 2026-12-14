@@ -37,6 +37,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   }>()
   type InputAction = { type: 'key'; key: string } | { type: 'encoder'; encoder: 'DIAL' | 'VOL'; delta: number }
   const inputQueue: InputAction[] = []
+  const pressed = ref<{ key: string; source: string } | null>(null)
 
   // Pre-allocated offscreen ImageData buffer for zero-GC RGB565 -> RGBA decoding
   let ctx: CanvasRenderingContext2D | null = null
@@ -129,6 +130,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       if (message.state) {
         const s: EmulatorState = message.state
         if (message.running !== running.value) speedPrimed = false
+        if (running.value && !message.running) pressed.value = null
         running.value = message.running
         state.value = s
         updateSpeed(s, performance.now())
@@ -142,6 +144,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       }
     }
     socket.onclose = () => {
+      pressed.value = null
       running.value = false
       state.value = null
       for (const request of pending.values()) request.reject(new Error('连接已断开'))
@@ -229,8 +232,51 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  function sendKey(key: string) {
-    return enqueueInput({ type: 'key', key })
+  function press(key: string, source: string) {
+    if (pressed.value || (busy.value && !keyQueueActive.value)) return
+    pressed.value = { key, source }
+    const current = pressed.value
+    void postAction({ type: 'key_hold', key }).catch(err => {
+      if (pressed.value === current) pressed.value = null
+      setNote(err.message, 'error')
+    })
+  }
+
+  function release(source: string, cancel = false) {
+    if (pressed.value?.source !== source) return
+    pressed.value = null
+    void postAction({ type: cancel ? 'key_cancel' : 'key_release' })
+      .catch(err => setNote(err.message, 'error'))
+  }
+
+  function cancelPress() {
+    if (pressed.value) release(pressed.value.source, true)
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) cancelPress()
+  }
+
+  function keyBindings(key: string) {
+    return {
+      'data-radio-key': key,
+      'data-pressed': pressed.value?.key === key,
+      onPointerdown(e: PointerEvent) {
+        if (e.button !== 0 || !e.isPrimary || pressed.value) return
+        e.preventDefault()
+        const button = e.currentTarget as HTMLElement
+        button.setPointerCapture(e.pointerId)
+        press(key, 'pointer:' + e.pointerId)
+      },
+      onPointerup: (e: PointerEvent) => release('pointer:' + e.pointerId),
+      onPointercancel: (e: PointerEvent) => release('pointer:' + e.pointerId, true),
+      onLostpointercapture: (e: PointerEvent) => release('pointer:' + e.pointerId, true),
+      onContextmenu: (e: Event) => e.preventDefault(),
+      onClick(e: MouseEvent) {
+        // Assistive activation has no preceding pointer event.
+        if (e.detail === 0 && !pressed.value) void enqueueInput({ type: 'key', key })
+      },
+    }
   }
 
   function sendEncoder(encoder: 'DIAL' | 'VOL', delta: number) {
@@ -238,6 +284,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   }
 
   async function doReset() {
+    cancelPress()
     busy.value = true
     try {
       await postAction({ type: 'reset' })
@@ -253,28 +300,53 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
 
   watch([autoRefresh, refreshInterval, chunkTicks, realtime], configure)
 
+  const shortcuts: Record<string, string> = {
+    KeyM: 'K1_4', KeyD: 'K4_4', KeyQ: 'K4_1',
+    ArrowUp: 'K2_4', ArrowDown: 'K2_1', ArrowLeft: 'K1_2', ArrowRight: 'K3_2',
+    Enter: 'K2_2', Escape: 'K3_4',
+  }
+
+  function onKeyUp(e: KeyboardEvent) {
+    release('keyboard:' + e.code)
+  }
+
   function onKeyDown(e: KeyboardEvent) {
     const t = e.target as HTMLElement | null
     if (t && ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return
     if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (e.code === 'Space') {
+    const focused = t?.closest<HTMLElement>('[data-radio-key]')?.dataset.radioKey
+    const activate = e.code === 'Enter' || e.code === 'Space'
+    if (activate && focused) {
       e.preventDefault()
-      toggleRun()
-    } else if (e.code === 'ArrowRight') {
+      if (!e.repeat) press(focused, 'keyboard:' + e.code)
+    } else if (e.code === 'Space') {
+      e.preventDefault()
+      if (!e.repeat) toggleRun()
+    } else if (e.code === 'ArrowRight' && !running.value) {
       e.preventDefault()
       void tick(1)
     } else if (e.key === 'r' || e.key === 'R') {
-      void doReset()
+      if (!e.repeat) void doReset()
+    } else if (shortcuts[e.code] && !(e.code === 'Enter' && t?.closest('button'))) {
+      e.preventDefault()
+      if (!e.repeat) press(shortcuts[e.code], 'keyboard:' + e.code)
     }
   }
 
   onMounted(() => {
     window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keyup', onKeyUp)
+    window.addEventListener('blur', cancelPress)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     connect()
   })
 
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeyDown)
+    window.removeEventListener('keyup', onKeyUp)
+    window.removeEventListener('blur', cancelPress)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    cancelPress()
     disposed = true
     clearTimeout(reconnect)
     socket.close()
@@ -309,7 +381,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     toggleRun,
     tick,
     rawStep,
-    sendKey,
+    keyBindings,
     sendEncoder,
     doReset,
   }

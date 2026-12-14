@@ -42,7 +42,7 @@ const {
   toggleRun,
   tick,
   rawStep,
-  sendKey,
+  keyBindings,
   sendEncoder,
   doReset,
 } = useEmulator(canvasRef)
@@ -141,8 +141,8 @@ const statItems = computed(() => {
           </div>
 
           <div class="row c2 mb-10">
-            <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_1')">侧键 SQL / MONI</n-button>
-            <n-button type="error" secondary :disabled="busy && !keyQueueActive" @click="sendKey('K0_8')">侧键 PTT</n-button>
+            <n-button secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_1')">侧键 SQL / MONI</n-button>
+            <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_8')">侧键 PTT</n-button>
           </div>
 
           <div class="bezel">
@@ -151,26 +151,27 @@ const statItems = computed(() => {
 
           <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
             <div class="bank">
-              <button @click="sendKey('K1_4')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
-              <button @click="sendKey('K1_1')">MODE<small>SCAN</small></button>
-              <button @click="sendKey('K4_4')">MAIN<small>DUAL</small></button>
+              <button v-bind="keyBindings('K1_4')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
+              <button v-bind="keyBindings('K1_1')">MODE<small>SCAN</small></button>
+              <button v-bind="keyBindings('K4_4')">MAIN<small>DUAL</small></button>
             </div>
             <div class="dpad">
-              <button class="up" title="上" @click="sendKey('K2_4')">RX→CS</button>
-              <button class="left" title="左 · 返回上一级" @click="sendKey('K1_2')">CD</button>
-              <button class="enter" title="确认" @click="sendKey('K2_2')">ENT</button>
-              <button class="right" title="右 · 进入下一级" @click="sendKey('K3_2')">LO</button>
-              <button class="down" title="下" @click="sendKey('K2_1')">DR</button>
+              <button class="up" title="上" v-bind="keyBindings('K2_4')">RX→CS</button>
+              <button class="left" title="左 · 返回上一级" v-bind="keyBindings('K1_2')">CD</button>
+              <button class="enter" title="确认" v-bind="keyBindings('K2_2')">ENT</button>
+              <button class="right" title="右 · 进入下一级" v-bind="keyBindings('K3_2')">LO</button>
+              <button class="down" title="下" v-bind="keyBindings('K2_1')">DR</button>
             </div>
             <div class="bank">
-              <button title="返回" @click="sendKey('K3_4')">VFO/MHz<small>CLR CALL</small></button>
-              <button @click="sendKey('K3_1')">MR<small>MW</small></button>
-              <button @click="sendKey('K4_1')">QUICK<small>SPCH</small></button>
+              <button title="返回" v-bind="keyBindings('K3_4')">VFO/MHz<small>CLR CALL</small></button>
+              <button v-bind="keyBindings('K3_1')">MR<small>MW</small></button>
+              <button v-bind="keyBindings('K4_1')">QUICK<small>SPCH</small></button>
             </div>
           </fieldset>
 
           <n-text depth="3" class="hint">
-            <span v-if="queuedKeyCount">排队中：{{ queuedKeyCount }} 项</span>
+            <span v-if="!queuedKeyCount">按住可长按 · M 菜单 · D 主频段 / 双守候 · Q 快捷</span>
+            <span v-else>排队中：{{ queuedKeyCount }} 项</span>
           </n-text>
         </n-card>
 
@@ -210,7 +211,7 @@ const statItems = computed(() => {
                 <n-checkbox v-model:checked="autoRefresh">自动刷屏</n-checkbox>
               </div>
             </div>
-            <n-text depth="3" style="font-size: 12px">Space 启停 · → 单步 · R 复位</n-text>
+            <n-text depth="3" style="font-size: 12px">Space 启停 · 暂停时 → 单步 · R 复位</n-text>
           </n-card>
 
           <n-card size="small" title="仿真状态 & 时间比值">
@@ -357,7 +358,13 @@ const statItems = computed(() => {
 }
 .keypad button:enabled:hover { filter: brightness(1.3) }
 .keypad button:focus-visible { background: #326d98 }
-.keypad button:enabled:active { background: #18674f }
+[data-radio-key] {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.keypad button[data-pressed="true"] { background: #18674f }
+[data-pressed="true"] { box-shadow: inset 0 0 0 2px #42cfa4 }
 .keypad button:disabled { opacity: .5; cursor: default }
 .row {
   display: grid;
