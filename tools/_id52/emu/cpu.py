@@ -1277,12 +1277,12 @@ class RxCpu:
                 self.r[rs] = tmp
             else:
                 self.mem.write_u32(ea, tmp)
-        elif subop == 0x12:  # MIN
-            if _s32(val) < _s32(self.r[rd]):
-                self.r[rd] = val & 0xFFFFFFFF
-        elif subop == 0x13:  # MAX
-            if _s32(val) > _s32(self.r[rd]):
-                self.r[rd] = val & 0xFFFFFFFF
+        elif subop == 0x12:  # STZ (0xFC 0x48..0x4B): Z 置位时写 0
+            if self.psw & PSW_Z:
+                self.r[rd] = 0
+        elif subop == 0x13:  # STNZ (0xFC 0x4C..0x4F): Z 清零时写 0
+            if not (self.psw & PSW_Z):
+                self.r[rd] = 0
         elif b1 == 0x57 or subop in (0x21, 0x22, 0x23, 0x24, 0x25, 0x29):
             self._float_op(subop, rd, val)
         elif subop == 0x18:  # BSET Rs, Rd / mem
@@ -1375,10 +1375,10 @@ class RxCpu:
             rd = b2 & 0xF
             if sub == 0:  # MVFACHI
                 self.r[rd] = (self.acc >> 32) & 0xFFFFFFFF
-            elif sub == 1:  # MVFACMI
-                self.r[rd] = (self.acc >> 16) & 0xFFFFFFFF
-            elif sub == 2:  # MVFACLO
+            elif sub == 1:  # MVFACLO
                 self.r[rd] = self.acc & 0xFFFFFFFF
+            elif sub == 2:  # MVFACMI
+                self.r[rd] = (self.acc >> 16) & 0xFFFFFFFF
             else:
                 raise RxTrap(f"Unhandled 0xFD 0x1F sub=0x{sub:X} at 0x{pc:08X}")
             self.pc = (pc + 3) & 0xFFFFFFFF
@@ -1566,20 +1566,8 @@ class RxCpu:
                 )
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
-        # 0xFD 0x20..0x2F: SCCnd / BMCnd / STZ / STNZ?
-        # 0xFD 0x20..0x2F: `0xFD 0x20|cc Rd`? No, `SCCnd` is `0xFD 0xD0|cc 0x?`?
-        # Wait: `STZ #imm, Rd` / `STNZ #imm, Rd` / `SCCnd.B/W/L Rd`:
-        # `0xFD 0xD0..0xDF` (b1=0xD0..0xDF): `SCCnd.L Rd`? No, `0xFD 0xD0..0xDF` is `SCCnd` (`b2 = sz[1:0]...`)!
-        # Let's also handle `0xFD 0x6E` (`ROTR #imm5, Rd`), `0xFD 0x6F` (`ROTL #imm5, Rd`),
-        # and `0xFD 0xD0..0xDF`:
-        if 0xD0 <= b1 <= 0xDF:
-            cc = b1 & 0xF
-            sz = (b2 >> 4) & 3  # 0=B, 1=W, 2=L? Actually in RX: b2[7:6]=sz, b2[3:0]=rd? Wait: ld=3 is b2[5:4]=3
-            rd = b2 & 0xF
-            val = 1 if self._cond_rx(cc) else 0
-            self.r[rd] = val
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
+        # SCCnd 在 0xFC 上（见 _exec_fc）；`0xFD 0xD0..0xDF` 不是 SCCnd，而是
+        # `SHLL #imm5, Rs, Rd`（imm = 16..31），由下面的 0x80..0xDF 分支处理。
 
         # 0xFD 0x80..0xDF: 3-op shifts with #imm5:
         # 0x80..0x9F: SHLR #imm5, Rs, Rd
@@ -1615,11 +1603,13 @@ class RxCpu:
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
 
-        if 0xE0 <= b1 <= 0xEF:  # BMCnd #bit3, Rd (0xFD 0xE0..0xE7? b1[2:0]=bit3, b2=cc[3:0] rd[3:0])
-            bit = b1 & 7
-            cc = (b2 >> 4) & 0xF
+        if 0xE0 <= b1 <= 0xFF:  # BMCnd #bit, Rd（cc=0xF 时为 BNOT #bit, Rd）
+            bit = b1 & 0x1F
             rd = b2 & 0xF
-            if self._cond_rx(cc):
+            cc = (b2 >> 4) & 0xF
+            if cc == 0xF:
+                self.r[rd] = (self.r[rd] ^ (1 << bit)) & 0xFFFFFFFF
+            elif self._cond_rx(cc):
                 self.r[rd] = (self.r[rd] | (1 << bit)) & 0xFFFFFFFF
             else:
                 self.r[rd] = (self.r[rd] & ~(1 << bit)) & 0xFFFFFFFF

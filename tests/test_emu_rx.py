@@ -330,5 +330,79 @@ class TestRxDisassembler(unittest.TestCase):
                           f"unexpected transition 0x{pc:08X} -> 0x{nxt:08X} via {text}")
 
 
+class TestRxDecodeFixes(unittest.TestCase):
+    """Encodings whose CPU semantics and disassembly were corrected.
+
+    Every expectation here was cross-checked against binutils ``rx-elf``
+    (``objdump -m rx``) on the exact bytes, so the mnemonics are ground truth
+    rather than this project's own reading of the ISA.
+    """
+
+    def _cpu(self, code: bytes) -> tuple[RxCpu, MemoryBus]:
+        mem = MemoryBus(_word_swap(code))
+        cpu = RxCpu(mem, HookManager())
+        cpu.pc = mem.ROM_BASE
+        return cpu, mem
+
+    def _disasm(self, code: bytes) -> list[str]:
+        mem = MemoryBus(_word_swap(code))
+        return [line.split(maxsplit=2)[2] for line in disasm_range(mem, mem.ROM_BASE, mem.ROM_BASE + len(code))]
+
+    def test_sccnd_memory_operand(self):
+        # FC D1 60 14 -> sceq.b 20[r6] (4 bytes). Previously decoded as
+        # "SCEQ.B R6" + a phantom BEQ.S, i.e. a branch that does not exist.
+        self.assertEqual(self._disasm(bytes.fromhex("fcd16014")), ["SCEQ.B 20[R6]"])
+        cpu, mem = self._cpu(bytes.fromhex("fcd16014"))
+        cpu.r[6] = 0x1000
+        cpu.psw = PSW_Z
+        cpu.step()
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
+        self.assertEqual(mem.read_u8(0x1014), 1)
+        cpu2, mem2 = self._cpu(bytes.fromhex("fcd16014"))
+        cpu2.r[6] = 0x1000
+        cpu2.psw = 0
+        cpu2.step()
+        self.assertEqual(mem2.read_u8(0x1014), 0)
+
+    def test_stz_stnz_are_not_min_max(self):
+        # FC 4B E6 -> stz r14, r6 ; FC 4F E6 -> stnz r14, r6
+        self.assertEqual(self._disasm(bytes.fromhex("fc4be6")), ["STZ R14, R6"])
+        self.assertEqual(self._disasm(bytes.fromhex("fc4fe6")), ["STNZ R14, R6"])
+        cpu, mem = self._cpu(bytes.fromhex("fc4be6"))
+        cpu.r[6], cpu.psw = 0xDEADBEEF, PSW_Z
+        cpu.step()
+        self.assertEqual(cpu.r[6], 0)
+        cpu, mem = self._cpu(bytes.fromhex("fc4fe6"))
+        cpu.r[6], cpu.psw = 0xDEADBEEF, PSW_Z
+        cpu.step()
+        self.assertEqual(cpu.r[6], 0xDEADBEEF)
+        cpu, mem = self._cpu(bytes.fromhex("fc4fe6"))
+        cpu.r[6], cpu.psw = 0xDEADBEEF, 0
+        cpu.step()
+        self.assertEqual(cpu.r[6], 0)
+
+    def test_bmcnd_and_bnot(self):
+        # FD E5 03 -> bmeq #5, r3 ; FD E0 F1 -> bnot #0, r1
+        self.assertEqual(self._disasm(bytes.fromhex("fde503")), ["BMEQ #0x5, R3"])
+        self.assertEqual(self._disasm(bytes.fromhex("fde0f1")), ["BNOT #0x0, R1"])
+        cpu, _ = self._cpu(bytes.fromhex("fde503"))
+        cpu.r[3], cpu.psw = 0, PSW_Z
+        cpu.step()
+        self.assertEqual(cpu.r[3], 1 << 5)
+        cpu, _ = self._cpu(bytes.fromhex("fde0f1"))
+        cpu.r[1], cpu.psw = 1, 0
+        cpu.step()
+        self.assertEqual(cpu.r[1], 0)
+
+    def test_fd_fd0_is_shift_not_sccnd(self):
+        # FD D1 60 -> shll #17, r6, r0 (was swallowed by a bogus SCCnd branch)
+        self.assertEqual(self._disasm(bytes.fromhex("fdd160")), ["SHLL #0x11, R6, R0"])
+        cpu, mem = self._cpu(bytes.fromhex("fdd160"))
+        cpu.r[6] = 0x0000_FFFF
+        cpu.step()
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 3)
+        self.assertEqual(cpu.r[0], 0xFFFE_0000)
+
+
 if __name__ == "__main__":
     unittest.main()

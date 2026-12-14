@@ -336,14 +336,20 @@ class RxDisassembler:
             return f"{direct[b1]} {ea}, R{rd}", 3 + n
         names = {0x04: "MAX", 0x05: "MIN", 0x06: "EMUL", 0x07: "EMULU", 0x08: "DIV",
                  0x09: "DIVU", 0x0C: "TST", 0x0D: "XOR", 0x0E: "NOT", 0x10: "XCHG",
-                 0x12: "MIN", 0x13: "MAX", 0x18: "BSET", 0x19: "BCLR", 0x1A: "BTST",
+                 0x12: "STZ", 0x13: "STNZ", 0x18: "BSET", 0x19: "BCLR", 0x1A: "BTST",
                  0x1B: "BNOT"}
         if subop in names:
             if subop in (0x18, 0x19, 0x1A, 0x1B) and ld != 3:
                 ea, n = self.ea(pc + 3, ld, rd, 1)
             return f"{names[subop]} {ea}, R{rd}", 3 + n
-        if 0x34 <= subop <= 0x36:
-            return f"SC{CC[b2 & 0xF]}.{SZNAME[subop - 0x34]} R{(b2 >> 4) & 0xF}", 3
+        if 0xD0 <= b1 <= 0xDB:  # SCCnd.B/W/L dsp[Rd] / [Rd] / Rd
+            sz = (b1 >> 2) & 3
+            ld2 = b1 & 3
+            dest, cc = (b2 >> 4) & 0xF, b2 & 0xF
+            if ld2 == 3:
+                return f"SC{CC[cc]}.{SZNAME[sz]} R{dest}", 3
+            ea, n = self.ea(pc + 3, ld2, dest, 1 << sz)
+            return f"SC{CC[cc]}.{SZNAME[sz]} {ea}", 3 + n
         if 0x38 <= subop <= 0x3F:
             return f"BM{CC[b2 & 0xF]}.{subop & 7:X} {ea}", 3 + n
         if b1 == 0x57:  # UTOF
@@ -360,9 +366,9 @@ class RxDisassembler:
             name = {1: "FCMP", 2: "FADD", 3: "FMUL"}[b2 >> 4]
             return f"{name} #0x{self.le32(pc + 3):08X}, R{b2 & 0xF}", 7
         if b1 == 0x17:
-            return f"MVTA{'' if (b2 >> 4) == 0 else 'C'} R{b2 & 0xF}", 3
+            return f"MVTA{'CHI' if (b2 >> 4) == 0 else 'CLO'} R{b2 & 0xF}, A0", 3
         if b1 == 0x1F:
-            return f"MVFA{['CHI', 'CMI', 'CLO'][(b2 >> 4) & 3]} R{b2 & 0xF}", 3
+            return f"MVFA{['CHI', 'CLO', 'CMI'][(b2 >> 4) & 3]} #0, A0, R{b2 & 0xF}", 3
         if 0x20 <= b1 <= 0x22:
             return f"MOV.{SZNAME[b1 - 0x20]} R{b2 & 0xF}, [R{(b2 >> 4) & 0xF}+]", 3
         if 0x24 <= b1 <= 0x26:
@@ -393,13 +399,14 @@ class RxDisassembler:
             name = {0x60: "SHLR", 0x61: "SHAR", 0x62: "SHLL", 0x64: "ROTR",
                     0x65: "REVW", 0x66: "ROTL", 0x67: "REVL"}[b1]
             return f"{name} R{(b2 >> 4) & 0xF}, R{b2 & 0xF}", 3
-        if 0xD0 <= b1 <= 0xDF:
-            return f"SC{CC[b1 & 0xF]} R{b2 & 0xF}", 3
         if 0x80 <= b1 <= 0xDF:
             name = "SHLR" if b1 < 0xA0 else ("SHAR" if b1 < 0xC0 else "SHLL")
             return f"{name} #0x{b1 & 0x1F:X}, R{(b2 >> 4) & 0xF}, R{b2 & 0xF}", 3
-        if 0xE0 <= b1 <= 0xEF:
-            return f"BM{CC[(b2 >> 4) & 0xF]}.{b1 & 7:X} R{b2 & 0xF}", 3
+        if 0xE0 <= b1 <= 0xFF:  # BMCnd #bit, Rd / BNOT #bit, Rd（cc=0xF）
+            bit, rd, cc = b1 & 0x1F, b2 & 0xF, (b2 >> 4) & 0xF
+            if cc == 0xF:
+                return f"BNOT #0x{bit:X}, R{rd}", 3
+            return f"BM{CC[cc]} #0x{bit:X}, R{rd}", 3
         return f".word 0xFD{b1:02X}", 2
 
     def _opFE(self, pc: int) -> tuple[str, int]:

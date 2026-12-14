@@ -70,4 +70,8 @@ uv run --locked python tools/id52.py preview
 uv run --locked python tools/id52.py disasm 0xFFE00A84 0xFFE00B25
 ```
 
+`build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 做基准，逐条比对真实执行过的指令
+（长度 + 助记符）。构建基准工具的命令、比对口径与据此修正的 5 处解码错误见
+[RX 解码器对照校验](docs/evidence/rx-decode-audit.md)。
+
 模拟器侧的任务表布局、调度扫描范围与开机轮询阻塞点见 [RTOS 任务模型](docs/evidence/rtos-task-model.md)。
