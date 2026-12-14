@@ -365,7 +365,7 @@ class TestRxEmuCore(unittest.TestCase):
         cpu.run(max_steps=50_000)
         self.assertGreater(cpu.steps, 100_000)
 
-    def test_vector164_tick_renders_boot_frame(self):
+    def test_firmware_boot_and_ui_timers(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/127/component4.bin"
         if not (rom_path.exists() and ext_path.exists()):
@@ -374,21 +374,28 @@ class TestRxEmuCore(unittest.TestCase):
         from emu.ui_server import EmuSession
 
         session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
-        session.handle_action({"type": "tick", "count": 600})
-        session.handle_action({"type": "tick", "count": 600})
+        session._advance_ticks(3200)
         state = session.state_dict()
         self.assertEqual(state["status"], "max_steps")
         self.assertGreater(state["fb_nonzero"], 0)
-        self.assertGreater(state["tick_irq"], 0)
-        self.assertEqual(session.mem.read_bytes(0x50360, 7), session.rtc.read(1200))
+        self.assertEqual(state["tick_irq"], 3200)
+        self.assertEqual(state["timer_irq"], 3200)
+        self.assertEqual(session.mem.read_u8(0x4BE02), 0)
+        self.assertEqual(session.mem.read_u8(0x4BE0A), 0)
+        self.assertEqual(session.mem.read_u16(0x44FD8), 800)
+        self.assertEqual(session.mem.read_bytes(0x50360, 7), session.rtc.read(3200))
         self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
         self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
         self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), b"\x00\x00\x00\x00\x00")
         session.handle_action({"type": "key_hold", "key": "K3_1"})
         self.assertEqual(session._active_key, (3, 0x01))
+        session._advance_ticks(1200)
+        self.assertEqual(session.mem.read_u8(0x4BE21), 1)
         session.handle_action({"type": "key_release"})
         self.assertIsNone(session._active_key)
+        session._advance_ticks(200)
+        self.assertEqual(session.mem.read_u8(0x4BE21), 0)
         with self.assertRaises(ValueError):
             session.handle_action({"type": "key", "key": "NO_SUCH_KEY"})
         with self.assertRaises(ValueError):
@@ -405,25 +412,42 @@ class TestRxEmuCore(unittest.TestCase):
             from emu.ui_server import load_eeprom_file
 
             s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf))
-            s2.handle_action({"type": "tick", "count": 600})
-            s2.handle_action({"type": "tick", "count": 600})
-            s2.handle_action({"type": "tick", "count": 600})
+            s2._advance_ticks(3000)
             self.assertEqual(s2.mem.read_bytes(0xAF31, 4), b"\x00\x00\x00\x00")
             fb_before = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
             s2.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 1})
             fb_after_dial = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
             self.assertNotEqual(fb_before, fb_after_dial)
             s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
-            fb_after_vol = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            self.assertNotEqual(fb_after_dial, fb_after_vol)
+            self.assertTrue(s2.mem.read_u8(0x3F65C) & 0x20)
             # Repeated single-step VOL clicks must not suffer runaway acceleration.
             for _ in range(5):
                 s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
             self.assertGreater(s2.mem.read_u8(0x4BA12), 0)
             self.assertGreaterEqual(s2.mem.read_u8(0x4BD71), 40)
+            # The LCD redraw can lag the volume flag after tuning.
+            s2._advance_ticks(200)
+            self.assertTrue(s2.mem.read_u8(0x3F65C) & 0x20)
+            self.assertNotEqual(fb_after_dial, s2.frame_raw())
+            s2._advance_ticks(900)
+            self.assertGreaterEqual(s2.mem.read_u16(0x44F86), 251)
+            self.assertFalse(s2.mem.read_u8(0x3F65C) & 0x20)
+            fb_before_menu = s2.frame_raw()
             s2.handle_action({"type": "key", "key": "MENU"})
+            s2._advance_ticks(200)
             fb_after_menu = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            self.assertNotEqual(fb_after_vol, fb_after_menu)
+            self.assertNotEqual(fb_before_menu, fb_after_menu)
+            s2.handle_action({"type": "key", "key": "BACK"})
+            s2._advance_ticks(200)
+            s2.mem.write_u32(0x3F4BC, 122)
+            s2.mem.write_u16(0x3F4C2, 500)
+            s2.mem.write_u16(0x44FD8, 0)
+            s2._advance_ticks(2000)
+            self.assertEqual(s2.mem.read_u16(0x44FD8), 500)
+            self.assertEqual(s2.mem.read_u32(0x3F4BC), 122)
+            s2._advance_ticks(100)
+            self.assertEqual(s2.mem.read_u32(0x3F4BC), 0)
+            self.assertEqual(s2.status, "max_steps")
 
     def test_parse_icf_and_real_icf_if_present(self):
         from emu.ui_server import parse_icf
@@ -539,6 +563,35 @@ class TestRxDecodeFixes(unittest.TestCase):
     def _disasm(self, code: bytes) -> list[str]:
         mem = MemoryBus(_word_swap(code))
         return [line.split(maxsplit=2)[2] for line in disasm_range(mem, mem.ROM_BASE, mem.ROM_BASE + len(code))]
+
+    def test_mov_immediate_short_displacement(self):
+        for code, size, reg, disp in [
+            ("3c9c01", "B", 1, 28), ("3cc120", "B", 4, 17),
+            ("3dffff", "W", 7, 62), ("3e80ff", "L", 0, 64),
+            ("3e6440", "L", 6, 16),
+        ]:
+            with self.subTest(code=code):
+                raw = bytes.fromhex(code)
+                width = 1 << "BWL".index(size)
+                self.assertEqual(self._disasm(raw), [f"MOV.{size} #0x{raw[2]:X}, {disp}[R{reg}]"])
+                cpu, mem = self._cpu(raw)
+                cpu.r[reg], cpu.r[reg + 8] = 0x1000, 0x2000
+                mem.write_bytes(0x1000 + disp, b"\xaa" * (width + 1))
+                cpu.step()
+                self.assertEqual(cpu.pc, mem.ROM_BASE + 3)
+                self.assertEqual(mem.read_bytes(0x1000 + disp, width + 1),
+                                 raw[2].to_bytes(width, "big") + b"\xaa")
+                self.assertEqual(mem.read_bytes(0x2000, 64), bytes(64))
+
+    def test_adc_immediate_with_carry(self):
+        code = bytes.fromhex("fd742400")
+        self.assertEqual(self._disasm(code), ["ADC #0x0, R4"])
+        cpu, mem = self._cpu(code)
+        cpu.r[4], cpu.psw = 0xFFFFFFFF, PSW_C
+        cpu.step()
+        self.assertEqual(cpu.r[4], 0)
+        self.assertEqual(cpu.psw, PSW_C | PSW_Z)
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
 
     def test_fc_bit_register_order(self):
         for opcode, name, expected in [
@@ -751,11 +804,20 @@ class MessageTimerTests(unittest.TestCase):
         self.mem.write_u32(0x3F4BC, 122)
         self.mem.write_u16(0x3F4C2, 500)
 
-    def test_expiry_uses_guest_time_and_strict_greater_than(self):
-        self.session._advance_ticks(2000)
-        self.assertEqual(self.mem.read_u16(0x44FD8), 500)
-        self.session._advance_ticks(4)
-        self.assertEqual(self.mem.read_u16(0x44FD8), 501)
+    def test_input_wakes_idle_session(self):
+        self.mem.write_u8(0x4BE0C, 1)
+        self.session.schedule_encoder({"encoder": "VOL", "delta": 1})
+        self.session._advance_ticks(1)
+        self.assertEqual(self.mem.read_u8(0x4BE0C), 0)
+        self.mem.write_u8(0x4BE0C, 1)
+        self.session.schedule_key({"key": "MENU"})
+        self.session._advance_ticks(1)
+        self.assertEqual(self.mem.read_u8(0x4BE0C), 0)
+
+    def test_no_host_timer_compensation(self):
+        self.session._advance_ticks(8)
+        self.assertEqual(self.mem.read_u16(0x44FD8), 0)
+        self.assertEqual(self.mem.read_u16(0x4BA11), 0)
 
     def test_back_consumed_only_on_passive_timed_notice(self):
         self.session.schedule_key({"key": "K3_4"})
@@ -785,15 +847,34 @@ class TickDeliveryTests(unittest.TestCase):
             session = EmuSession(bytes(0x200000), b"")
         session.cpu = Mock()
         session.cpu.run.return_value = "max_steps"
-        session.cpu.trigger_interrupt.side_effect = [False, False, False, False, True]
-        with patch("emu.ui_server.STEPS_PER_TICK", 3):
+        session.cpu.trigger_interrupt.side_effect = [False] * 7 + [True, False, True] + [False] * 3
+        with patch("emu.ui_server.STEPS_PER_TICK", 10):
             session._advance_ticks(1)
-            self.assertTrue(session.tick_pending)
+            self.assertTrue(session.rtos.pending)
+            self.assertFalse(session.timer.pending)
             session._advance_ticks(1)
-        self.assertFalse(session.tick_pending)
-        self.assertEqual((session.tick_irq, session.tick_merged, session.tick_deferred), (1, 1, 2))
+        self.assertFalse(session.rtos.pending)
+        self.assertTrue(session.timer.pending)
+        self.assertEqual((session.rtos.delivered, session.rtos.merged, session.rtos.deferred), (1, 1, 2))
+        self.assertEqual((session.timer.delivered, session.timer.deferred), (1, 1))
         self.assertEqual([c.kwargs["max_steps"] for c in session.cpu.run.call_args_list],
-                         [1, 1, 1, 1, 2])
+                         [1] * 7 + [3, 1, 6, 1, 1, 1])
+        session.cpu.trigger_interrupt.assert_called_with(144, ipl=2)
+
+    def test_timer_wakes_wait_with_rtos_masked(self):
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(_word_swap(bytes.fromhex("7f96 6611 7f95")), b"")
+        cpu = session.cpu
+        cpu.pc = session.mem.ROM_BASE
+        cpu.r[0] = 0x1000
+        cpu.psw = 1 << 24
+        session.mem.write_u32(144 * 4, cpu.pc + 2)
+        with patch("emu.ui_server.STEPS_PER_TICK", 7):
+            session._advance_ticks(1)
+        self.assertTrue(session.rtos.pending)
+        self.assertEqual(session.timer.delivered, 1)
+        self.assertFalse(cpu.waiting)
+        self.assertEqual(cpu.r[1], 1)
 
 
 if __name__ == "__main__":
