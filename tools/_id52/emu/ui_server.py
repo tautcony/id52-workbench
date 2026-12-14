@@ -31,6 +31,38 @@ MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
 EEPROM_SIZE = 0x40000
 
+# 13 physical keys from 0xFFE650E9..0xFFE652C9 -> (byte_offset_in_0x4BE1E, bit_mask)
+KEY_MATRIX: dict[str, tuple[int, int]] = {
+    "K0_1": (0, 0x01),   # SQL / MONI (side)
+    "K0_8": (0, 0x08),   # PTT (side)
+    "K1_1": (1, 0x01),   # DR (K1_1)
+    "K1_2": (1, 0x02),   # LEFT
+    "K1_4": (1, 0x04),   # MENU
+    "K2_1": (2, 0x01),   # DOWN
+    "K2_2": (2, 0x02),   # ENT
+    "K2_4": (2, 0x04),   # UP
+    "K3_1": (3, 0x01),   # V/M / BAND (K3_1)
+    "K3_2": (3, 0x02),   # RIGHT
+    "K3_4": (3, 0x04),   # BACK / CLR
+    "K4_1": (4, 0x01),   # QUICK
+    "K4_4": (4, 0x04),   # MAIN / DUAL (K4_4)
+    # Friendly aliases
+    "SQL": (0, 0x01),
+    "MONI": (0, 0x01),
+    "PTT": (0, 0x08),
+    "DR": (1, 0x01),
+    "LEFT": (1, 0x02),
+    "MENU": (1, 0x04),
+    "DOWN": (2, 0x01),
+    "ENT": (2, 0x02),
+    "UP": (2, 0x04),
+    "VM": (3, 0x01),
+    "RIGHT": (3, 0x02),
+    "BACK": (3, 0x04),
+    "QUICK": (4, 0x01),
+    "MAIN_DUAL": (4, 0x04),
+}
+
 
 def parse_icf(text: str) -> bytes:
     """Parse an Icom Clone Format (.icf) ASCII hex file into a 256 KB EEPROM image."""
@@ -92,6 +124,7 @@ _HTML_PAGE = """<!DOCTYPE html>
   .row { display: grid; gap: 8px; }
   .row + .row { margin-top: 8px; }
   .row.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .row.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .row.c2.align { align-items: center; }
   button { background: #26303d; color: var(--text); border: 1px solid #394657; border-radius: 6px;
            padding: 9px 8px; font-size: 13px; font-weight: 500; font-family: inherit; cursor: pointer;
@@ -182,6 +215,34 @@ _HTML_PAGE = """<!DOCTYPE html>
           <button onclick="rawStep()">裸跑</button>
         </div>
         <div class="hint">1 ms 仿真时间 = 10,000 条指令 + 一次 RTOS tick 中断（矢量 164）。「裸跑」只推进指令、不注入中断，适合跟单条路径。</div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">按键输入 (0x4BE1E)</h2>
+        <div class="row c3">
+          <button onclick="sendKey('K1_4')">MENU</button>
+          <button onclick="sendKey('K2_4')">▲ UP</button>
+          <button onclick="sendKey('K4_1')">QUICK</button>
+        </div>
+        <div class="row c3">
+          <button onclick="sendKey('K1_2')">◀ LEFT</button>
+          <button onclick="sendKey('K2_2')">● ENT</button>
+          <button onclick="sendKey('K3_2')">▶ RIGHT</button>
+        </div>
+        <div class="row c3">
+          <button onclick="sendKey('K3_4')">BACK</button>
+          <button onclick="sendKey('K2_1')">▼ DOWN</button>
+          <button onclick="sendKey('K4_4')">MAIN/DUAL</button>
+        </div>
+        <div class="row c2">
+          <button onclick="sendKey('K1_1')">DR (K1·1)</button>
+          <button onclick="sendKey('K3_1')">V/M (K3·1)</button>
+        </div>
+        <div class="row c2">
+          <button onclick="sendKey('K0_1')">SQL / MONI</button>
+          <button onclick="sendKey('K0_8')">PTT</button>
+        </div>
+        <div class="hint">点击即注入按键脉冲（保持 60 ms 后释放并推进 200 ms 刷新画面）。</div>
       </div>
 
       <div class="card">
@@ -320,6 +381,22 @@ async function rawStep() {
   }
 }
 
+async function sendKey(k) {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const s = await post({type: 'key', key: k, ticks: 60});
+    if (s.status.startsWith('trap')) {
+      note('固件异常：' + s.status);
+      stop();
+    }
+  } catch (e) {
+    note('按键失败：' + e.message);
+  } finally {
+    setBusy(false);
+  }
+}
+
 async function doReset() {
   stop();
   try {
@@ -432,6 +509,10 @@ class EmuSession:
         if len(eeprom) > 0x40000:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(0x40000, b"\xff"))
+        # 0x3F943 为工厂/校准模式标志（0xFF 表示未校准的工程模式，会出现 REF1:81/SLO 并屏蔽常规按键）；
+        # .icf 文件通常不包含该偏移，默认置 0x00 以正常用户双段待机模式开机。
+        if self.eeprom[0x3F943] == 0xFF:
+            self.eeprom[0x3F943] = 0x00
         self.eeprom_writes = 0
         self.seq = 0
         self.ticks = 0
@@ -447,6 +528,10 @@ class EmuSession:
         self.mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
         self.mem.mmio_reads[0x00080006] = lambda a, s: 0xFFFF
         self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
+        self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
+        self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        self._active_key: tuple[int, int] | None = None
+        # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
         def eeprom_transfer(c: RxCpu, m: MemoryBus) -> None:
@@ -462,12 +547,13 @@ class EmuSession:
                 self.eeprom_writes += length
             self.hooks.ret(c, m, 0)
 
+        # EEPROM 读 / 写底层驱动：重定向到 self.eeprom 256 KiB 镜像
         self.hooks.register(0xFFF01A80, eeprom_transfer)
         self.hooks.register(0xFFF019ED, eeprom_transfer)
         def subcpu_sync(c: RxCpu, m: MemoryBus) -> bool:
             """Inject a 53-byte coprocessor frame into 0x4B252 and let 0xFFE974FA copy it to 0x4B21A."""
             payload = bytearray(53)
-            payload[0:6] = b"010000"
+            payload[0:6] = b"302E00"
             payload[6:12] = b"010000"
             for off in range(32, 48, 2):
                 payload[off] = 0x0C
@@ -479,11 +565,39 @@ class EmuSession:
             c.pc = 0xFFE974FA
             return True
 
+        def scan_keys(c: RxCpu, m: MemoryBus) -> bool:
+            m.write_bytes(0x4BE1E, b"\x00\x00\x00\x00\x00")
+            key = self._active_key
+            # 正常用户模式下在开机 200..350ms 自动注入一次 K1_4（电源键）脉冲，使机器自动上电进入待机界面
+            if key is None and 200 <= self.ticks < 350:
+                key = KEY_MATRIX["K1_4"]
+            if key is not None:
+                bidx, mask = key
+                m.write_u8(0x4BE1E + bidx, mask)
+            self.hooks.ret(c, m, 0)
+            return True
+
+        # 硬件初始化轮询桩：直接返回 0（就绪）
         self.hooks.register(0xFFEB6CF4, lambda c, m: self.hooks.ret(c, m, 0))
+        # 按键矩阵与侧键扫描：跳过硬件消抖，直接把 _active_key 写入 0x4BE1E[0..4]
+        self.hooks.register(0xFFEBB695, scan_keys)
+        self.hooks.register(0xFFEBB2D9, scan_keys)
+        # 协处理器（Sub-CPU）串口同步等待：直接返回 0（不阻塞）
         self.hooks.register(0xFFE97353, lambda c, m: self.hooks.ret(c, m, 0))
+        # 注入 53 字节 Sub-CPU 状态帧（302E00 匹配 3.02-E00 + 010000 + 0x0C 频段字）到 0x4B252 并转交 0xFFE974FA
         self.hooks.register(0xFFE96F28, subcpu_sync)
+        # 在版本比对前向 0x4BD50 写入 DSP 版本串 "3.61-000\x00"（匹配 0xFFE54435），使 0xAF31..0xAF34 全 0、消除报错弹窗
+        self.hooks.register(0xFFEAD7C2, lambda c, m: (m.write_bytes(0x4BD50, b"3.61-000\x00"), False)[1])
+        # 满足 0xFFEAFE63 按键差分扫描的硬件门控引脚（0x44E83 bit2=0、0x44E85 bit2=1）
+        self.hooks.register(0xFFE9755C, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
+        self.hooks.register(0xFFE975CA, lambda c, m: (self.hooks.ret(c, m, 1), True)[1])
+        # 解除 0x442F6 bit5 锁键拦截，允许 0xFFEB0049 正常分发 UI 按键
+        self.hooks.register(0xFFE6D40A, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
+        # 总线/ADC 轮询等待：返回 0 表示完成
         self.hooks.register(0xFFE97095, lambda c, m: self.hooks.ret(c, m, 0))
+        # 电源/电池检测：返回 1 表示供电正常
         self.hooks.register(0xFFEB6D94, lambda c, m: self.hooks.ret(c, m, 1))
+        # 清除外设初始化自检超时/错误状态标志
         self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
         self.hooks.register(0xFFEB80FE, lambda c, m: (m.write_u8(0x0004BE03, 0), False)[1])
         self.hooks.register(0xFFEB823A, lambda c, m: (m.write_u8(c.r[13], 0), False)[1])
@@ -552,6 +666,28 @@ class EmuSession:
                 self._run_steps(_clamp_int(payload.get("count"), 1, MAX_STEPS_BATCH, 1))
             elif kind == "step10k":  # 兼容旧版前端
                 self._run_steps(10_000)
+            elif kind == "key":
+                key_name = str(payload.get("key", ""))
+                if key_name not in KEY_MATRIX:
+                    raise ValueError(f"未知按键：{key_name!r}")
+                hold = _clamp_int(payload.get("ticks"), 1, 200, 60)
+                if self.mem.read_u8(0x4BE0C) != 0:
+                    self.mem.write_u8(0x4BE0C, 0)
+                self._active_key = KEY_MATRIX[key_name]
+                try:
+                    self._advance_ticks(hold)
+                finally:
+                    self._active_key = None
+                self._advance_ticks(200)
+            elif kind == "key_hold":
+                key_name = str(payload.get("key", ""))
+                if key_name not in KEY_MATRIX:
+                    raise ValueError(f"未知按键：{key_name!r}")
+                if self.mem.read_u8(0x4BE0C) != 0:
+                    self.mem.write_u8(0x4BE0C, 0)
+                self._active_key = KEY_MATRIX[key_name]
+            elif kind == "key_release":
+                self._active_key = None
             else:
                 raise ValueError(f"未知动作：{kind!r}")
 
