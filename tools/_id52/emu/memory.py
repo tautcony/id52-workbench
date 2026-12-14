@@ -27,6 +27,8 @@ class MemoryBus:
     RAM_HIGH_SIZE = 0x00010000 # 64 KB (0x00FF0000..0x00FFFFFF)
 
     EXT_FLASH_BASE = 0x05000000
+    EXT_RAM_BASE = 0x07000000
+    EXT_RAM_SIZE = 0x00800000  # 8 MB external SRAM/SDRAM
     ROM_BASE = 0xFFE00000
 
     def __init__(
@@ -42,6 +44,7 @@ class MemoryBus:
         self.ext_flash_end = self.EXT_FLASH_BASE + len(self.ext_flash)
         self.ram_low = bytearray(self.RAM_LOW_SIZE)
         self.ram_high = bytearray(self.RAM_HIGH_SIZE)
+        self.ext_ram = bytearray(self.EXT_RAM_SIZE)
         self.strict = strict
         self.mmio_reads: dict[int, Callable[[int, int], int]] = {}
         self.mmio_writes: dict[int, Callable[[int, int, int], None]] = {}
@@ -53,6 +56,8 @@ class MemoryBus:
             return self.ram_low, addr - self.RAM_LOW_BASE
         if self.RAM_HIGH_BASE <= addr and addr + size <= self.RAM_HIGH_BASE + self.RAM_HIGH_SIZE:
             return self.ram_high, addr - self.RAM_HIGH_BASE
+        if self.EXT_RAM_BASE <= addr and addr + size <= self.EXT_RAM_BASE + self.EXT_RAM_SIZE:
+            return self.ext_ram, addr - self.EXT_RAM_BASE
         if not write:
             if self.ROM_BASE <= addr and addr + size <= self.rom_end:
                 return self.rom, addr - self.ROM_BASE
