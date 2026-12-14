@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import deque
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -149,6 +150,8 @@ class EmuSession:
         self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
         self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
         self._active_key: tuple[int, int] | None = None
+        self._key_events = deque()
+        self._key_ready = 0
         # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
@@ -225,26 +228,63 @@ class EmuSession:
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.ticks = 0
         self.tick_irq = 0
+        self.tick_deferred = 0
+        self.tick_pending = False
+        self.tick_merged = 0
         self.exec_wall_ms = 0.0
         self._png = None
         self._png_seq = -1
         self._run_steps(60_000)
 
-    def _run_steps(self, count: int) -> None:
+    def _run_steps(self, count: int, *, tick: bool = False) -> None:
         try:
-            self.status = self.cpu.run(max_steps=count)
+            if tick:
+                count = self._deliver_tick(count)
+            if count:
+                self.status = self.cpu.run(max_steps=count)
         except RxTrap as exc:
             self.status = f"trap: {exc}"
         self.seq += 1
 
-    def _advance_ticks(self, count: int) -> None:
-        """每 tick = 1 ms：先送矢量 164（RTOS 时基中断，IPL=1 不抢占 IPL=2 内核临界区），再跑 10,000 条指令。"""
-        for _ in range(count):
+    def _deliver_tick(self, budget: int) -> int:
+        """Return the remaining steps after waiting for vector 164 to be unmasked."""
+        if self.tick_pending:
+            self.tick_merged += 1
+        self.tick_pending = True
+        for remaining in range(budget, 0, -1):
             if self.cpu.trigger_interrupt(164, ipl=1):
+                self.tick_pending = False
                 self.tick_irq += 1
-            self._run_steps(STEPS_PER_TICK)
+                return remaining
+            if remaining == budget:
+                self.tick_deferred += 1
+            self.status = self.cpu.run(max_steps=1)
+            if self.status != "max_steps":
+                break
+        return 0
+
+    def schedule_key(self, action: dict[str, Any]) -> None:
+        """Queue a pulse on the guest timeline without jumping ahead of real time."""
+        name = str(action.get("key", ""))
+        if name not in KEY_MATRIX:
+            raise ValueError(f"未知按键：{name!r}")
+        if len(self._key_events) >= 64:
+            raise ValueError("按键队列已满")
+        start = max(self.ticks, self._key_ready)
+        end = start + _clamp_int(action.get("ticks"), 1, 200, KEY_PRESS_TICKS)
+        self._key_events.extend(((start, KEY_MATRIX[name]), (end, None)))
+        self._key_ready = end + KEY_RELEASE_TICKS
+
+    def _advance_ticks(self, count: int) -> None:
+        """Latch vector 164 until unmasked, charging retries to the same tick budget."""
+        for _ in range(count):
+            while self._key_events and self._key_events[0][0] <= self.ticks:
+                _, self._active_key = self._key_events.popleft()
+                if self._active_key is not None:
+                    self.mem.write_u8(0x4BE0C, 0)
+            self._run_steps(STEPS_PER_TICK, tick=True)
             self.ticks += 1
-            if self.status.startswith("trap"):
+            if self.status.startswith("trap") or self.status == "breakpoint":
                 break
 
     def render_png(self) -> bytes:
@@ -334,6 +374,9 @@ class EmuSession:
                 "wall_ms": round(self.exec_wall_ms, 1),
                 "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
                 "tick_irq": self.tick_irq,
+                "tick_deferred": self.tick_deferred,
+                "tick_pending": self.tick_pending,
+                "tick_merged": self.tick_merged,
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,
@@ -413,7 +456,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--eeprom", type=Path, default=None, help="可选 256 KB EEPROM 镜像文件")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
-    parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--no-browser", default=True, action="store_true")
     args = parser.parse_args(argv)
 
     use_jit = sys.implementation.name == "pypy"
