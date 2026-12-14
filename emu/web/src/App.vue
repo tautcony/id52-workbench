@@ -17,13 +17,8 @@ import {
   NText,
 } from 'naive-ui'
 import {
-  CaretBack,
-  CaretDown,
-  CaretForward,
-  CaretUp,
   Pause,
   Play,
-  RadioButtonOn,
   Refresh,
 } from '@vicons/ionicons5'
 import { useEmulator } from './composables/useEmulator'
@@ -134,45 +129,27 @@ const statItems = computed(() => {
             <canvas ref="canvasRef" class="screen" width="320" height="280" />
           </div>
 
-          <div class="keypad-group">
-            <div class="row c3">
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K1_4')">MENU</n-button>
-              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K2_4')">
-                <template #icon><n-icon><CaretUp /></n-icon></template>
-                UP
-              </n-button>
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K4_1')">QUICK</n-button>
+          <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
+            <div class="bank">
+              <button @click="sendKey('K1_4')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
+              <button @click="sendKey('K1_1')">MODE<small>SCAN</small></button>
+              <button @click="sendKey('K4_4')">MAIN<small>DUAL</small></button>
             </div>
-            <div class="row c3">
-              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K1_2')">
-                <template #icon><n-icon><CaretBack /></n-icon></template>
-                LEFT
-              </n-button>
-              <n-button type="info" secondary :disabled="busy && !keyQueueActive" @click="sendKey('K2_2')">
-                <template #icon><n-icon><RadioButtonOn /></n-icon></template>
-                ENT
-              </n-button>
-              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K3_2')">
-                <template #icon><n-icon><CaretForward /></n-icon></template>
-                RIGHT
-              </n-button>
+            <div class="dpad">
+              <button class="up" title="上" @click="sendKey('K2_4')">RX→CS</button>
+              <button class="left" title="左 · 返回上一级" @click="sendKey('K1_2')">CD</button>
+              <button class="enter" title="确认" @click="sendKey('K2_2')">ENT</button>
+              <button class="right" title="右 · 进入下一级" @click="sendKey('K3_2')">LO</button>
+              <button class="down" title="下" @click="sendKey('K2_1')">DR</button>
             </div>
-            <div class="row c3">
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K3_4')">BACK</n-button>
-              <n-button :disabled="busy && !keyQueueActive" @click="sendKey('K2_1')">
-                <template #icon><n-icon><CaretDown /></n-icon></template>
-                DOWN
-              </n-button>
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K4_4')">MAIN / DUAL</n-button>
+            <div class="bank">
+              <button title="返回" @click="sendKey('K3_4')">VFO/MHz<small>CLR CALL</small></button>
+              <button @click="sendKey('K3_1')">MR<small>MW</small></button>
+              <button @click="sendKey('K4_1')">QUICK<small>SPCH</small></button>
             </div>
-            <div class="row c2">
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K1_1')">DR (K1·1)</n-button>
-              <n-button secondary :disabled="busy && !keyQueueActive" @click="sendKey('K3_1')">V/M (K3·1)</n-button>
-            </div>
-          </div>
+          </fieldset>
 
           <n-text depth="3" class="hint">
-            点击按键注入按下 45 ms、释放 120 ms；处理期间连按会排队。主屏未进入时请先点「+600 tick」。
             <span v-if="queuedKeyCount">排队中：{{ queuedKeyCount }} 键</span>
           </n-text>
         </n-card>
@@ -295,12 +272,73 @@ const statItems = computed(() => {
   image-rendering: pixelated;
 }
 
-.keypad-group {
-  margin-top: 12px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+.keypad {
+  display: grid;
+  grid-template-columns: 1fr 45% 1fr;
+  align-items: center;
+  gap: 2%;
+  max-width: 340px;
+  min-width: 0;
+  margin: 12px auto 0;
+  padding: 0;
+  border: 0;
 }
+.bank {
+  display: grid;
+  gap: 6px;
+}
+.keypad button {
+  background: linear-gradient(#41444b, #2c2f35);
+  border: 1px solid #565962;
+  border-radius: 12px;
+  color: #fafafa;
+  font: 600 12px/1.1 sans-serif;
+  padding: 0;
+  cursor: pointer;
+}
+.bank button {
+  height: 42px;
+  box-shadow: 0 2px 2px #0008;
+}
+.bank small {
+  display: block;
+  margin-top: 2px;
+  color: #c3cad5;
+  font-size: 10px;
+}
+.dpad {
+  display: grid;
+  grid-template-columns: 34% 32% 34%;
+  grid-template-rows: 33% 34% 33%;
+  grid-template-areas: ". up ." "left enter right" ". down .";
+  aspect-ratio: 1;
+  overflow: hidden;
+  border-radius: 50%;
+  background: #17181c;
+  box-shadow: 0 0 0 2px #565962;
+}
+.dpad button {
+  border: none;
+  border-radius: 0;
+}
+.dpad .up, .dpad .down {
+  grid-column: 1 / -1;
+  margin: 1px 0;
+}
+.up { grid-row: 1 }
+.down { grid-row: 3 }
+.left { grid-area: left }
+.right { grid-area: right }
+.dpad .enter {
+  grid-area: enter;
+  margin: 1px;
+  border-radius: 32%;
+  background: #245378;
+}
+.keypad button:enabled:hover { filter: brightness(1.3) }
+.keypad button:focus-visible { background: #326d98 }
+.keypad button:enabled:active { background: #18674f }
+.keypad button:disabled { opacity: .5; cursor: default }
 .row {
   display: grid;
   gap: 8px;
@@ -313,10 +351,6 @@ const statItems = computed(() => {
 }
 .row.c4 {
   grid-template-columns: repeat(4, minmax(0, 1fr));
-}
-.keypad-group .row > :deep(.n-button) {
-  width: 100%;
-  min-width: 0;
 }
 .row.align {
   align-items: center;
