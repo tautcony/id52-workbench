@@ -62,7 +62,7 @@ UI_RECT_TABLE = 0x159A8              # component1 UI 布局坐标表（0xFFE159A
 IMG_TABLE_LOW = 0x3BA8               # component4 图像表 0（id <= 0x25）
 IMG_TABLE_HIGH = 0xD3676C - 0x130    # component4 图像表 1（0x26 <= id <= 0x349）
 
-# Ghidra 反汇编锚点（1.27，component1 映射地址）
+# 静态解码锚点（1.27，component1 映射地址）
 ANCHORS = {
     "lead_byte_test": 0xFFE98051,
     "character_decoder": 0xFFF10F3A,

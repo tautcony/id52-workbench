@@ -24,7 +24,7 @@ HAVE_FIRMWARE = (COMPONENTS / "component1.bin").exists()
 
 
 class DecoderModelTests(unittest.TestCase):
-    """对应 Ghidra 0xffe98051 / 0xfff10f3a 的实测语义。"""
+    """对应固件 0xffe98051 / 0xfff10f3a 的实测语义。"""
 
     def test_lead_byte_boundaries(self):
         for byte in (0x81, 0x9F, 0xE0, 0xEF):
@@ -258,7 +258,7 @@ class InjectionTests(unittest.TestCase):
 
     def test_real_menu_slots_encode_every_chinese_character_through_mapping(self):
         if not PATCH_C1.exists() or not PATCH_META.exists():
-            self.skipTest("缺少补丁菜单槽位")
+            self.skipTest("缺少改写后的菜单槽位")
         c1 = PATCH_C1.read_bytes()
         entries = json.loads(PATCH_META.read_text(encoding="utf-8"))["entries"]
         self.assertFalse(any("synthetic" in item for item in entries))

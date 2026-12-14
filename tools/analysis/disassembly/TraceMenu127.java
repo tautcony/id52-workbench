@@ -1,4 +1,4 @@
-// Trace static decoder call sites in component1.elf after Ghidra analysis.
+// Trace static decoder call sites in component1.elf after script analysis.
 import ghidra.app.script.GhidraScript;
 import ghidra.app.cmd.disassemble.DisassembleCommand;
 import ghidra.program.model.address.AddressSet;

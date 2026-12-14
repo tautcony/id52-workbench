@@ -15,7 +15,7 @@ from pathlib import Path
 from .. import dat, preview
 
 ROOT = Path(__file__).resolve().parents[3]
-GHIDRA_SCRIPTS = ROOT / "tools/ghidra"
+GHIDRA_SCRIPTS = ROOT / "tools/analysis"
 
 PATCH = ROOT / "build/zh/patch.json"
 P1 = ROOT / "build/p1_render"
@@ -120,7 +120,7 @@ def render_main(argv: list[str] | None = None):
     parser.add_argument("--component1", default="build/zh/component1.patched.bin")
     parser.add_argument("--component4", default="build/zh/component4.patched.bin")
     parser.add_argument("--verify", type=Path, help="verify an existing framebuffer")
-    parser.add_argument("--prepare-only", action="store_true", help="write the glyph plan without running Ghidra")
+    parser.add_argument("--prepare-only", action="store_true", help="write the glyph plan without running the analysis environment")
     parser.add_argument("--ghidra", default=os.environ.get("GHIDRA", "analyzeHeadless"))
     parser.add_argument("--row-font", type=int, default=0)
     args = parser.parse_args(argv)
@@ -265,7 +265,7 @@ def measure_main(argv: list[str] | None = None):
         + "\n"
     )
     actual = [int(x[5]) for x in matches]
-    print("Ghidra PCode advances:", actual)
+    print("PCode advances:", actual)
     if (
         run.returncode
         or len(matches) != len(entries)
@@ -375,7 +375,7 @@ def loop_main(argv: list[str] | None = None):
                              stderr=subprocess.STDOUT)
         print(run.stdout)
         if run.returncode:
-            raise SystemExit(f"Ghidra PCode run failed with status {run.returncode}")
+            raise SystemExit(f"PCode run failed with status {run.returncode}")
         results = re.findall(r"item=(\d+) bytes=(\d+) ok=(\w+) pc=([0-9a-f]+) width=(\d+) expected=(\d+)", run.stdout)
         if len(results) != len(entries):
             raise SystemExit(f"expected {len(entries)} PCode results, found {len(results)}")

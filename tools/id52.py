@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ID-52E 1.27 离线汉化与固件分析。"""
+"""ID-52E 1.27 界面汉化与固件虚拟机。"""
 
 import argparse
 import sys
@@ -16,7 +16,7 @@ def main(argv: list[str] | None = None) -> int:
         "build": (build.main, "构建全量中文离线回读包"),
         "preview": (preview.main, "复现 Display 单页预览，或单独运行其中一步"),
         "catalog": (catalog.main, "从原厂 DAT 提取文案和固件地址"),
-        "unpack": (unpack.main, "从 DAT 提取裸组件和 Ghidra ELF"),
+        "unpack": (unpack.main, "从 DAT 提取裸组件和可载入分析环境的 ELF"),
         "pack": (pack.main, "把 ELF 或裸组件装回 DAT 并校验"),
         "dat": (dat.main, "查看 DAT 头部、字库、字符串及容器回读"),
         "update-check": (update.main, "模拟 Bank 1 的更新选择与回滚"),
@@ -30,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
         "frame-png": (pcode.frame_png_main, "将 RGB565 帧缓冲转成 PNG"),
         "emu-p1": (emu_cli.main, "用纯 Python RX 模拟器执行 P1 字形绘制"),
         "emu-ui": (emu_ui.main, "启动 ID-52 固件 UI 实时交互控制台"),
-        "disasm": (emu_disasm.main, "反汇编 RX 固件指定地址区间"),
+        "disasm": (emu_disasm.main, "解码 RX 固件指定地址区间"),
     }
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", nargs="?", choices=tuple(commands), metavar="命令")

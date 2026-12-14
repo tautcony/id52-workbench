@@ -2,22 +2,21 @@
 
 ## 复现
 
-输入为仓库 `build/127/component1.elf`，来自 `52E127.dat`（SHA-256 `e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce`），Ghidra 12.0 识别为 `RX:LE:32:RXv3`。项目放在 `/tmp/id52-menu-trace`，与 `build/127/ghproj` 隔离。
+输入为仓库 `build/127/component1.elf`，来自 `52E127.dat`（SHA-256 `e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce`），分析环境识别为 `RX:LE:32:RXv3`。工程放在 `build/scratch/menu-trace`，与 `build/127/ghproj` 隔离。
 
 ```sh
-mkdir -p /tmp/id52-menu-trace
-mkdir -p /tmp/id52-menu-scripts
-cp tools/ghidra/disassembly/TraceMenu127.java /tmp/id52-menu-scripts/
+mkdir -p build/scratch/menu-trace build/scratch/menu-scripts
+cp tools/analysis/disassembly/TraceMenu127.java build/scratch/menu-scripts/
 analyzeHeadless \
-  /tmp/id52-menu-trace id52-menu \
+  build/scratch/menu-trace id52-menu \
   -import build/127/component1.elf \
-  -scriptPath /tmp/id52-menu-scripts -postScript TraceMenu127.java
+  -scriptPath build/scratch/menu-scripts -postScript TraceMenu127.java
 ```
-`TraceMenu127.java` 打印解码器交叉引用，以及实际菜单 renderer、文本绘制函数的指令。
+`TraceMenu127.java` 打印解码器交叉引用，以及实际菜单 renderer、文本绘制函数的指令。本轮输出存档见[文本绘制链路指令证据](text-chain-1.27.txt)。
 
 ## 已确认的路径
 
-| 路径 | Ghidra 反汇编证据 | 判断 |
+| 路径 | 静态解码证据 | 判断 |
 |---|---|---|
 | 字符绘制 | `0xFFF121D7` 调 `0xFFF12219`（`0xFFF12210`）；后者调核心循环 `0xFFF10FAE`（`0xFFF12281`）；循环调解码器 `0xFFF10F3A`（`0xFFF10FED`） | 静态菜单文本到字符解码链已确认 |
 | SET 图标前缀列表（普通项支路） | `0xFFF228F5` 调 `0xFFF1E231`；其调用 `0xFFF090D3`。`0xFFF09107` / `0xFFF0910F` 判定当前项；未命中时走 `0xFFF0916F`，置 `R3=0`，`0xFFF09184` 调 `0xFFF121D7` | 该列表项文字用 Font 0（34 px、2-bpp）。此普通/选中区分只针对这条带图标前缀的列表路径，不外推到设置页所有条目 |
@@ -32,4 +31,4 @@ RAM `0xFF8002` 的写入点在 `0xFFE8B2AD`：`0xFFE8B2A3` 先调用系统语言
 
 解码器 `0xFFF10F3A` 的 R4 为模式：R4 为 0 时返回替代码 `0x81AC`，非零时组合双字节码位。真实菜单的模式字节已追至 `0xFF8002`，但还需追出语言状态写入及运行值，才能判断中文双字节路径是否生效。
 
-页头到绘制函数的独立调用点，以及目标设备语言设置返回的具体值，仍待确认；本文不据此宣称中文码位在真实页面可显示。原始反汇编文本可通过上述命令与 [`TraceMenu127.java`](../../tools/ghidra/disassembly/TraceMenu127.java) 复现。脚本也会反汇编 getter 和写入 RAM 字节的函数范围。
+页头到绘制函数的独立调用点，以及目标设备语言设置返回的具体值，仍待确认；本文不据此宣称中文码位在真实页面可显示。原始指令文本可通过上述命令与 [`TraceMenu127.java`](../../tools/analysis/disassembly/TraceMenu127.java) 复现。脚本也会解出 getter 和写入 RAM 字节的函数范围。

@@ -1,10 +1,15 @@
-# ID-52E 1.27 简体中文离线汉化
+# ID-52E 1.27 简体中文汉化与固件虚拟机
 
-本项目使用仓库内的官方 `52E127.dat`，在日文显示分支写入简体中文。当前词表有 409 条译文，构建写入 423 个文本槽，并对写入结果逐条解码、测宽和检查字形。
+本工程做两件事，前者是目的，后者是验证手段：
 
-默认构建的 `verify-only` DAT 仅用于离线回读。其 Bank 1 版本为原厂 `3.31`，同版本更新会跳过这一资源区。
+1. **界面汉化**——使用仓库内的官方 `52E127.dat`，在日文显示分支原位写入简体中文，产出可离线回读的 `verify-only` 包。当前词表 409 条译文，构建写入 423 个文本槽，并对写入结果逐条解码、测宽和检查字形。
+2. **固件虚拟机**——用纯 Python 复现主控 RX 的取指、内存与外设行为，把官方固件当被测程序跑起来，在没有实机的情况下核对汉化后的菜单渲染、文字测宽、字形和按键流程。
 
-## 修改译文并构建
+静态分析只用于理解固件的数据结构（容器、文本表、字库目录），服务于上面两件事：确定文案写在哪里、字形放在哪里、渲染是否一致。
+
+> **适用范围**：面向本人持有设备的官方固件做界面本地化与离线验证。仓库内 `52E127.dat` 保持原样不动；所有产物均为离线回读包，尚未做实机安装验证。
+
+## 汉化：修改译文并构建
 
 全量汉化使用两个 JSON 文件。
 
@@ -24,7 +29,7 @@ uv sync --locked
 uv run --locked python tools/id52.py build --verify
 ```
 
-构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。更新提取规则后，先用 `catalog` 重建清单，再查看 JSON 的差异。
+构建从原厂 DAT 重新提取清单并核对仓库中的版本，然后按日文键关联译文。重复键和清单未收录的键会报错。日常改译文只需重跑构建。
 
 | 产物 | 用途 |
 |---|---|
@@ -34,18 +39,18 @@ uv run --locked python tools/id52.py build --verify
 | `build/zh/menu/glyphs.json` | 汉字码位及字体 0、3、4 的字形记录 |
 | `build/zh/menu/52E127-zh-full-verify-only.dat` | 离线回读包 |
 
-## 构建更新候选包
+## 更新路径的离线模拟
 
 ```sh
 uv run --locked python tools/id52.py update-package
 uv run --locked python tools/id52.py update-audit build/zh/menu/52E127-zh-bank1-update-candidate.dat
 ```
 
-`update-package` 生成候选 DAT 和同名 JSON 报告。`update-audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的验证基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。实机更新、显示和恢复待验证。
+`update-package` 生成候选 DAT 和同名 JSON 报告。`update-audit` 检查现有候选 DAT 的安装与原厂回滚。候选包的比对基准是原厂 `52E127.dat`，Bank 1 版本为 `3.32`。这两步只在内存模型里推演设备更新程序的选择逻辑，实机更新、显示和恢复待验证。
 
-## 单页预览与逆向验证
+## 渲染校验：单页预览与对照
 
-单页复现会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并用 Ghidra 执行固件的文字绘制路径。它使用 Pillow、Ghidra 12、RX 扩展与 JDK 21。将 `analyzeHeadless` 加入 PATH，或通过 `GHIDRA` 指定其路径。
+单页预览会生成英、日、中文对照图 `build/zh/page_en-jp-zh_splice.png`，并把固件的文字绘制路径跑一遍，与实际像素比对。用本工程的虚拟机执行即可，只需 Pillow；如果同时想用分析环境的 PCode 解释器再核对一遍，则需要 `analyzeHeadless`（在 PATH 中，或用 `GHIDRA` 指定路径）与 JDK 21。
 
 - `zh_cn_display.json` 是 Display 首屏的固定验证样本，记录页头、父菜单入口和六个条目的指针位置，以及用于写回与测宽测试的期望译文。[Display 单页验证样本](wordlists/zh_cn_display.json)
 - `time_set_reference.json` 是 TIME SET 原厂截图的比对基准，记录截图来源、原厂文本指针、行位置和选中区域。`screen-check` 用这些信息验证共用菜单渲染的布局和像素。[TIME SET 截图基准](wordlists/time_set_reference.json)
@@ -56,22 +61,28 @@ uv run --locked python tools/id52.py update-audit build/zh/menu/52E127-zh-bank1-
 uv run --locked python tools/id52.py preview
 ```
 
-`tools/id52.py` 是唯一的 Python 命令入口。运行 `uv run --locked python tools/id52.py --help` 查看全部命令，用 `命令 --help` 查看参数。实现位于 `tools/_id52/`，Ghidra 直接加载的 Java 脚本位于 `tools/ghidra/`。
+`tools/id52.py` 是唯一的 Python 命令入口。运行 `uv run --locked python tools/id52.py --help` 查看全部命令，用 `命令 --help` 查看参数。实现位于 `tools/_id52/`，静态分析环境加载的 Java 辅助脚本位于 `tools/analysis/`（仅用于取数核对，可选）。
 
 离线测试入口是 `uv run --locked python -m unittest discover -s tests`。依赖单页产物或官方截图的用例在相应输入缺失时跳过。
 
-当前结果见[验证报告](REPORT.md)。拆包、装包、反汇编与补充复现命令见[逆向操作手册](docs/ID52-固件逆向-操作手册.md)。
+当前结果见[验证报告](REPORT.md)。解包、打包与补充复现命令见[汉化与虚拟机操作手册](docs/ID52-固件汉化与虚拟机-操作手册.md)。
 
-## 离线反汇编与 RX 模拟
+## 虚拟机：RX 指令执行与界面模拟
 
-`disasm` 用纯 Python 反汇编 `component1.bin`，编码与模拟器 `cpu.py` 同源，不依赖 Ghidra 或 RX 扩展。
+界面相关的结果最终都落到「固件到底算了什么」，因此本工程自带一套 RX 虚拟机：`tools/_id52/emu/` 提供 CPU、内存总线、函数级 Hook 和实时 UI 控制台，默认从复位入口跑官方固件，跳过外设等待后进入菜单主循环。
+
+```sh
+uv run --locked python tools/id52.py emu-ui          # 浏览器里操作虚拟机中的固件界面
+uv run --locked python tools/id52.py emu-p1          # 无头运行首屏绘制
+```
+
+指令解码器与虚拟机同源，可单独查看某个区间：
 
 ```sh
 uv run --locked python tools/id52.py disasm 0xFFE00A84 0xFFE00B25
 ```
 
-`build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 做基准，逐条比对真实执行过的指令
-（长度 + 助记符）。构建基准工具的命令、比对口径与据此修正的 5 处解码错误见
+`build/verify-disasm.py` 用 binutils `rx-elf` 的 `objdump` 作为外部基准，逐条比对虚拟机实际执行过的指令（长度 + 助记符）。基准工具怎么编、比对口径与据此修正的 5 处解码错误见
 [RX 解码器对照校验](docs/evidence/rx-decode-audit.md)。
 
-模拟器侧的任务表布局、调度扫描范围与开机轮询阻塞点见 [RTOS 任务模型](docs/evidence/rtos-task-model.md)。
+虚拟机侧的任务表布局、调度扫描范围与开机轮询阻塞点见 [RTOS 任务模型](docs/evidence/rtos-task-model.md)，整体方案见 [UI 虚拟机设计方案](docs/ui-emulator-plan.md)。

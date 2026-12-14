@@ -1,6 +1,6 @@
-# ID-52A/E 1.27 文本绘制链路反汇编证据
+# ID-52A/E 1.27 文本绘制链路指令证据
 # 生成: 2026-12-12T06:42:43Z
-# 工具: Ghidra 12.0 + rx-proc-ghidra 0.2.1, 镜像 build/127/component1.elf (4 字节翻转)
+# 工具: 可选分析环境（Ghidra 12.0 + rx-proc-ghidra 0.2.1）, 镜像 build/127/component1.elf (4 字节翻转)
 # 输入 52E127.dat SHA-256: e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
 # component1 SHA-256: 75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad
 

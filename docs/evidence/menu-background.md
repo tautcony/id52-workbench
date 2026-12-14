@@ -27,7 +27,7 @@ C1 两个矩形为 BE signed 16-bit inclusive bounds：`0xffe18320=(0,0,319,279)
 | `0x552` | `(310,40,318,238)` | 上半段滚动区域；算法箭头位置为 `(311,40)`、`(311,230)` |
 | `0x553` | `(310,80,318,278)` | 下半段滚动区域 |
 
-截图像素证明官方该页使用全高几何 `0x551`；但已反编译的通用 `0xfff22e4d` 调用点构造/传入的是 `0x552`（`0xffe159a8+0x2a90`）。两者不一致，不能把通用调用点未经验证地当作 `ui-002` 的确切调用链。应继续查找该手册页面对应的调用/rect 选择条件。
+截图像素证明官方该页使用全高几何 `0x551`；但静态分析到的通用 `0xfff22e4d` 调用点构造/传入的是 `0x552`（`0xffe159a8+0x2a90`）。两者不一致，不能把通用调用点未经验证地当作 `ui-002` 的确切调用链。应继续查找该手册页面对应的调用/rect 选择条件。
 
 滚动区域内部算法明确：上/下分隔线在 `y0+9` 与 `y1-9`；轨道在 `y0+10` 至 `y1-19`；thumb 高度基于 `page_count`、可视页数及最小 11px 约束计算，位置按当前页与总页数换算。其颜色通过当前主题 palette bank 的 word 索引取得，索引来源为上述调用常量；白主题 C1 原值分别为 word `0x15=0x8c71`、`0x16=0x4228`、`0x17=0xdefb`。未推断这些数值一定分别对应轨道、边框和滑块：需按 `fff12f6d` 对 `fff10539` 的实参顺序解释，避免颠倒颜色角色。
 
@@ -52,6 +52,6 @@ C1 两个矩形为 BE signed 16-bit inclusive bounds：`0xffe18320=(0,0,319,279)
 
 ## 可复查来源
 
-- Ghidra decompile/dump: `build/coords/decomp-menu.txt`, `build/coords/decomp-prims.txt`, `build/coords/bgfill.txt`, `build/coords/trace.txt`。
+- 静态分析导出：`build/coords/decomp-menu.txt`, `build/coords/decomp-prims.txt`, `build/coords/bgfill.txt`, `build/coords/trace.txt`。
 - 原始资源/截图：`build/127/component1.bin`, `build/127/component4.bin`, `build/inventory/basic-ui-001.png`, `build/inventory/ui-002.png`。
-- C4 catalog: `build/coords/assets/`；C4 image descriptor / renderer 约定见 `/tmp/ID52Mod/docs/reverse-engineering/palettes-and-component4-map.md`。
+- C4 资源清单：`build/coords/assets/`；C4 image descriptor / renderer 的字段约定参见 ID52Mod 项目关于调色板与 component4 映射的说明文档。

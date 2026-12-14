@@ -248,6 +248,22 @@ class TestRxEmuCore(unittest.TestCase):
         cpu.run(max_steps=50_000)
         self.assertGreater(cpu.steps, 100_000)
 
+    def test_vector164_tick_renders_boot_frame(self):
+        rom_path = ROOT / "build/127/component1.bin"
+        ext_path = ROOT / "build/127/component4.bin"
+        if not (rom_path.exists() and ext_path.exists()):
+            self.skipTest("Firmware build artifacts not present")
+
+        from _id52.emu.ui_server import EmuSession
+
+        image = bytearray(b"\xff" * 0x40000)
+        image[0x3F943] = 0
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image)
+        session.handle_action({"type": "tick", "count": 300})
+        state = session.state_dict()
+        self.assertGreater(state["fb_nonzero"], 0)
+        self.assertGreater(state["tick_irq"], 0)
+
 
 class TestRxDisassembler(unittest.TestCase):
     """The disassembler must mirror cpu.py's decoder byte for byte."""
@@ -369,17 +385,17 @@ class TestRxDecodeFixes(unittest.TestCase):
         self.assertEqual(self._disasm(bytes.fromhex("fc4be6")), ["STZ R14, R6"])
         self.assertEqual(self._disasm(bytes.fromhex("fc4fe6")), ["STNZ R14, R6"])
         cpu, mem = self._cpu(bytes.fromhex("fc4be6"))
-        cpu.r[6], cpu.psw = 0xDEADBEEF, PSW_Z
+        cpu.r[14], cpu.r[6], cpu.psw = 0x12345678, 0xDEADBEEF, PSW_Z
         cpu.step()
-        self.assertEqual(cpu.r[6], 0)
+        self.assertEqual(cpu.r[6], 0x12345678)
         cpu, mem = self._cpu(bytes.fromhex("fc4fe6"))
-        cpu.r[6], cpu.psw = 0xDEADBEEF, PSW_Z
+        cpu.r[14], cpu.r[6], cpu.psw = 0x12345678, 0xDEADBEEF, PSW_Z
         cpu.step()
         self.assertEqual(cpu.r[6], 0xDEADBEEF)
         cpu, mem = self._cpu(bytes.fromhex("fc4fe6"))
-        cpu.r[6], cpu.psw = 0xDEADBEEF, 0
+        cpu.r[14], cpu.r[6], cpu.psw = 0x12345678, 0xDEADBEEF, 0
         cpu.step()
-        self.assertEqual(cpu.r[6], 0)
+        self.assertEqual(cpu.r[6], 0x12345678)
 
     def test_bmcnd_and_bnot(self):
         # FD E5 03 -> bmeq #5, r3 ; FD E0 F1 -> bnot #0, r1

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import dat as codec
 
-EM_RX = 173          # Ghidra ElfConstants.EM_RX（binutils 同值）
+EM_RX = 173          # ELF e_machine：Renesas RX（binutils 同值）
 EM_ARM = 40
 ELF_MAGIC = b"\x7fELF"
 METADATA_SECTION = ".id52.meta"
@@ -98,8 +98,8 @@ def section_component1(image: bytes, ctx: dict, rx_mode: str) -> tuple[bytes, by
         "image_sha256": hashlib.sha256(image).hexdigest(),
         "header_strings": strings,
         "note": ("镜像按 4 字节整体翻转过：指令正确，字符串呈每 4 字节倒序。"
-                 "做字符串/字库补丁请改用 component1.bin。") if swapped else
-                ("镜像为原始字节：字符串可读。若 Ghidra 反汇编出现 ?? 字节，"
+                 "做字符串/字库改写请改用 component1.bin。") if swapped else
+                ("镜像为原始字节：字符串可读。若静态分析解出 ?? 字节，"
                  "改用 --rx-mode le-swapped 重新解包。"),
     }
     elf = build_elf(payload, base, reset, EM_RX,
@@ -181,8 +181,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("dat", help="官方 .dat，或只含一个 .dat 的 .zip")
     ap.add_argument("outdir", help="输出目录，例如 build/127")
     ap.add_argument("--rx-mode", choices=("le-swapped", "be"), default="le-swapped",
-                    help="component1.elf 的形态：le-swapped=4 字节翻转（默认，Ghidra 直接可反汇编）；"
-                         "be=原始字节（字符串可读，但 Ghidra 12.0 大端取指失效）")
+                    help="component1.elf 的形态：le-swapped=4 字节翻转（默认，分析环境可直接解码）；"
+                         "be=原始字节（字符串可读，但 12.0 版分析环境大端取指失效）")
     args = ap.parse_args(argv)
 
     src = Path(args.dat)

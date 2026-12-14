@@ -15,7 +15,7 @@
 | `0x57B19` | `Background Color` | `0x57B2A` / `背景色` | `0x2E13C` | 背景色 |
 | `0x57B31` | `Contrast` | `0x57B3A` / `コントラスト` | `0x2E180` | 对比度 |
 
-英文偏移后的原始字节依次为 `Backlight\0`、`Backlight Timer\0`、`Brightness\0`、`Dim Screen\0`、`Dim Timer\0`、`Brightness (Dim)\0`、`Background Color\0`、`Contrast\0`。表中指针字位置存放指向相邻日文串的 big-endian 32-bit 运行地址（组件基址 `0xFFE00000`）。例如位置 `0x2DFA4` 的值为 `0xFFE57A83`。这些原厂指针字位置可供补丁直接定位；`jp_file_offset` 是它指向的字符串文件偏移，`firmware_file_offset` 是英文原文的文件偏移。
+英文偏移后的原始字节依次为 `Backlight\0`、`Backlight Timer\0`、`Brightness\0`、`Dim Screen\0`、`Dim Timer\0`、`Brightness (Dim)\0`、`Background Color\0`、`Contrast\0`。表中指针字位置存放指向相邻日文串的 big-endian 32-bit 运行地址（组件基址 `0xFFE00000`）。例如位置 `0x2DFA4` 的值为 `0xFFE57A83`。这些原厂指针字位置可供改写直接定位；`jp_file_offset` 是它指向的字符串文件偏移，`firmware_file_offset` 是英文原文的文件偏移。
 
 Icom 官方 [ID-52A/E Advanced Manual](https://icomuk.co.uk/files/icom/PDF/advancedManuals/ID-52A_E_ENG_Advanced_1.pdf) 的 Display 章节按上述顺序介绍这些菜单项；手册也列出 Backlight、Dim Screen、Dim Timer、Brightness (Dim) 的设置含义。官方 [Basic Manual](https://icomuk.co.uk/files/icom/PDF/productManual/ID-52A_E_ENG_Basic_1.pdf) 的菜单项目表也把前六项列在 SET > Display 下。结合原厂 descriptor 记录连续性和手册顺序，词表 `rows` 选取从 Backlight 起的连续六项。第七、八项及更后项目保留在 `retained_noncontiguous`，不混入渲染 rows。
 
