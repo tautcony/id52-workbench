@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import threading
+import time
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -94,401 +95,7 @@ def load_eeprom_file(path: Path) -> bytes:
         return parse_icf(raw.decode("ascii"))
     return raw
 
-_HTML_PAGE = """<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>ID-52 Firmware UI Emulator</title>
-<style>
-  :root { --bg: #11161d; --panel: #1b222c; --border: #2c3746; --accent: #3b82f6;
-          --text: #e6edf3; --muted: #8b949e; --ok: #3fb950; --warn: #d29922; --bad: #f85149; }
-  * { box-sizing: border-box; }
-  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-         background: var(--bg); color: var(--text); padding: 20px; }
-  h1 { margin: 0 0 16px; font-size: 18px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
-  .badge { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #1f3a5f; color: #79c0ff; font-weight: 500; }
-  .layout { display: grid; grid-template-columns: auto 360px; gap: 20px; align-items: start; max-width: 1120px; }
-  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px; }
-  .stack { display: grid; gap: 14px; }
-  .lcd-wrap { background: #000; padding: 12px; border-radius: 8px; border: 2px solid #30363d; display: inline-block; }
-  #lcd { width: 640px; height: 560px; image-rendering: pixelated; display: block; background: #000; }
-  .lcd-foot { display: flex; justify-content: space-between; align-items: baseline; margin-top: 12px; font-size: 12px; color: var(--muted); }
-  .lcd-foot a { color: #79c0ff; text-decoration: none; }
-  .lcd-foot a:hover { text-decoration: underline; }
-  .card-title { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 13px; font-weight: 600; color: #c9d1d9; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
-  .dot.run { background: var(--ok); animation: pulse 1.2s ease-in-out infinite; }
-  .dot.bad { background: var(--bad); }
-  .dot.idle { background: var(--warn); }
-  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
-  .row { display: grid; gap: 8px; }
-  .row + .row { margin-top: 8px; }
-  .row.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .row.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .row.c2.align { align-items: center; }
-  button { background: #26303d; color: var(--text); border: 1px solid #394657; border-radius: 6px;
-           padding: 9px 8px; font-size: 13px; font-weight: 500; font-family: inherit; cursor: pointer;
-           transition: background .12s, border-color .12s; }
-  button:hover { background: #313e4f; border-color: #4b5d73; }
-  button:active { transform: translateY(1px); }
-  button:disabled { opacity: .45; cursor: progress; }
-  button.primary { background: #1f4b8f; border-color: #3b82f6; }
-  button.primary:hover { background: #245aa8; }
-  button.primary.running { background: #1b6b3a; border-color: #3fb950; }
-  button.primary.running:hover { background: #218045; }
-  .field { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .field input[type=number], .field select, #interval {
-    flex: 1; min-width: 0; background: #0d1117; color: var(--text); border: 1px solid var(--border);
-    border-radius: 6px; padding: 8px; font-size: 13px; font-family: ui-monospace, Menlo, monospace; }
-  .field select, #interval {
-    -webkit-appearance: none; appearance: none; padding-right: 30px; cursor: pointer;
-    background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
-                      linear-gradient(135deg, var(--muted) 50%, transparent 50%);
-    background-position: calc(100% - 16px) calc(50% + 1px), calc(100% - 11px) calc(50% + 1px);
-    background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
-  option { background: #0d1117; color: var(--text); }
-  .field .unit { font-size: 12px; color: var(--muted); white-space: nowrap; }
-  .field button { white-space: nowrap; }
-  .switch { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c9d1d9; cursor: pointer; user-select: none; }
-  .switch input { accent-color: var(--accent); margin: 0; }
-  .hint { margin-top: 10px; font-size: 11px; line-height: 1.7; color: var(--muted); }
-  kbd { font-family: ui-monospace, Menlo, monospace; font-size: 10px; padding: 1px 5px; border-radius: 4px;
-        border: 1px solid #394657; background: #0d1117; color: #a5d6ff; }
-  .stat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #a5d6ff;
-          background: #0d1117; padding: 10px; border-radius: 6px; border: 1px solid var(--border); }
-  .stat > div { display: flex; justify-content: space-between; gap: 12px; padding: 2px 0; }
-  .stat .k { color: var(--muted); }
-  .stat .v { text-align: right; word-break: break-all; }
-  .note { margin-top: 10px; min-height: 15px; font-size: 11px; color: var(--warn); }
-</style>
-</head>
-<body>
-  <h1>ID-52 Firmware UI Emulator <span class="badge">Pure Firmware LLE+HLE</span></h1>
-  <div class="layout">
-    <div class="card">
-      <div class="lcd-wrap">
-        <img id="lcd" width="640" height="560" alt="ID-52 LCD 320x280">
-      </div>
-      <div class="lcd-foot">
-        <span>320×280 · 固件帧缓冲直出</span>
-        <a id="save" href="/api/frame.png" download="id52-frame.png">保存当前帧 PNG ↓</a>
-      </div>
-    </div>
-
-    <div class="stack">
-      <div class="card">
-        <h2 class="card-title"><span class="dot" id="dot"></span>执行控制</h2>
-        <div class="row c2">
-          <button id="run" class="primary" onclick="toggleRun()">▶ 连续运行</button>
-          <button onclick="tick(1)">⏭ 单步 +1 ms</button>
-        </div>
-        <div class="row c2">
-          <button onclick="tick(10)">+10 ms</button>
-          <button onclick="tick(100)">+100 ms</button>
-        </div>
-        <div class="row c2">
-          <button onclick="doReset()">⟲ 复位</button>
-          <button onclick="refresh(true)">↻ 立即刷新</button>
-        </div>
-        <div class="field">
-          <span class="unit">每帧推进</span>
-          <select id="chunk">
-            <option value="1" selected>1 ms</option>
-            <option value="2">2 ms</option>
-            <option value="5">5 ms</option>
-            <option value="10">10 ms</option>
-          </select>
-        </div>
-        <div class="hint"><kbd>Space</kbd> 运行 / 暂停 · <kbd>→</kbd> 单步 · <kbd>R</kbd> 复位</div>
-      </div>
-
-      <div class="card">
-        <h2 class="card-title">精确步进</h2>
-        <div class="field">
-          <input id="ms" type="number" min="1" max="600" value="25" aria-label="毫秒">
-          <span class="unit">ms</span>
-          <button onclick="tick(document.getElementById('ms').value)">推进</button>
-        </div>
-        <div class="field">
-          <input id="raw" type="number" min="1" max="5000000" step="1000" value="100000" aria-label="指令条数">
-          <span class="unit">指令</span>
-          <button onclick="rawStep()">裸跑</button>
-        </div>
-        <div class="hint">1 ms 仿真时间 = 10,000 条指令 + 一次 RTOS tick 中断（矢量 164）。「裸跑」只推进指令、不注入中断，适合跟单条路径。</div>
-      </div>
-
-      <div class="card">
-        <h2 class="card-title">按键输入 (0x4BE1E)</h2>
-        <div class="row c3">
-          <button onclick="sendKey('K1_4')">MENU</button>
-          <button onclick="sendKey('K2_4')">▲ UP</button>
-          <button onclick="sendKey('K4_1')">QUICK</button>
-        </div>
-        <div class="row c3">
-          <button onclick="sendKey('K1_2')">◀ LEFT</button>
-          <button onclick="sendKey('K2_2')">● ENT</button>
-          <button onclick="sendKey('K3_2')">▶ RIGHT</button>
-        </div>
-        <div class="row c3">
-          <button onclick="sendKey('K3_4')">BACK</button>
-          <button onclick="sendKey('K2_1')">▼ DOWN</button>
-          <button onclick="sendKey('K4_4')">MAIN/DUAL</button>
-        </div>
-        <div class="row c2">
-          <button onclick="sendKey('K1_1')">DR (K1·1)</button>
-          <button onclick="sendKey('K3_1')">V/M (K3·1)</button>
-        </div>
-        <div class="row c2">
-          <button onclick="sendKey('K0_1')">SQL / MONI</button>
-          <button onclick="sendKey('K0_8')">PTT</button>
-        </div>
-        <div class="hint">点击即注入按键脉冲（保持 60 ms 后释放并推进 200 ms 刷新画面）。</div>
-      </div>
-
-      <div class="card">
-        <h2 class="card-title">运行状态</h2>
-        <div class="stat" id="stats">连接中…</div>
-        <div class="row c2 align" style="margin-top:10px">
-          <label class="switch"><input type="checkbox" id="auto" checked onchange="schedulePoll()"> 自动刷新</label>
-          <select id="interval" onchange="schedulePoll()" aria-label="刷新频率">
-            <option value="120">~8 fps</option>
-            <option value="250" selected>4 fps</option>
-            <option value="500">2 fps</option>
-            <option value="1000">1 fps</option>
-          </select>
-        </div>
-        <div class="note" id="note"></div>
-      </div>
-    </div>
-  </div>
-<script>
-const $ = (id) => document.getElementById(id);
-let lastSeq = -1;
-let running = false;
-let busy = false;
-let runTimer = null;
-let pollTimer = null;
-let prevSteps = 0;
-let prevAt = 0;
-let speed = 0;
-let primed = false;
-let lastFrameAt = 0;
-
-const fmt = (n) => Number(n).toLocaleString('en-US');
-const row = (k, v) => `<div><span class="k">${k}</span><span class="v">${v}</span></div>`;
-
-function statusOf(s) {
-  if (running) return ['运行中', 'run'];
-  if (s.status.startsWith('trap')) return [s.status, 'bad'];
-  if (s.status === 'max_steps') return ['已暂停 · 到达步数上限', 'idle'];
-  if (s.status === 'breakpoint') return ['断点', 'idle'];
-  if (s.status === 'init') return ['已复位 · 待执行', 'idle'];
-  return [s.status, ''];
-}
-
-function paint(s) {
-  const [label, cls] = statusOf(s);
-  $('dot').className = 'dot' + (cls ? ' ' + cls : '');
-  const emu = s.emulated_ms;
-  const emuTxt = emu >= 1000 ? (emu / 1000).toFixed(3) + ' s' : emu + ' ms';
-  $('stats').innerHTML = [
-    row('状态', label),
-    row('PC', '0x' + s.pc),
-    row('SP', '0x' + s.sp),
-    row('指令步数', fmt(s.steps)),
-    row('仿真时间', `${emuTxt} · ${fmt(s.ticks)} tick`),
-    row('执行速度', speed ? fmt(Math.round(speed)) + ' 步/秒' : '—'),
-    row('tick 中断', `${fmt(s.tick_irq)} / ${fmt(s.ticks)}`),
-    row('帧非零字节', `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}`),
-    row('EEPROM 写入', fmt(s.eeprom_writes) + ' B'),
-  ].join('');
-
-  const now = performance.now();
-  // 连续运行时限制画面拉取频率，避免每 tick 都重渲染整帧
-  if (s.seq !== lastSeq && (now - lastFrameAt > 60 || !running)) {
-    lastSeq = s.seq;
-    lastFrameAt = now;
-    const url = '/api/frame.png?seq=' + s.seq;
-    $('lcd').src = url;
-    $('save').href = url;
-  }
-
-  if (!primed) {
-    // 首次渲染只记录基线，避免把冷启动的 60,000 步算成瞬时速度
-    primed = true;
-    prevSteps = s.steps;
-    prevAt = now;
-  } else if (s.steps >= prevSteps) {
-    const inst = (s.steps - prevSteps) / ((now - prevAt) / 1000);
-    if (inst > 0) speed = speed ? speed * 0.65 + inst * 0.35 : inst;
-    prevSteps = s.steps;
-    prevAt = now;
-  }
-}
-
-function note(text) { $('note').textContent = text || ''; }
-
-function setBusy(on) {
-  busy = on;
-  for (const b of document.querySelectorAll('button')) {
-    if (b.id === 'run' && running) continue;
-    b.disabled = on;
-  }
-}
-
-async function post(payload) {
-  const r = await fetch('/api/action', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(payload),
-  });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data.error || ('HTTP ' + r.status));
-  paint(data);
-  return data;
-}
-
-async function tick(n) {
-  if (busy) return;
-  n = Math.max(1, Math.min(600, Math.round(Number(n)) || 1));
-  setBusy(true);
-  try {
-    const s = await post({type: 'tick', count: n});
-    if (s.status.startsWith('trap')) {
-      note('固件异常：' + s.status);
-      stop();
-    }
-  } catch (e) {
-    note('推进失败：' + e.message);
-    stop();
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function rawStep() {
-  if (busy) return;
-  const n = Math.max(1, Math.min(5000000, Math.round(Number($('raw').value)) || 1));
-  $('raw').value = n;
-  setBusy(true);
-  try {
-    await post({type: 'steps', count: n});
-    note('已裸跑 ' + fmt(n) + ' 条指令（未注入中断）');
-  } catch (e) {
-    note('裸跑失败：' + e.message);
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function sendKey(k) {
-  if (busy) return;
-  setBusy(true);
-  try {
-    const s = await post({type: 'key', key: k, ticks: 60});
-    if (s.status.startsWith('trap')) {
-      note('固件异常：' + s.status);
-      stop();
-    }
-  } catch (e) {
-    note('按键失败：' + e.message);
-  } finally {
-    setBusy(false);
-  }
-}
-
-async function doReset() {
-  stop();
-  try {
-    await post({type: 'reset'});
-    speed = 0;
-    primed = false;
-    note('已复位并重新冷启动 60,000 步，EEPROM 内容保留');
-  } catch (e) {
-    note('复位失败：' + e.message);
-  }
-}
-
-async function refresh(force) {
-  if (force) lastSeq = -1;
-  try {
-    const s = await (await fetch('/api/state')).json();
-    paint(s);
-  } catch (e) {
-    note('无法连接模拟器：' + e.message);
-  }
-}
-
-function stop() {
-  running = false;
-  clearTimeout(runTimer);
-  runTimer = null;
-  const b = $('run');
-  b.textContent = '▶ 连续运行';
-  b.classList.remove('running');
-  b.disabled = false;
-  refresh(false);
-}
-
-function start() {
-  running = true;
-  const b = $('run');
-  b.textContent = '⏸ 暂停';
-  b.classList.add('running');
-  note('');
-  loop();
-}
-
-function toggleRun() {
-  if (running) stop(); else start();
-}
-
-async function loop() {
-  if (!running) return;
-  const chunk = Math.max(1, Math.min(10, Number($('chunk').value) || 1));
-  let s;
-  try {
-    s = await post({type: 'tick', count: chunk});
-  } catch (e) {
-    note('执行失败：' + e.message);
-    stop();
-    return;
-  }
-  if (s.status.startsWith('trap')) {
-    note('固件异常：' + s.status);
-    stop();
-    return;
-  }
-  if (running) runTimer = setTimeout(loop, 0);
-}
-
-function schedulePoll() {
-  clearInterval(pollTimer);
-  pollTimer = null;
-  if ($('auto').checked) pollTimer = setInterval(() => refresh(false), Number($('interval').value));
-}
-
-document.addEventListener('keydown', (e) => {
-  const t = e.target;
-  if (t && ['INPUT', 'SELECT', 'TEXTAREA'].includes(t.tagName)) return;
-  if (e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.code === 'Space') { e.preventDefault(); toggleRun(); }
-  else if (e.code === 'ArrowRight') { e.preventDefault(); tick(1); }
-  else if (e.key === 'r' || e.key === 'R') { doReset(); }
-});
-
-window.addEventListener('beforeunload', () => {
-  running = false;
-  clearTimeout(runTimer);
-  clearInterval(pollTimer);
-});
-
-prevAt = performance.now();
-schedulePoll();
-refresh(false);</script>
-</body>
-</html>
-"""
+_UI_HTML_PATH = Path(__file__).with_name("ui.html")
 
 
 def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
@@ -517,6 +124,7 @@ class EmuSession:
         self.seq = 0
         self.ticks = 0
         self.tick_irq = 0
+        self.exec_wall_ms = 0.0
         self.status = "init"
         self._png: bytes | None = None
         self._png_seq = -1
@@ -607,6 +215,7 @@ class EmuSession:
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.ticks = 0
         self.tick_irq = 0
+        self.exec_wall_ms = 0.0
         self._png = None
         self._png_seq = -1
         self._run_steps(60_000)
@@ -658,19 +267,23 @@ class EmuSession:
     def handle_action(self, payload: dict[str, Any]) -> None:
         with self.lock:
             kind = payload.get("type")
+            t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
             elif kind == "tick":
                 self._advance_ticks(_clamp_int(payload.get("count"), 1, MAX_TICK_BATCH, 1))
+                self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "steps":
                 self._run_steps(_clamp_int(payload.get("count"), 1, MAX_STEPS_BATCH, 1))
+                self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "step10k":  # 兼容旧版前端
                 self._run_steps(10_000)
+                self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key":
                 key_name = str(payload.get("key", ""))
                 if key_name not in KEY_MATRIX:
                     raise ValueError(f"未知按键：{key_name!r}")
-                hold = _clamp_int(payload.get("ticks"), 1, 200, 60)
+                hold = _clamp_int(payload.get("ticks"), 1, 200, 45)
                 if self.mem.read_u8(0x4BE0C) != 0:
                     self.mem.write_u8(0x4BE0C, 0)
                 self._active_key = KEY_MATRIX[key_name]
@@ -678,7 +291,8 @@ class EmuSession:
                     self._advance_ticks(hold)
                 finally:
                     self._active_key = None
-                self._advance_ticks(200)
+                self._advance_ticks(120)
+                self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key_hold":
                 key_name = str(payload.get("key", ""))
                 if key_name not in KEY_MATRIX:
@@ -702,6 +316,8 @@ class EmuSession:
                 "status": self.status,
                 "ticks": self.ticks,
                 "emulated_ms": self.ticks,
+                "wall_ms": round(self.exec_wall_ms, 1),
+                "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
                 "tick_irq": self.tick_irq,
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": sum(1 for b in fb if b != 0),
@@ -729,7 +345,7 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             path = urlparse(self.path).path
             if path == "/":
-                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _HTML_PAGE.encode("utf-8"))
+                self._send(HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes())
             elif path == "/api/state":
                 self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
             elif path == "/api/frame.png":
