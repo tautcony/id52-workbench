@@ -10,6 +10,10 @@ from wsproto import ConnectionType, WSConnection, events
 from wsproto.extensions import PerMessageDeflate
 from wsproto.utilities import ProtocolError
 
+FRAME_MARKER = b"\x01"
+AUDIO_MARKER = b"\x02"
+AUDIO_FLUSH_MARKER = b"\x03"
+
 
 class FrameCommitter:
     """Wait for a quiet framebuffer in guest time, even on a slow host."""
@@ -144,6 +148,7 @@ class EmulatorStream:
         # Send the initial snapshot before waiting for the first command.
         for message in chain([None], self.messages(sock, ws, pacer)):
             reply = {}
+            audio_flush = False
             with session.lock:
                 if message is not None:
                     try:
@@ -191,6 +196,7 @@ class EmulatorStream:
                                 self.driver = None
                                 self.run_ratio = None
                                 self.run_start = None
+                                audio_flush = True
                             if kind == "key" and self.key_owner is not None:
                                 raise ValueError("已有按键按下")
                             if kind == "key" and self.driver is not None:
@@ -226,9 +232,15 @@ class EmulatorStream:
                     reply.update(state=session.state_dict(), running=running)
                     self._update_ratio(reply["state"], running, session.ticks)
             if frame is not None:
-                sock.sendall(ws.send(events.BytesMessage(data=frame)))
+                sock.sendall(ws.send(events.BytesMessage(data=FRAME_MARKER + frame)))
             if send_state:
                 sock.sendall(ws.send(events.TextMessage(data=json.dumps(reply))))
+            take_audio = getattr(session, "take_audio", None)
+            audio = take_audio() if callable(take_audio) else None
+            if isinstance(audio, (bytes, bytearray)) and audio:
+                sock.sendall(ws.send(events.BytesMessage(data=AUDIO_MARKER + bytes(audio))))
+            if audio_flush:
+                sock.sendall(ws.send(events.BytesMessage(data=AUDIO_FLUSH_MARKER)))
             last_running = running
 
     def _update_ratio(self, state, running, current_ticks):

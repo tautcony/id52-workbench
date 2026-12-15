@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
+from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
@@ -155,32 +156,11 @@ class EmuSession:
         self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
         self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
         self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
-        # FFED7EDA waits for bit 16 to follow both writes before task 26
-        # can finish initialization and release 0x4BE02.
-        def write_control(addr: int, size: int, value: int) -> None:
-            self._control_8a510 = value
 
-        self._control_8a510 = 0
-        self.mem.mmio_reads[0x8A510] = lambda a, size: self._control_8a510
-        self.mem.mmio_writes[0x8A510] = write_control
-
-        # SPCH starts output at FFED7E2A. With no audio sink, draining is
-        # immediate when output stops. FFED7E69 polls and FFED7E74 acknowledges.
-        self._audio_control = 0
-        self._audio_status = 0
-
-        def write_audio_control(addr: int, size: int, value: int) -> None:
-            if self._audio_control & 0x08 and not value & 0x08:
-                self._audio_status |= 0x20
-            self._audio_control = value
-
-        def acknowledge_audio(addr: int, size: int, value: int) -> None:
-            self._audio_status &= value
-
-        self.mem.mmio_reads[0x8A513] = lambda a, size: self._audio_control
-        self.mem.mmio_writes[0x8A513] = write_audio_control
-        self.mem.mmio_reads[0x8A504] = lambda a, size: self._audio_status
-        self.mem.mmio_writes[0x8A504] = acknowledge_audio
+        # SSI + DMAC4 feed the firmware's speech/beep PCM ring to the speaker
+        # path.  AudioSink advances the DMA source pointer at the SSI frame
+        # rate, captures 16-bit stereo PCM, and reports transmit underflow.
+        self.audio = AudioSink(self.mem)
 
         self._active_key: tuple[int, int] | None = None
         self._key_events = deque()
@@ -404,6 +384,7 @@ class EmuSession:
                 _, idx, delta = self._encoder_events.popleft()
                 self._apply_encoder(idx, delta)
             self._run_steps(STEPS_PER_TICK, tick=True)
+            self.audio.tick()
             self.ticks += 1
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
@@ -439,6 +420,11 @@ class EmuSession:
             self._png = self.render_png()
             self._png_seq = self.seq
             return self._png
+
+    def take_audio(self) -> bytes:
+        """Drain PCM captured since the previous call (s16le stereo)."""
+        with self.lock:
+            return self.audio.take()
 
     def handle_action(self, payload: dict[str, Any]) -> None:
         with self.lock:
@@ -508,6 +494,12 @@ class EmuSession:
                 "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,
                 "eeprom_writes": self.eeprom_writes,
+                "audio_rate": self.audio.rate,
+                "audio_channels": AUDIO_CHANNELS,
+                "audio_frames": self.audio.frames_consumed,
+                "audio_pending": self.audio.pending_bytes,
+                "audio_dropped": self.audio.frames_dropped,
+                "audio_beeps": self.audio.beeps_played,
             }
 
 

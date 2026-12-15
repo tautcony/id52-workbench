@@ -8,7 +8,7 @@
 ## 核心功能
 
 - **固件界面汉化（`id52`）**：以原厂固件为输入，在日文显示分支原位写回简体中文译文与点阵字形，生成补丁镜像及离线回读校验包。内置词表覆盖 **1,377** 个可写文本槽，构建时自动执行字节回读、像素测宽与字形完整性校验。
-- **固件虚拟机（`id52-emu`）**：软件模拟主控 Renesas RX 的指令执行、内存总线、RTC 及关键外设，配合实时 Web 界面直接运行原厂或汉化固件，用于交互式调试菜单布局、按键流程与字形渲染。
+- **固件虚拟机（`id52-emu`）**：软件模拟主控 Renesas RX 的指令执行、内存总线、RTC 及关键外设，配合实时 Web 界面直接运行原厂或汉化固件，用于交互式调试菜单布局、按键流程与字形渲染；同时按 8 kHz 输出固件生成的语音、提示音与开机音，浏览器通过 Web Audio 实时播放（快进时静音）。
 
 ---
 
@@ -92,6 +92,7 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 ├── emu/                        # Python RX 固件虚拟机（CLI: id52-emu）
 │   ├── cpu.py / rxops.py       # RXv1/v2/v3（大端 MDE=0）指令解码与执行
 │   ├── memory.py / rtc.py      # 内存总线映射与节拍驱动日历时钟
+│   ├── audio.py                # SSI/DMAC 语音 PCM 与 CMT1/DAC 提示音输出
 │   ├── hooks.py                # 函数级 Hook 与 CC-RX ABI 辅助
 │   ├── stream.py / ui_server.py# WebSocket 帧缓冲推流与本地 HTTP 服务
 │   └── web/ & dist/            # Web 控制台前端源码与构建产物

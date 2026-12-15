@@ -630,6 +630,11 @@ class TestRxEmuCore(unittest.TestCase):
         session._advance_ticks(600)
         self.assertEqual(session.mem.read_u8(0x4D9D8), 1)
         self.assertEqual(session.mem.read_u8(0x8A504) & 0x20, 0)
+        audio = session.take_audio()
+        self.assertGreater(len(audio), 0)
+        self.assertEqual(len(audio) % 4, 0)
+        self.assertGreater(session.audio.frames_consumed, 0)
+        self.assertEqual(session.state_dict()["audio_rate"], 8000)
         before = session.frame_raw()
         visits = []
 
