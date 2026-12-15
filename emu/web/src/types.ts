@@ -17,4 +17,10 @@ export interface EmulatorState {
   fb_nonzero: number
   fb_total: number
   eeprom_writes: number
+  audio_rate?: number
+  audio_channels?: number
+  audio_frames?: number
+  audio_pending?: number
+  audio_dropped?: number
+  audio_beeps?: number
 }

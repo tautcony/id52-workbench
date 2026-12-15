@@ -4,6 +4,84 @@ import type { EmulatorState } from '../types'
 const FB_WIDTH = 320
 const FB_HEIGHT = 280
 const FB_STRIDE = 0x280
+const AUDIO_RATE_FALLBACK = 8_000
+const AUDIO_WORKLET_SOURCE = `
+class PcmPlayerProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.capacity = Math.max(4096, Math.round(sampleRate * 0.5))
+    this.prebuffer = Math.round(sampleRate * 0.1)
+    this.left = new Float32Array(this.capacity)
+    this.right = new Float32Array(this.capacity)
+    this.readIndex = 0
+    this.writeIndex = 0
+    this.count = 0
+    this.started = false
+    this.idleBlocks = 0
+    this.port.onmessage = (event) => {
+      const message = event.data
+      if (!message) return
+      if (message.type === 'flush') {
+        this.readIndex = 0
+        this.writeIndex = 0
+        this.count = 0
+        this.started = false
+        this.idleBlocks = 0
+        return
+      }
+      if (message.type !== 'pcm') return
+      this.idleBlocks = 0
+      const samples = new Int16Array(message.buffer)
+      const frames = samples.length >> 1
+      for (let i = 0; i < frames; i++) {
+        if (this.count === this.capacity) {
+          this.readIndex = (this.readIndex + 1) % this.capacity
+          this.count--
+        }
+        this.left[this.writeIndex] = samples[i * 2] / 32768
+        this.right[this.writeIndex] = samples[i * 2 + 1] / 32768
+        this.writeIndex = (this.writeIndex + 1) % this.capacity
+        this.count++
+      }
+    }
+  }
+  process(inputs, outputs) {
+    const output = outputs[0]
+    const left = output[0]
+    const right = output[1] || output[0]
+    const need = left.length
+    if (!this.started) {
+      if (this.count >= this.prebuffer) {
+        this.started = true
+      } else {
+        this.idleBlocks++
+        if (this.count > 0 && this.idleBlocks * need / sampleRate >= 0.06) {
+          this.started = true
+        } else {
+          for (let i = 0; i < need; i++) {
+            left[i] = 0
+            right[i] = 0
+          }
+          return true
+        }
+      }
+    }
+    const filled = Math.min(need, this.count)
+    for (let i = 0; i < filled; i++) {
+      left[i] = this.left[this.readIndex]
+      right[i] = this.right[this.readIndex]
+      this.readIndex = (this.readIndex + 1) % this.capacity
+    }
+    this.count -= filled
+    for (let i = filled; i < need; i++) {
+      left[i] = 0
+      right[i] = 0
+    }
+    return true
+  }
+}
+registerProcessor('id52-pcm-player', PcmPlayerProcessor)
+`
 
 export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   const state = ref<EmulatorState | null>(null)
@@ -22,6 +100,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   let drawStart = 0
   const autoRefresh = ref(true)
   const realtime = ref(true)
+  const audioEnabled = ref(true)
 
   // Smoothed execution speed (steps/sec) using a >= 450ms sampling window + EMA
   // to completely eliminate the flashing/jitter caused by per-request delta=0 collisions.
@@ -34,6 +113,9 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   let reconnect: number | undefined
   let disposed = false
   let nextId = 0
+  let audioContext: AudioContext | null = null
+  let audioNode: AudioWorkletNode | null = null
+  let audioSetup: Promise<void> | null = null
   const pending = new Map<number, {
     resolve: (state: EmulatorState) => void
     reject: (error: Error) => void
@@ -57,10 +139,9 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
   }
 
-  function renderRawFrame(buf: ArrayBuffer) {
+  function renderRawFrame(src: Uint8Array) {
     ensureCanvas()
     if (!ctx || !imageData || !rgba32) return
-    const src = new Uint8Array(buf)
     if (src.byteLength < FB_STRIDE * FB_HEIGHT) return
 
     let dst = 0
@@ -108,6 +189,78 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     noteType.value = type
   }
 
+  function audioRate() {
+    return Math.max(8000, Math.min(96000, Math.round(state.value?.audio_rate ?? AUDIO_RATE_FALLBACK)))
+  }
+
+  async function ensureAudio() {
+    if (!audioEnabled.value) return
+    if (audioContext) {
+      if (audioContext.state !== 'running') {
+        try {
+          await audioContext.resume()
+        } catch {
+          // The first real user gesture can retry the resume.
+        }
+      }
+      return
+    }
+    if (audioSetup) return audioSetup
+
+    let context: AudioContext
+    try {
+      context = new AudioContext({ sampleRate: audioRate() })
+    } catch (error) {
+      setNote(`音频初始化失败：${(error as Error).message}`, 'error')
+      return
+    }
+    audioContext = context
+    if (context.state !== 'running') void context.resume()
+    audioSetup = (async () => {
+      const url = URL.createObjectURL(new Blob([AUDIO_WORKLET_SOURCE], { type: 'application/javascript' }))
+      try {
+        await context.audioWorklet.addModule(url)
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+      if (audioContext !== context) return
+      const node = new AudioWorkletNode(context, 'id52-pcm-player', {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+      })
+      node.connect(context.destination)
+      audioNode = node
+    })().catch((error) => {
+      setNote(`音频初始化失败：${(error as Error).message}`, 'error')
+      if (audioContext === context) audioContext = null
+      audioNode = null
+      void context.close()
+    }).finally(() => {
+      audioSetup = null
+    })
+    return audioSetup
+  }
+
+  function onAudioGesture() {
+    if (audioEnabled.value) void ensureAudio()
+  }
+
+  function flushAudio() {
+    audioNode?.port.postMessage({ type: 'flush' })
+  }
+
+  function feedAudio(pcm: Uint8Array) {
+    if (!audioEnabled.value || !audioNode) return
+    // Fast-forward would otherwise pile up audio.  Keep pitch correct by
+    // dropping the stream instead of changing the playback rate.
+    if (running.value && !realtime.value) return
+    const usable = pcm.byteLength - (pcm.byteLength % 4)
+    if (!usable) return
+    const copy = pcm.slice(0, usable)
+    audioNode.port.postMessage({ type: 'pcm', buffer: copy.buffer }, [copy.buffer])
+  }
+
   function configure() {
     if (socket?.readyState === WebSocket.OPEN) {
       socket.send(JSON.stringify({
@@ -135,7 +288,11 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     }
     socket.onmessage = ({ data }) => {
       if (data instanceof ArrayBuffer) {
-        renderRawFrame(data)
+        const bytes = new Uint8Array(data)
+        if (!bytes.byteLength) return
+        if (bytes[0] === 1) renderRawFrame(bytes.subarray(1))
+        else if (bytes[0] === 2) feedAudio(bytes.subarray(1))
+        else if (bytes[0] === 3) flushAudio()
         return
       }
       const message = JSON.parse(data)
@@ -161,6 +318,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
       pressed.value = null
       running.value = false
       state.value = null
+      flushAudio()
       for (const request of pending.values()) request.reject(new Error('连接已断开'))
       pending.clear()
       if (!disposed) {
@@ -298,6 +456,20 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   }
 
   watch([autoRefresh, refreshInterval, chunkTicks, realtime], configure)
+  watch(audioEnabled, (enabled) => {
+    if (enabled) {
+      void ensureAudio()
+    } else {
+      flushAudio()
+      if (audioContext?.state === 'running') void audioContext.suspend()
+    }
+  })
+  watch(realtime, () => {
+    if (running.value) flushAudio()
+  })
+  watch(running, (isRunning) => {
+    if (isRunning) flushAudio()
+  })
 
   const shortcuts: Record<string, string> = {
     KeyM: 'K1_4', KeyD: 'K4_4', KeyQ: 'K4_1',
@@ -336,6 +508,8 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
     window.addEventListener('blur', cancelPress)
+    window.addEventListener('pointerdown', onAudioGesture, true)
+    window.addEventListener('keydown', onAudioGesture, true)
     document.addEventListener('visibilitychange', onVisibilityChange)
     connect()
   })
@@ -344,12 +518,22 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     window.removeEventListener('keydown', onKeyDown)
     window.removeEventListener('keyup', onKeyUp)
     window.removeEventListener('blur', cancelPress)
+    window.removeEventListener('pointerdown', onAudioGesture, true)
+    window.removeEventListener('keydown', onAudioGesture, true)
     document.removeEventListener('visibilitychange', onVisibilityChange)
     cancelPress()
     disposed = true
     clearInterval(drawTimer)
     clearTimeout(reconnect)
     socket.close()
+    flushAudio()
+    audioNode?.disconnect()
+    audioNode = null
+    if (audioContext) {
+      const context = audioContext
+      audioContext = null
+      void context.close()
+    }
   })
 
   const statusMeta = computed<{ label: string; kind: 'run' | 'idle' | 'bad' | '' }>(() => {
@@ -376,6 +560,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     drawFps,
     autoRefresh,
     realtime,
+    audioEnabled,
     speed,
     statusMeta,
     toggleRun,

@@ -20,6 +20,7 @@ import {
   Pause,
   Play,
   Refresh,
+  VolumeHighOutline,
 } from '@vicons/ionicons5'
 import { useEmulator } from './composables/useEmulator'
 
@@ -38,6 +39,7 @@ const {
   drawFps,
   autoRefresh,
   realtime,
+  audioEnabled,
   speed,
   statusMeta,
   toggleRun,
@@ -64,6 +66,7 @@ const intervalOptions = [50, 100, 120, 250, 500, 1000].map(value => ({
   label: `${value} ms`, value,
 }))
 const checkRate = computed(() => Number((1000 / refreshInterval.value).toFixed(2)))
+const audioRateLabel = computed(() => `${((state.value?.audio_rate ?? 16000) / 1000).toFixed(0)} kHz`)
 
 const fmt = (n: number | undefined) => (n ?? 0).toLocaleString('en-US')
 
@@ -254,6 +257,12 @@ const details = computed(() => {
                   <n-select v-model:value="refreshInterval" :options="intervalOptions" :disabled="!autoRefresh" size="small" />
                 </label>
               </div>
+            </div>
+            <div class="audio-line">
+              <n-icon :size="17"><VolumeHighOutline /></n-icon>
+              <span>声音输出</span>
+              <span class="audio-help">{{ audioRateLabel }} · 提示音/语音 · 快进静音</span>
+              <n-switch v-model:value="audioEnabled" size="small" aria-label="声音输出" />
             </div>
             <div class="frame-stats tabular">
               <span>检查频率 <b>{{ autoRefresh ? checkRate : '—' }}</b> Hz</span>
@@ -661,6 +670,19 @@ kbd {
   color: var(--muted);
 }
 .setting .n-select { width: 55% }
+.audio-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 12px;
+  font-weight: 500;
+}
+.audio-help {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+.audio-line .n-switch { margin-left: auto }
 .frame-stats {
   padding-top: 14px;
   font-size: 12px;

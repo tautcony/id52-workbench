@@ -82,7 +82,10 @@ class StreamTests(unittest.TestCase):
         with patch.object(stream, "messages", messages), patch("emu.stream.time.monotonic", return_value=0):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
-        self.assertEqual([e.data for e in sent if isinstance(e, events.BytesMessage)], [b"A", b"B"])
+        self.assertEqual(
+            [e.data for e in sent if isinstance(e, events.BytesMessage)],
+            [b"\x01A", b"\x01B"],
+        )
 
     def test_animation_timeout_and_pause(self):
         frames = FrameCommitter()
@@ -110,7 +113,10 @@ class StreamTests(unittest.TestCase):
                 patch("emu.stream.time.monotonic_ns", side_effect=range(0, 200_000_000, 10_000_000)):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
-        self.assertEqual([e.data for e in sent if isinstance(e, events.BytesMessage)], [b"A", b"B"])
+        self.assertEqual(
+            [e.data for e in sent if isinstance(e, events.BytesMessage)],
+            [b"\x01A", b"\x01B"],
+        )
         replies = [json.loads(e.data) for e in sent if isinstance(e, events.TextMessage)]
         self.assertEqual([r.get("id") for r in replies], [None, 1, None, 2])
         self.assertEqual([r["running"] for r in replies], [False, True, True, False])
@@ -134,6 +140,22 @@ class StreamTests(unittest.TestCase):
         replies = [json.loads(e.data) for e in sent if isinstance(e, events.TextMessage)]
         self.assertEqual([r["running"] for r in replies], [False, True, True, True, False])
         self.assertEqual(sum(isinstance(e, events.BytesMessage) for e in sent), 1)
+
+    def test_audio_chunks_and_reset_marker_use_separate_binary_types(self):
+        session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
+        session.state_dict.return_value = {}
+        session.frame_raw.return_value = b"F"
+        session.take_audio.side_effect = [b"", b"\x00\x01\x02\x03", b""]
+        stream = EmulatorStream(session)
+        ws = Mock()
+        messages = ['{"type":"reset","id":1}', None]
+        with patch.object(stream, "messages", return_value=messages), \
+                patch("emu.stream.time.monotonic", return_value=0):
+            stream.serve(Mock(), ws)
+        sent = [call.args[0] for call in ws.send.call_args_list]
+        binary = [e.data for e in sent if isinstance(e, events.BytesMessage)]
+        self.assertEqual(binary, [b"\x01F", b"\x02\x00\x01\x02\x03", b"\x03"])
+        session.handle_action.assert_called_once_with({"type": "reset", "id": 1})
 
     @patch("emu.stream.time.monotonic_ns")
     def test_deadlines_compensate_overrun_and_ignore_pause(self, now):
