@@ -6,6 +6,7 @@ import argparse
 import io
 import json
 import mimetypes
+import re
 import sys
 import threading
 import time
@@ -39,6 +40,15 @@ FB_SIZE = FB_STRIDE * FB_HEIGHT
 STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
+
+SUPPORTED_FIRMWARE = "1.27-"  # 全部 Hook 地址与 RAM 布局均按 1.27（RX 4.01）校准
+STALL_TICKS = 3000  # 连续 3 秒 PC 困在同一小窗口即判定执行停滞并告警
+STALL_PC_SPAN = 64
+
+
+def _log(message: str) -> None:
+    print(f"[id52-emu] {message}", file=sys.stderr, flush=True)
+
 
 # ID-52E 1.27 timed message state, read by 0xFFE8215E and 0xFFE82537.
 MESSAGE_ID = 0x3F4BC
@@ -144,6 +154,10 @@ class EmuSession:
         self.status = "init"
         self._png: bytes | None = None
         self._png_seq = -1
+        self._stall_anchor: int | None = None
+        self._stall_lo = 0
+        self._stall_hi = 0
+        self._stall_ticks = 0
         self._reset()
 
     def _reset(self) -> None:
@@ -261,6 +275,10 @@ class EmuSession:
         self.exec_wall_ms = 0.0
         self._png = None
         self._png_seq = -1
+        self._stall_anchor = None
+        self._stall_lo = 0
+        self._stall_hi = 0
+        self._stall_ticks = 0
         self._run_steps(60_000)
 
     def _run_steps(self, count: int, *, tick: bool = False) -> None:
@@ -274,7 +292,10 @@ class EmuSession:
             elif count:
                 self.status = self.cpu.run(max_steps=count)
         except RxTrap as exc:
-            self.status = f"trap: {exc}"
+            status = f"trap: {exc}"
+            if self.status != status:
+                _log(f"固件执行异常: {status}（PC=0x{self.cpu.pc:08X}）")
+            self.status = status
         self.seq += 1
 
     def _deliver_tick(self, source: InterruptSource, budget: int) -> None:
@@ -388,6 +409,37 @@ class EmuSession:
             self.ticks += 1
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
+            self._check_stall()
+
+    def _check_stall(self) -> None:
+        """Warn once when execution stays in one tiny PC window for seconds."""
+        raw_pc = self.cpu.pc
+        if not isinstance(raw_pc, int) or self.status != "max_steps":
+            self._stall_anchor = None
+            self._stall_ticks = 0
+            return
+        pc = raw_pc & 0xFFFFFFFF
+        if self._stall_anchor is None or abs(pc - self._stall_anchor) > STALL_PC_SPAN:
+            self._stall_anchor = pc
+            self._stall_lo = self._stall_hi = pc
+            self._stall_ticks = 1
+            return
+        self._stall_ticks += 1
+        self._stall_lo = min(self._stall_lo, pc)
+        self._stall_hi = max(self._stall_hi, pc)
+        if self._stall_ticks != STALL_TICKS:
+            return
+        regs = [
+            f"R{i}=0x{value:08X}"
+            for i, value in enumerate(self.cpu.r)
+            if isinstance(value, int) and 0x00080000 <= value < 0x00100000
+        ]
+        register_text = f"；疑似 MMIO 指针 {', '.join(regs)}" if regs else ""
+        _log(
+            f"警告: 固件执行停滞 {STALL_TICKS} ms，PC 持续停留在 "
+            f"0x{self._stall_lo:08X}..0x{self._stall_hi:08X}（当前 0x{pc:08X}）"
+            f"{register_text}；可能是未模拟的硬件就绪位轮询或 Hook 地址不匹配"
+        )
 
     def render_png(self) -> bytes:
         with self.lock:
