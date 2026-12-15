@@ -1,7 +1,9 @@
 """Tests for the pure-Python ID-52 Renesas RX UI emulator."""
 
+import io
 import sys
 import unittest
+from contextlib import redirect_stderr
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, mock_open, patch
@@ -1109,6 +1111,59 @@ class TestHotOpcodeFastPaths(unittest.TestCase):
         cpu.psw = 0
         cpu.step()
         self.assertEqual((cpu.pc, cpu.r[1], cpu.psw), (mem.ROM_BASE + 3, 8, 0))
+
+
+class DiagnosticsTests(unittest.TestCase):
+    def _session(self):
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(bytes(0x200000), b"")
+        session._run_steps = Mock()
+        session.status = "max_steps"
+        return session
+
+    def test_firmware_version_warning_only_for_non_127(self):
+        from emu.ui_server import firmware_warning
+
+        rom = bytearray(0x200000)
+        rom[:8] = b"1.27-000"
+        rom[0x1C:0x2C] = b"DX3867 V4.01    "
+        self.assertIsNone(firmware_warning(bytes(rom)))
+        rom[:8] = b"1.22-000"
+        rom[0x1C:0x2C] = b"DX3867 V3.55    "
+        warning = firmware_warning(bytes(rom))
+        self.assertIn("1.22-000", warning)
+        self.assertIn("V3.55", warning)
+        self.assertIn("1.27", warning)
+        self.assertIsNone(firmware_warning(bytes(0x200000)))
+
+    def test_trap_logs_once_and_reports_pc(self):
+        session = self._session()
+        session.cpu.pc = 0xFFE12345
+        session.cpu.run = Mock(side_effect=RxTrap("Unhandled opcode 0x00 at 0xFFE12345"))
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            EmuSession._run_steps(session, 10)
+            EmuSession._run_steps(session, 10)
+        log = stderr.getvalue()
+        self.assertIn("固件执行异常", log)
+        self.assertIn("0xFFE12345", log)
+        self.assertEqual(log.count("固件执行异常"), 1)
+        self.assertTrue(session.status.startswith("trap:"))
+
+    def test_stall_logs_pc_and_mmio_register_hint(self):
+        from emu.ui_server import STALL_TICKS
+
+        session = self._session()
+        session.cpu.pc = 0xFFE96E45
+        session.cpu.r[12] = 0x0008708A
+        stderr = io.StringIO()
+        with redirect_stderr(stderr), patch("emu.ui_server.STEPS_PER_TICK", 1):
+            session._advance_ticks(STALL_TICKS)
+        log = stderr.getvalue()
+        self.assertIn("固件执行停滞", log)
+        self.assertIn("0xFFE96E45", log)
+        self.assertIn("R12=0x0008708A", log)
+        self.assertEqual(log.count("固件执行停滞"), 1)
 
 
 class MessageTimerTests(unittest.TestCase):
