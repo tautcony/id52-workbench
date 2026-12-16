@@ -1099,8 +1099,8 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
     this.capacity = Math.max(8192, Math.round(sampleRate * 2.0))
-    this.prebuffer = Math.round(sampleRate * 0.25)
-    this.idleTimeout = 0.18
+    this.prebuffer = Math.round(sampleRate * 0.1)
+    this.idleTimeout = 0.08
     this.left = new Float32Array(this.capacity)
     this.right = new Float32Array(this.capacity)
     this.readIndex = 0
@@ -1108,6 +1108,7 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
     this.count = 0
     this.started = false
     this.idleBlocks = 0
+    this.emptyBlocks = 0
     this.port.onmessage = (event) => {
       const message = event.data
       if (!message) return
@@ -1117,10 +1118,12 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
         this.count = 0
         this.started = false
         this.idleBlocks = 0
+        this.emptyBlocks = 0
         return
       }
       if (message.type !== 'pcm') return
       this.idleBlocks = 0
+      this.emptyBlocks = 0
       const samples = new Int16Array(message.buffer)
       const frames = samples.length >> 1
       for (let i = 0; i < frames; i++) {
@@ -1168,8 +1171,13 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
       right[i] = 0
     }
     if (this.count === 0) {
-      this.started = false
-      this.idleBlocks = 0
+      this.emptyBlocks++
+      if (this.emptyBlocks >= 2) {
+        this.started = false
+        this.idleBlocks = 0
+      }
+    } else {
+      this.emptyBlocks = 0
     }
     return true
   }

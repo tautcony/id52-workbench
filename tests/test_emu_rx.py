@@ -548,7 +548,9 @@ class TestRxEmuCore(unittest.TestCase):
             self.skipTest("Firmware 1.27 components and 52_eeprom.bin required")
 
         rom, ext, dsp, eeprom = (path.read_bytes() for path in paths)
-        session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp)
+        with patch("emu.ui_server.datetime") as clock:
+            clock.now.return_value = datetime(2025, 9, 9, 12)
+            session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp)
         session._advance_ticks(7000)
         self.assertEqual(session.status, "max_steps")
         self.assertGreaterEqual(session.ticks, 7000)

@@ -45,10 +45,12 @@ class GpioController:
         self.ext_mask = bytearray(_NUM_PORTS)
         self.ext_drive = bytearray(_NUM_PORTS)
         self.default_pull = bytearray(_NUM_PORTS)
+        self._od_mask = bytearray(_NUM_PORTS)
 
         self._watchers: dict[
             tuple[int, int], list[Callable[[int, int, int, int], None]]
         ] = {}
+        self._watched_ports: set[int] = set()
 
     def install(self, mem: MemoryBus) -> None:
         mem.bind_region(
@@ -60,7 +62,7 @@ class GpioController:
         )
 
     def reset(self) -> None:
-        for buf in (self.pdr, self.podr, self.pmr, self.odr, self.pcr, self.dscr):
+        for buf in (self.pdr, self.podr, self.pmr, self.odr, self.pcr, self.dscr, self._od_mask):
             for i in range(len(buf)):
                 buf[i] = 0
 
@@ -99,11 +101,16 @@ class GpioController:
         return 0
 
     def read_port(self, port: int) -> int:
-        val = 0
-        for pin in range(8):
-            if self.read_pin(port, pin):
-                val |= 1 << pin
-        return val
+        pdr = self.pdr[port]
+        podr = self.podr[port]
+        driving = pdr & ~(self._od_mask[port] & podr)
+        ext = ~driving & self.ext_mask[port]
+        pull = ~driving & ~ext
+        return (
+            (driving & podr)
+            | (ext & self.ext_drive[port])
+            | (pull & (self.pcr[port] | self.default_pull[port]))
+        ) & 0xFF
 
     def watch_pin(
         self,
@@ -112,6 +119,7 @@ class GpioController:
         callback: Callable[[int, int, int, int], None],
     ) -> None:
         self._watchers.setdefault((port, pin), []).append(callback)
+        self._watched_ports.add(port)
 
     def _notify_port_change(self, port: int, old_val: int) -> None:
         new_val = self.read_port(port)
@@ -146,14 +154,20 @@ class GpioController:
         val &= 0xFF
         if offset < 0x20:
             port = offset
-            old_val = self.read_port(port)
-            self.pdr[port] = val
-            self._notify_port_change(port, old_val)
+            if port in self._watched_ports:
+                old_val = self.read_port(port)
+                self.pdr[port] = val
+                self._notify_port_change(port, old_val)
+            else:
+                self.pdr[port] = val
         elif offset < 0x40:
             port = offset - 0x20
-            old_val = self.read_port(port)
-            self.podr[port] = val
-            self._notify_port_change(port, old_val)
+            if port in self._watched_ports:
+                old_val = self.read_port(port)
+                self.podr[port] = val
+                self._notify_port_change(port, old_val)
+            else:
+                self.podr[port] = val
         elif offset < 0x60:
             # PIDR is read-only.
             return
@@ -162,14 +176,25 @@ class GpioController:
         elif offset < 0xC0:
             idx = offset - 0x80
             port = idx >> 1
-            old_val = self.read_port(port)
+            watched = port in self._watched_ports
+            old_val = self.read_port(port) if watched else 0
             self.odr[idx] = val
-            self._notify_port_change(port, old_val)
+            lo = self.odr[port * 2]
+            hi = self.odr[port * 2 + 1]
+            self._od_mask[port] = (
+                (lo & 1) | ((lo >> 1) & 2) | ((lo >> 2) & 4) | ((lo >> 3) & 8)
+                | ((hi & 1) << 4) | ((hi & 4) << 3) | ((hi & 16) << 2) | ((hi & 64) << 1)
+            )
+            if watched:
+                self._notify_port_change(port, old_val)
         elif offset < 0xE0:
             port = offset - 0xC0
-            old_val = self.read_port(port)
-            self.pcr[port] = val
-            self._notify_port_change(port, old_val)
+            if port in self._watched_ports:
+                old_val = self.read_port(port)
+                self.pcr[port] = val
+                self._notify_port_change(port, old_val)
+            else:
+                self.pcr[port] = val
         else:
             self.dscr[offset - 0xE0] = val
 

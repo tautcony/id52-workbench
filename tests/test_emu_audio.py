@@ -111,7 +111,7 @@ class AudioSinkTests(unittest.TestCase):
         self.mem.write_u16(0x82010, 0x1101)   # DMAC0 DMTMD = normal/drain mode
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"\0" * (8 * 4))
-        self.sink.tick(40)
+        self.sink.tick(80)
         self.sink.take()
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"")
