@@ -322,16 +322,21 @@ class LcdFirmwareVerificationTests(unittest.TestCase):
             _write_data(session.mem, patch_color)
 
         after_partial = session.frame_raw()
+        patch_row = patch_bytes * 10
+        row_bytes = WIDTH * 2
         for py in range(HEIGHT):
-            for px in range(WIDTH):
-                off = _pixel_offset(px, py)
-                if 10 <= px <= 19 and 20 <= py <= 29:
-                    self.assertEqual(after_partial[off : off + 2], patch_bytes)
-                else:
-                    self.assertEqual(
-                        after_partial[off : off + 2],
-                        before_partial[off : off + 2],
-                    )
+            row_start = py * row_bytes
+            if 20 <= py <= 29:
+                x0 = row_start + 10 * 2
+                x1 = row_start + 20 * 2
+                self.assertEqual(after_partial[row_start:x0], before_partial[row_start:x0])
+                self.assertEqual(after_partial[x0:x1], patch_row)
+                self.assertEqual(after_partial[x1 : row_start + row_bytes], before_partial[x1 : row_start + row_bytes])
+            else:
+                self.assertEqual(
+                    after_partial[row_start : row_start + row_bytes],
+                    before_partial[row_start : row_start + row_bytes],
+                )
 
 
 if __name__ == "__main__":

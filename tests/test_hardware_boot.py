@@ -71,6 +71,8 @@ class HardwareBootTests(unittest.TestCase):
 
         session.handle_action({"type": "key", "key": "MENU", "ticks": 120})
         self._tick(session, 1000)
+        session.handle_action({"type": "key", "key": "BACK", "ticks": 120})
+        self._tick(session, 1000)
         self.assertEqual(standby_digest(), STANDBY_SHA256, context)
 
         inputs = [

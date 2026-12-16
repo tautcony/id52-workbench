@@ -605,6 +605,14 @@ class RxCpu:
             return
         if op == 0x03:  # NOP (fast-skip NOP sleds unless a breakpoint/hook is inside)
             nxt = (pc + 1) & 0xFFFFFFFF
+            if not self.breakpoints and not self.hooks._hooks and mem.ROM_BASE <= nxt < mem.code_end:
+                code = mem.code
+                off = nxt - mem.ROM_BASE
+                end = mem.code_end - mem.ROM_BASE
+                while off < end and code[off] == 0x03:
+                    off += 1
+                self.pc = (mem.ROM_BASE + off) & 0xFFFFFFFF
+                return
             while (
                 nxt not in self.breakpoints
                 and nxt not in self.hooks._hooks
