@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 import struct
 
 from .hooks import HookManager
@@ -59,13 +60,41 @@ _BYTE_COMPARE_PCS = (
     0xFFF8BB0E, 0xFFF8BB10, 0xFFF8BB12, 0xFFF8BB15, 0xFFF8BB17, 0xFFF8BB1A, 0xFFF8BB1C,
 )
 
+# Fixed-PC execution fast paths. Phase 0 keeps a per-instance disable switch;
+# polling and display batching skip device side effects and are disabled by
+# default. Set ID52_EMU_DISABLED_FAST_PATHS=1/all to disable every fast path,
+# or pass an explicit iterable to RxCpu.
+FAST_PATH_NAMES = ("startup_wait", "display_blit", "byte_compare", "poll")
+DEFAULT_DISABLED_FAST_PATHS = frozenset(("poll", "display_blit"))
+
 
 class RxCpu:
     """Renesas RX CPU core with function-level hook support."""
 
-    def __init__(self, mem: MemoryBus, hooks: HookManager | None = None) -> None:
+    def __init__(
+        self,
+        mem: MemoryBus,
+        hooks: HookManager | None = None,
+        *,
+        disabled_fast_paths: set[str] | frozenset[str] | None = None,
+    ) -> None:
         self.mem = mem
         self.hooks = hooks or HookManager()
+        if disabled_fast_paths is None:
+            env = os.environ.get("ID52_EMU_DISABLED_FAST_PATHS", "").strip().lower()
+            if env:
+                if env in ("1", "all", "true", "yes"):
+                    disabled_fast_paths = frozenset(FAST_PATH_NAMES)
+                else:
+                    disabled_fast_paths = frozenset(
+                        item.strip() for item in env.split(",") if item.strip()
+                    )
+            else:
+                disabled_fast_paths = DEFAULT_DISABLED_FAST_PATHS
+        unknown = set(disabled_fast_paths) - set(FAST_PATH_NAMES)
+        if unknown:
+            raise ValueError(f"Unknown fast path names: {sorted(unknown)}")
+        self.disabled_fast_paths = set(disabled_fast_paths)
         self.r = [0] * 16  # r[0] is SP (ISP or USP)
         self.pc = 0
         self.psw = 0
@@ -428,7 +457,7 @@ class RxCpu:
         # MMIO reads are guaranteed to return zero without side effects.
         mem = self.mem
         addr = (self.r[6] + 16) & 0xFFFFFFFF
-        if not (mem.MMIO_BASE <= addr < mem.MMIO_BASE + mem.MMIO_SIZE) or addr in mem.mmio_reads:
+        if not (mem.MMIO_BASE <= addr < mem.MMIO_BASE + mem.MMIO_SIZE) or mem.is_mmio_bound(addr):
             return 0
         offset = 0xFFED7EEC - mem.ROM_BASE
         if mem.code[offset : offset + 6] != b"\xa9\x62\x7d\x02\x20\xfc":
@@ -449,28 +478,31 @@ class RxCpu:
         mem = self.mem
         hook_map = self.hooks._hooks
         breakpoints = self.breakpoints
+        disabled = self.disabled_fast_paths
         while remaining > 0:
             if self.waiting:
                 return "waiting"
             pc = self.pc & 0xFFFFFFFF
+            mem.current_pc = pc
+            mem.access_origin = "cpu"
             if breakpoints and pc in breakpoints:
                 return "breakpoint"
-            if pc == 0xFFED7EEC and remaining >= 3:
+            if pc == 0xFFED7EEC and "poll" not in disabled and remaining >= 3:
                 skipped = self._batch_poll(remaining)
                 if skipped:
                     remaining -= skipped
                     continue
-            if pc == _STARTUP_WAIT_PC and remaining >= 3:
+            if pc == _STARTUP_WAIT_PC and "startup_wait" not in disabled and remaining >= 3:
                 skipped = self._batch_startup_wait(remaining)
                 if skipped:
                     remaining -= skipped
                     continue
-            if pc == _DISPLAY_BLIT_PC and remaining >= 12:
+            if pc == _DISPLAY_BLIT_PC and "display_blit" not in disabled and remaining >= 12:
                 skipped = self._batch_display_blit(remaining)
                 if skipped:
                     remaining -= skipped
                     continue
-            if pc == _BYTE_COMPARE_PC and remaining >= 7:
+            if pc == _BYTE_COMPARE_PC and "byte_compare" not in disabled and remaining >= 7:
                 skipped = self._batch_byte_compare(remaining)
                 if skipped:
                     remaining -= skipped
@@ -487,6 +519,8 @@ class RxCpu:
             return
         pc = self.pc & 0xFFFFFFFF
         mem = self.mem
+        mem.current_pc = pc
+        mem.access_origin = "cpu"
         if mem.ROM_BASE <= pc < mem.code_end:
             op = mem.code[pc - mem.ROM_BASE]
         else:

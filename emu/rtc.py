@@ -34,10 +34,10 @@ class CalendarClock:
 
     def install(self, hooks: HookManager, mem: MemoryBus, ticks: Callable[[], int]) -> None:
         # IRQ0 is latched until the firmware clears it in its RTC poll routine.
-        def pending(addr, size):
+        def pending() -> int:
             return int(self.seconds(ticks()) != self.last_second)
 
-        def acknowledge(addr, size, value):
+        def acknowledge(value: int) -> None:
             if not value & 1:
                 self.last_second = self.seconds(ticks())
 
@@ -52,7 +52,6 @@ class CalendarClock:
         # Acknowledge the serial probe and report a healthy oscillator.
         for addr in (0xFFF062ED, 0xFFF06318):
             hooks.register(addr, lambda c, m: hooks.ret(c, m, 0))
-        mem.mmio_reads[0x87040] = pending
-        mem.mmio_writes[0x87040] = acknowledge
+        mem.bind_register(0x00087040, 1, pending, acknowledge, name="rtc:ICU.IR[64]")
         hooks.register(0xFFF0660A, refresh)
         hooks.register(0xFFF06685, save)
