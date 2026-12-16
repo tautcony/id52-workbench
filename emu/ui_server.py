@@ -12,7 +12,6 @@ import threading
 import time
 import webbrowser
 from collections import deque
-from dataclasses import dataclass
 from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,11 +23,15 @@ from PIL import Image
 
 from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
+from .gpio import GpioController, PORT3, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
-from .memory import MemoryBus
+from .icu import Icu
+from .memory import MemoryBus, MemoryErrorTrap
 from .rtc import CalendarClock
 from .stream import EmulatorStream
+from .system import SystemController
+from .timers import TimerUnit
 
 ROOT = Path(__file__).resolve().parents[1]
 FB_BASE = 0x0000B8DC
@@ -176,16 +179,6 @@ def _clamp_int(value: Any, low: int, high: int, default: int) -> int:
     return max(low, min(high, number))
 
 
-@dataclass
-class InterruptSource:
-    vector: int
-    ipl: int
-    pending: bool = False
-    delivered: int = 0
-    deferred: int = 0
-    merged: int = 0
-
-
 class EmuSession:
     """Thread-safe emulator session running real firmware Cold Boot (no mock UI)."""
 
@@ -225,24 +218,45 @@ class EmuSession:
         self._stall_ticks = 0
         self._reset()
 
+    def _request_reschedule(self) -> None:
+        cpu = getattr(self, "cpu", None)
+        if cpu is not None:
+            cpu.request_reschedule()
+
     def _reset(self) -> None:
         self.mem = MemoryBus(self.rom, self.ext_flash)
         self.mem.now_ms = lambda: self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
+
+        self.system = SystemController()
+        self.system.install(self.mem)
+        self.icu = Icu(on_change=self._request_reschedule)
+        self.icu.install(self.mem)
+        self.timers = TimerUnit(
+            self.icu,
+            lambda: self.cpu.steps if hasattr(self, "cpu") else 0,
+            on_deadline_changed=self._request_reschedule,
+        )
+        self.timers.install(self.mem)
+        self.gpio = GpioController()
+        self.gpio.install(self.mem)
+        self.gpio.set_default_pull(PORT3, 0xFF, True)
+        self.gpio.set_default_pull(PORTG, 0xFF, True)
+
         self.rtc = CalendarClock(datetime.now())
-        if self.legacy_hle:
-            self.rtc.install(self.hooks, self.mem, lambda: self.ticks)
-            self.mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
-            self.mem.mmio_reads[0x00080006] = lambda a, s: 0xFFFF
-            self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
-            self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
-            self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        self.rtc.install(
+            self.hooks,
+            self.mem,
+            lambda: self.ticks,
+            icu=self.icu,
+            install_hooks=self.legacy_hle,
+        )
 
         # SSI + DMAC4 feed the firmware's speech/beep PCM ring to the speaker
         # path.  AudioSink advances the DMA source pointer at the SSI frame
         # rate, captures 16-bit stereo PCM, and reports transmit underflow.
-        self.audio = AudioSink(self.mem)
+        self.audio = AudioSink(self.mem, timers=self.timers, icu=self.icu)
 
         self._active_key: tuple[int, int] | None = None
         self._key_events = deque()
@@ -256,8 +270,6 @@ class EmuSession:
         self.cpu = RxCpu(self.mem, self.hooks)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.ticks = 0
-        self.rtos = InterruptSource(164, 1)
-        self.timer = InterruptSource(144, 3)  # IPR[144]=3, verified on 1.22–1.27
         self.exec_wall_ms = 0.0
         self._png = None
         self._png_seq = -1
@@ -324,8 +336,6 @@ class EmuSession:
             self.hooks.ret(c, m, 0)
             return True
 
-        # 硬件初始化轮询桩：直接返回 0（就绪）
-        self.hooks.register(0xFFEB6CF4, lambda c, m: self.hooks.ret(c, m, 0))
         # 按键矩阵与侧键扫描：跳过硬件消抖，直接把 _active_key 写入 0x4BE1E[0..4]
         self.hooks.register(0xFFEBB695, scan_keys)
         self.hooks.register(0xFFEBB2D9, scan_keys)
@@ -347,8 +357,6 @@ class EmuSession:
             self.hooks.ret(c, m, 0)
 
         self.hooks.register(0xFFE97095, complete_adc)
-        # 电源/电池检测：返回 1 表示供电正常
-        self.hooks.register(0xFFEB6D94, lambda c, m: self.hooks.ret(c, m, 1))
         # 清除外设初始化自检超时/错误状态标志
         self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
         self.hooks.register(0xFFEB6DF7, lambda c, m: (m.write_u8(0x0004BA68, 0), False)[1])
@@ -356,52 +364,45 @@ class EmuSession:
 
     def _diagnostic_context(self) -> dict[str, Any]:
         cpu = getattr(self, "cpu", None)
-        rtos = getattr(self, "rtos", None)
-        timer = getattr(self, "timer", None)
+        icu = getattr(self, "icu", None)
+        timers = getattr(self, "timers", None)
         return {
             "ticks": self.ticks,
             "psw": int(cpu.psw) if cpu is not None else None,
             "waiting": bool(cpu.waiting) if cpu is not None else None,
-            "pending": {
-                "rtos": bool(rtos.pending) if rtos is not None else False,
-                "timer": bool(timer.pending) if timer is not None else False,
-            },
-            "next_deadline_ms": None,
+            "icu": icu.snapshot() if icu is not None else None,
+            "next_event_steps": (
+                timers.next_event_steps(cpu.steps)
+                if timers is not None and cpu is not None
+                else None
+            ),
         }
 
-    def _run_steps(self, count: int, *, tick: bool = False) -> None:
+    def _run_steps(self, count: int) -> None:
+        end_steps = self.cpu.steps + count
         try:
-            if tick and self.legacy_hle:
-                # Provisional 1 kHz timer, staggered after the RTOS tick.
-                timer_budget = count * 3 // 10
-                self._deliver_tick(self.rtos, count - timer_budget)
-                if timer_budget and self.status in ("max_steps", "waiting"):
-                    self._deliver_tick(self.timer, timer_budget)
-            elif count:
-                self.status = self.cpu.run(max_steps=count)
-        except RxTrap as exc:
+            while self.cpu.steps < end_steps:
+                self.timers.sync(self.cpu.steps)
+                self.icu.deliver_to(self.cpu)
+                next_ev = self.timers.next_event_steps(self.cpu.steps)
+                limit = end_steps if next_ev is None else min(end_steps, next_ev)
+                budget = limit - self.cpu.steps
+                if budget <= 0:
+                    break
+                if self.cpu.waiting:
+                    self.cpu.steps = limit
+                    self.status = "waiting"
+                    continue
+                self.status = self.cpu.run(max_steps=budget)
+                if self.status == "breakpoint":
+                    break
+        except (RxTrap, MemoryErrorTrap) as exc:
             status = f"trap: {exc}"
             if self.status != status:
                 _log(f"固件执行异常: {status}（PC=0x{self.cpu.pc:08X}）")
             self.status = status
+        self.timers.sync(self.cpu.steps)
         self.seq += 1
-
-    def _deliver_tick(self, source: InterruptSource, budget: int) -> None:
-        """Latch one request per source and charge masked retries to its slice."""
-        if source.pending:
-            source.merged += 1
-        source.pending = True
-        for remaining in range(budget, 0, -1):
-            if self.cpu.trigger_interrupt(source.vector, ipl=source.ipl):
-                source.pending = False
-                source.delivered += 1
-                self.status = self.cpu.run(max_steps=remaining)
-                return
-            if remaining == budget:
-                source.deferred += 1
-            self.status = self.cpu.run(max_steps=1)
-            if self.status != "max_steps":
-                return
 
     def begin_hold(self, action: dict[str, Any]) -> None:
         name = str(action.get("key", ""))
@@ -492,9 +493,10 @@ class EmuSession:
             while self._encoder_events and self._encoder_events[0][0] <= self.ticks:
                 _, idx, delta = self._encoder_events.popleft()
                 self._apply_encoder(idx, delta)
-            self._run_steps(STEPS_PER_TICK, tick=True)
-            self.audio.tick()
+            self._run_steps(STEPS_PER_TICK)
             self.ticks += 1
+            self.rtc.advance(self.ticks)
+            self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
             self._check_stall()
@@ -631,14 +633,14 @@ class EmuSession:
                 "emulated_ms": self.ticks,
                 "wall_ms": round(self.exec_wall_ms, 1),
                 "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
-                "tick_irq": self.rtos.delivered,
-                "tick_deferred": self.rtos.deferred,
-                "tick_pending": self.rtos.pending,
-                "tick_merged": self.rtos.merged,
-                "timer_irq": self.timer.delivered,
-                "timer_pending": self.timer.pending,
-                "timer_deferred": self.timer.deferred,
-                "timer_merged": self.timer.merged,
+                "tick_irq": self.icu.delivered[164],
+                "tick_deferred": 0,
+                "tick_pending": self.icu.is_pending(164),
+                "tick_merged": 0,
+                "timer_irq": self.icu.delivered[144],
+                "timer_pending": self.icu.is_pending(144),
+                "timer_deferred": 0,
+                "timer_merged": 0,
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,

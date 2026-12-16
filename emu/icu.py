@@ -1,0 +1,276 @@
+"""Renesas RX64M/RX71M Interrupt Controller Unit (ICU) model."""
+
+from __future__ import annotations
+
+from typing import Callable
+
+from .cpu import PSW_I
+from .memory import MemoryBus
+
+ICU_BASE = 0x00087000
+IR_BASE = 0x00087000
+IER_BASE = 0x00087200
+IPR_BASE = 0x00087300
+DMRSR_BASE = 0x00087400
+IRQCR_BASE = 0x00087500
+IRQFLTE_BASE = 0x00087520
+IRQFLTC_BASE = 0x00087528
+
+_CMT_IPR_MAP = {
+    28: 4,
+    29: 5,
+    30: 6,
+    31: 7,
+}
+
+
+def ipr_index(vector: int) -> int:
+    """Return the IPR register index for an RX interrupt vector."""
+    v = vector & 0xFF
+    return _CMT_IPR_MAP.get(v, v)
+
+
+class Icu:
+    """Renesas RX64M/RX71M Interrupt Controller Unit (ICU)."""
+
+    def __init__(self, *, on_change: Callable[[], None] | None = None) -> None:
+        self._on_change = on_change
+        self.ir = bytearray(256)
+        self.ier = bytearray(32)
+        self.ipr = bytearray(256)
+        self.dmrsr = bytearray(8)
+        self._dmrsr_raw = bytearray(32)
+        self.irqcr = bytearray(16)
+        self.irqflte = bytearray(2)
+        self.irqfltc = bytearray(4)
+        self.delivered = [0] * 256
+
+    def reset(self) -> None:
+        """Reset all ICU registers to power-on zero state."""
+        self.ir[:] = b"\x00" * len(self.ir)
+        self.ier[:] = b"\x00" * len(self.ier)
+        self.ipr[:] = b"\x00" * len(self.ipr)
+        self.dmrsr[:] = b"\x00" * len(self.dmrsr)
+        self._dmrsr_raw[:] = b"\x00" * len(self._dmrsr_raw)
+        self.irqcr[:] = b"\x00" * len(self.irqcr)
+        self.irqflte[:] = b"\x00" * len(self.irqflte)
+        self.irqfltc[:] = b"\x00" * len(self.irqfltc)
+        self.delivered = [0] * 256
+
+    def install(self, mem: MemoryBus) -> None:
+        """Bind ICU register regions to ``mem``."""
+        mem.bind_region(
+            IR_BASE,
+            0x100,
+            read=self._read_ir,
+            write=self._write_ir,
+            name="icu.ir",
+        )
+        mem.bind_region(
+            IER_BASE,
+            0x20,
+            read=self._read_ier,
+            write=self._write_ier,
+            name="icu.ier",
+        )
+        mem.bind_region(
+            IPR_BASE,
+            0x100,
+            read=self._read_ipr,
+            write=self._write_ipr,
+            name="icu.ipr",
+        )
+        mem.bind_region(
+            DMRSR_BASE,
+            0x20,
+            read=self._read_dmrsr,
+            write=self._write_dmrsr,
+            name="icu.dmrsr",
+        )
+        mem.bind_region(
+            IRQCR_BASE,
+            0x30,
+            read=self._read_irq_ctrl,
+            write=self._write_irq_ctrl,
+            name="icu.irqcr",
+        )
+
+    # -- Big-endian multi-byte helpers ---------------------------------------
+
+    @staticmethod
+    def _read_be(addr: int, width: int, read_byte: Callable[[int], int]) -> int:
+        val = 0
+        for i in range(width):
+            val = (val << 8) | (read_byte(addr + i) & 0xFF)
+        return val
+
+    @staticmethod
+    def _write_be(
+        addr: int,
+        width: int,
+        val: int,
+        write_byte: Callable[[int, int], None],
+    ) -> None:
+        for i in range(width):
+            shift = 8 * (width - 1 - i)
+            write_byte(addr + i, (val >> shift) & 0xFF)
+
+    # -- Region handlers -----------------------------------------------------
+
+    def _read_ir_byte(self, addr: int) -> int:
+        idx = addr - IR_BASE
+        return self.ir[idx] if 0 <= idx < 256 else 0
+
+    def _write_ir_byte(self, addr: int, byte: int) -> None:
+        idx = addr - IR_BASE
+        if 0 <= idx < 256 and (byte & 1) == 0:
+            self.ir[idx] = 0
+
+    def _read_ir(self, addr: int, width: int) -> int:
+        return self._read_be(addr, width, self._read_ir_byte)
+
+    def _write_ir(self, addr: int, width: int, val: int) -> None:
+        self._write_be(addr, width, val, self._write_ir_byte)
+
+    def _read_ier_byte(self, addr: int) -> int:
+        idx = addr - IER_BASE
+        return self.ier[idx] if 0 <= idx < 32 else 0
+
+    def _write_ier_byte(self, addr: int, byte: int) -> None:
+        idx = addr - IER_BASE
+        if 0 <= idx < 32:
+            self.ier[idx] = byte & 0xFF
+
+    def _read_ier(self, addr: int, width: int) -> int:
+        return self._read_be(addr, width, self._read_ier_byte)
+
+    def _write_ier(self, addr: int, width: int, val: int) -> None:
+        self._write_be(addr, width, val, self._write_ier_byte)
+
+    def _read_ipr_byte(self, addr: int) -> int:
+        idx = addr - IPR_BASE
+        return self.ipr[idx] if 0 <= idx < 256 else 0
+
+    def _write_ipr_byte(self, addr: int, byte: int) -> None:
+        idx = addr - IPR_BASE
+        if 0 <= idx < 256:
+            self.ipr[idx] = byte & 0x0F
+
+    def _read_ipr(self, addr: int, width: int) -> int:
+        return self._read_be(addr, width, self._read_ipr_byte)
+
+    def _write_ipr(self, addr: int, width: int, val: int) -> None:
+        self._write_be(addr, width, val, self._write_ipr_byte)
+
+    def _read_dmrsr_byte(self, addr: int) -> int:
+        idx = addr - DMRSR_BASE
+        return self._dmrsr_raw[idx] if 0 <= idx < 32 else 0
+
+    def _write_dmrsr_byte(self, addr: int, byte: int) -> None:
+        idx = addr - DMRSR_BASE
+        if 0 <= idx < 32:
+            b = byte & 0xFF
+            self._dmrsr_raw[idx] = b
+            if (idx & 3) == 0:
+                self.dmrsr[idx >> 2] = b
+
+    def _read_dmrsr(self, addr: int, width: int) -> int:
+        return self._read_be(addr, width, self._read_dmrsr_byte)
+
+    def _write_dmrsr(self, addr: int, width: int, val: int) -> None:
+        self._write_be(addr, width, val, self._write_dmrsr_byte)
+
+    def _read_irq_ctrl_byte(self, addr: int) -> int:
+        if IRQCR_BASE <= addr < IRQCR_BASE + 16:
+            return self.irqcr[addr - IRQCR_BASE]
+        if IRQFLTE_BASE <= addr < IRQFLTE_BASE + 2:
+            return self.irqflte[addr - IRQFLTE_BASE]
+        if IRQFLTC_BASE <= addr < IRQFLTC_BASE + 4:
+            return self.irqfltc[addr - IRQFLTC_BASE]
+        return 0
+
+    def _write_irq_ctrl_byte(self, addr: int, byte: int) -> None:
+        b = byte & 0xFF
+        if IRQCR_BASE <= addr < IRQCR_BASE + 16:
+            self.irqcr[addr - IRQCR_BASE] = b
+        elif IRQFLTE_BASE <= addr < IRQFLTE_BASE + 2:
+            self.irqflte[addr - IRQFLTE_BASE] = b
+        elif IRQFLTC_BASE <= addr < IRQFLTC_BASE + 4:
+            self.irqfltc[addr - IRQFLTC_BASE] = b
+
+    def _read_irq_ctrl(self, addr: int, width: int) -> int:
+        return self._read_be(addr, width, self._read_irq_ctrl_byte)
+
+    def _write_irq_ctrl(self, addr: int, width: int, val: int) -> None:
+        self._write_be(addr, width, val, self._write_irq_ctrl_byte)
+
+    # -- Interrupt control API -----------------------------------------------
+
+    def raise_irq(self, vector: int) -> None:
+        """Latch an interrupt request for ``vector``."""
+        self.ir[vector & 0xFF] = 1
+        if self._on_change is not None:
+            self._on_change()
+
+    def clear_irq(self, vector: int) -> None:
+        """Clear the latched interrupt request for ``vector``."""
+        self.ir[vector & 0xFF] = 0
+
+    def is_pending(self, vector: int) -> bool:
+        """Return True if ``vector`` has a latched interrupt request."""
+        return bool(self.ir[vector & 0xFF])
+
+    def is_enabled(self, vector: int) -> bool:
+        """Return True if ``vector`` is enabled in IER."""
+        v = vector & 0xFF
+        return bool(self.ier[v >> 3] & (1 << (v & 7)))
+
+    def priority(self, vector: int) -> int:
+        """Return the configured 4-bit priority level for ``vector``."""
+        return self.ipr[ipr_index(vector)] & 0x0F
+
+    def dmrsr_value(self, ch: int = 0) -> int:
+        """Return the DMRSR value for DMAC channel ``ch`` (0..7)."""
+        if not (0 <= ch < 8):
+            raise ValueError(f"DMAC channel out of range: {ch}")
+        return self._dmrsr_raw[4 * ch]
+
+    def pending_interrupt(self, psw: int) -> tuple[int, int] | None:
+        """Return ``(vector, priority)`` of the highest-priority deliverable IRQ."""
+        if not (psw & PSW_I):
+            return None
+        cpu_ipl = (psw >> 24) & 0x0F
+        best_vec: int | None = None
+        best_prio = cpu_ipl
+        for v in range(256):
+            if not self.ir[v]:
+                continue
+            if not (self.ier[v >> 3] & (1 << (v & 7))):
+                continue
+            prio = self.ipr[ipr_index(v)] & 0x0F
+            if prio > best_prio:
+                best_prio = prio
+                best_vec = v
+        if best_vec is None:
+            return None
+        return (best_vec, best_prio)
+
+    def deliver_to(self, cpu) -> bool:
+        """Deliver the highest-priority pending interrupt to ``cpu`` if eligible."""
+        pending = self.pending_interrupt(cpu.psw)
+        if pending is None:
+            return False
+        vec, ipl = pending
+        if cpu.trigger_interrupt(vec, ipl):
+            self.ir[vec] = 0
+            self.delivered[vec] += 1
+            return True
+        return False
+
+    def snapshot(self) -> dict:
+        """Return a JSON-serializable summary of ICU state."""
+        return {
+            "pending_ir": [v for v in range(256) if self.ir[v]],
+            "enabled_vectors": [v for v in range(256) if self.is_enabled(v)],
+            "ipr": {str(v): self.priority(v) for v in range(256) if self.priority(v) != 0},
+        }

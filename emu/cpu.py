@@ -109,6 +109,10 @@ class RxCpu:
         self.waiting = False
         self.steps = 0
         self.breakpoints: set[int] = set()
+        self.reschedule_requested: bool = False
+
+    def request_reschedule(self) -> None:
+        self.reschedule_requested = True
 
     def trigger_interrupt(self, vector: int, ipl: int = 15) -> bool:
         """Deliver a maskable interrupt if PSW.I is set and IPL < ``ipl``."""
@@ -474,6 +478,7 @@ class RxCpu:
 
     def run(self, max_steps: int = 1_000_000) -> str:
         """Execute until breakpoint, RTS to sentinel, or ``max_steps``."""
+        self.reschedule_requested = False
         remaining = max_steps
         mem = self.mem
         hook_map = self.hooks._hooks
@@ -510,8 +515,14 @@ class RxCpu:
             remaining -= 1
             if pc in hook_map and self.hooks.dispatch(pc, self, mem):
                 self.steps += 1
+                if self.reschedule_requested:
+                    self.reschedule_requested = False
+                    return "reschedule"
                 continue
             self.step()
+            if self.reschedule_requested:
+                self.reschedule_requested = False
+                return "reschedule"
         return "max_steps"
 
     def step(self) -> None:

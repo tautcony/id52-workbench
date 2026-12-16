@@ -125,8 +125,10 @@ def _mix_sample(value: int, extra: int) -> int:
 class AudioSink:
     """Consume the firmware's SSI/DMAC audio stream and buffer host PCM."""
 
-    def __init__(self, mem: MemoryBus) -> None:
+    def __init__(self, mem: MemoryBus, *, timers=None, icu=None) -> None:
         self.mem = mem
+        self._timers = timers
+        self._icu = icu
         self.rate = AUDIO_SAMPLE_RATE
         self.channels = AUDIO_CHANNELS
         self.frames_consumed = 0
@@ -276,21 +278,32 @@ class AudioSink:
 
         self._bind_dmac(DMAC4_BASE, self._dma_tx)
         self._bind_dmac(DMAC5_BASE, self._dma_rx)
-        self._bind(CMSTR0, 2, lambda: self._cmstr0, self._set_cmstr0)
-        self._bind(CMT1_CMCR, 2, lambda: self._cmt1_cmcr,
-                   lambda value: setattr(self, "_cmt1_cmcr", value & 0xFFFF))
-        self._bind(CMT1_CMCNT, 2, lambda: self._cmt1_cmcnt,
-                   lambda value: setattr(self, "_cmt1_cmcnt", value & 0xFFFF))
-        self._bind(CMT1_CMCOR, 2, lambda: self._cmt1_cmcor,
-                   lambda value: setattr(self, "_cmt1_cmcor", value & 0xFFFF))
-        self._bind(DMRSR0, 1, lambda: self._dmrsr0,
-                   lambda value: setattr(self, "_dmrsr0", value & 0xFF))
+        if self._timers is not None and self._icu is not None:
+            self._timers.on_cmt_start(1, self._on_cmt1_running_changed)
+        else:
+            self._bind(CMSTR0, 2, lambda: self._cmstr0, self._set_cmstr0)
+            self._bind(CMT1_CMCR, 2, lambda: self._cmt1_cmcr,
+                       lambda value: setattr(self, "_cmt1_cmcr", value & 0xFFFF))
+            self._bind(CMT1_CMCNT, 2, lambda: self._cmt1_cmcnt,
+                       lambda value: setattr(self, "_cmt1_cmcnt", value & 0xFFFF))
+            self._bind(CMT1_CMCOR, 2, lambda: self._cmt1_cmcor,
+                       lambda value: setattr(self, "_cmt1_cmcor", value & 0xFFFF))
+            self._bind(DMRSR0, 1, lambda: self._dmrsr0,
+                       lambda value: setattr(self, "_dmrsr0", value & 0xFF))
 
     def _set_ssi_sr(self, value: int) -> None:
         self._ssi_sr = value & 0xFFFFFFFF
 
     def _set_ssi_fcr(self, value: int) -> None:
         self._ssi_fcr = value & 0xFFFFFFFF
+
+    def _on_cmt1_running_changed(self, running: bool) -> None:
+        if running:
+            if self._icu.dmrsr_value(0) == CMT1_VECTOR:
+                cmt1 = self._timers.cmt_channel(1)
+                self._start_beep(cmcr=cmt1.cmcr, cmcor=cmt1.cmcor)
+        else:
+            self._beep_active = False
 
     def _set_cmstr0(self, value: int) -> None:
         value &= 0xFFFF
@@ -302,13 +315,16 @@ class AudioSink:
         elif was_running and not is_running:
             self._beep_active = False
 
-    def _start_beep(self) -> None:
+    def _start_beep(self, *, cmcr: int | None = None, cmcor: int | None = None) -> None:
         if self.mem.read_u8(TONE_STATE) != TONE_STATE_ON:
             return
-        cmcor = self._cmt1_cmcor
+        if cmcor is None:
+            cmcor = self._cmt1_cmcor
         if not cmcor:
             return
-        prescaler = CMT_PRESCALERS.get(self._cmt1_cmcr & 0x3, 32)
+        if cmcr is None:
+            cmcr = self._cmt1_cmcr
+        prescaler = CMT_PRESCALERS.get(cmcr & 0x3, 32)
         sample_rate = PCLKB_HZ / prescaler / (cmcor + 1)
         frequency = sample_rate / BEEP_WAVEFORM_SAMPLES
         if frequency <= 0:
