@@ -168,6 +168,17 @@ class AudioSink:
 
     def tick(self, ticks: int = 1) -> None:
         """Advance the audio clock by ``ticks`` milliseconds and mix sounds."""
+        mem = self.mem
+        previous_pc, previous_origin = mem.current_pc, mem.access_origin
+        mem.current_pc = None
+        mem.access_origin = "dma"
+        try:
+            self._tick(ticks)
+        finally:
+            mem.current_pc = previous_pc
+            mem.access_origin = previous_origin
+
+    def _tick(self, ticks: int = 1) -> None:
         if ticks <= 0:
             return
         ssi_ten = bool(self._ssi_cr & SSICR_TEN)
@@ -327,17 +338,5 @@ class AudioSink:
                    lambda value: setattr(channel, "enabled", bool(value & 0x1)))
 
     def _bind(self, base: int, width: int, get, set_) -> None:
-        """Bind a big-endian register at ``base`` and its sub-word addresses."""
-        for address in range(base, base + width):
-            def read(addr: int, size: int, base: int = base, width: int = width, get=get) -> int:
-                shift = (base + width - (addr + size)) * 8
-                return (get() >> shift) & ((1 << (size * 8)) - 1)
-
-            def write(addr: int, size: int, value: int,
-                      base: int = base, width: int = width, get=get, set_=set_) -> None:
-                shift = (base + width - (addr + size)) * 8
-                mask = ((1 << (size * 8)) - 1) << shift
-                set_((get() & ~mask) | ((value << shift) & mask))
-
-            self.mem.mmio_reads[address] = read
-            self.mem.mmio_writes[address] = write
+        """Bind a big-endian register through the bus register interface."""
+        self.mem.bind_register(base, width, get, set_, name=f"audio@{base:08X}")

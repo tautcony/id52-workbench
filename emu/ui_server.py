@@ -50,6 +50,60 @@ def _log(message: str) -> None:
     print(f"[id52-emu] {message}", file=sys.stderr, flush=True)
 
 
+def firmware_identity(rom: bytes) -> tuple[str, str] | None:
+    """Extract (firmware version, RX firmware version) from the ROM header."""
+    if len(rom) < 0x28:
+        return None
+    raw_fw = rom[:8].split(b"\0", 1)[0]
+    raw_rx = rom[0x1C:0x28]
+    if not raw_rx.startswith(b"DX3867 "):
+        return None
+    try:
+        fw = raw_fw.decode("ascii")
+        rx = raw_rx[7:12].decode("ascii")
+    except UnicodeDecodeError:
+        return None
+    if not re.fullmatch(r"\d+\.\d{2}-\d{3}", fw):
+        return None
+    if not re.fullmatch(r"V\d+\.\d{2}", rx):
+        return None
+    return fw, rx
+
+
+def firmware_warning(rom: bytes) -> str | None:
+    """Version mismatch warning for the transitional HLE path only."""
+    identity = firmware_identity(rom)
+    if identity is None:
+        return None
+    fw, rx = identity
+    if fw.startswith(SUPPORTED_FIRMWARE) and rx == "V4.01":
+        return None
+    target = SUPPORTED_FIRMWARE.rstrip("-")
+    return (
+        f"固件版本 {fw}（RX {rx}）与过渡 HLE 路径校准版本 {target}（RX 4.01）不一致；"
+        "硬件建模模式不使用该版本判断"
+    )
+
+
+def image_diagnostics(rom: bytes) -> dict[str, Any]:
+    """Check image identity/integrity without relying on a fixed firmware version."""
+    identity = firmware_identity(rom)
+    issues: list[str] = []
+    if not rom:
+        issues.append("ROM 镜像为空")
+    elif len(rom) % 4:
+        issues.append(f"ROM 长度未按 4 字节对齐: {len(rom)}")
+    if identity is None:
+        issues.append("无法识别固件版本头或 RX 版本头")
+    return {
+        "size": len(rom),
+        "firmware": identity[0] if identity else None,
+        "rx": identity[1] if identity else None,
+        "valid": not issues,
+        "issues": issues,
+    }
+
+
 # ID-52E 1.27 timed message state, read by 0xFFE8215E and 0xFFE82537.
 MESSAGE_ID = 0x3F4BC
 MESSAGE_TIMEOUT = MESSAGE_ID + 6
@@ -135,10 +189,21 @@ class InterruptSource:
 class EmuSession:
     """Thread-safe emulator session running real firmware Cold Boot (no mock UI)."""
 
-    def __init__(self, rom: bytes, ext_flash: bytes, *, eeprom: bytes = b"") -> None:
+    def __init__(
+        self,
+        rom: bytes,
+        ext_flash: bytes,
+        *,
+        eeprom: bytes = b"",
+        legacy_hle: bool = True,
+    ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
         self.ext_flash = ext_flash
+        self.legacy_hle = legacy_hle
+        self.firmware_warning = firmware_warning(rom) if legacy_hle else None
+        if self.firmware_warning:
+            _log(self.firmware_warning)
         self.eeprom_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
@@ -162,14 +227,17 @@ class EmuSession:
 
     def _reset(self) -> None:
         self.mem = MemoryBus(self.rom, self.ext_flash)
+        self.mem.now_ms = lambda: self.ticks
+        self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
         self.rtc = CalendarClock(datetime.now())
-        self.rtc.install(self.hooks, self.mem, lambda: self.ticks)
-        self.mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
-        self.mem.mmio_reads[0x00080006] = lambda a, s: 0xFFFF
-        self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
-        self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
-        self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        if self.legacy_hle:
+            self.rtc.install(self.hooks, self.mem, lambda: self.ticks)
+            self.mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
+            self.mem.mmio_reads[0x00080006] = lambda a, s: 0xFFFF
+            self.mem.mmio_reads[0x000D0048] = lambda a, s: 0xFFFF
+            self.mem.mmio_reads[0x0008C043] = lambda a, s: 0xFF
+            self.mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
 
         # SSI + DMAC4 feed the firmware's speech/beep PCM ring to the speaker
         # path.  AudioSink advances the DMA source pointer at the SSI frame
@@ -182,6 +250,24 @@ class EmuSession:
         self._hold_start: int | None = None
         self._encoders = [0, 0]
         self._encoder_events: deque[tuple[int, int, int]] = deque()
+        if self.legacy_hle:
+            self._install_legacy_hle()
+
+        self.cpu = RxCpu(self.mem, self.hooks)
+        self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
+        self.ticks = 0
+        self.rtos = InterruptSource(164, 1)
+        self.timer = InterruptSource(144, 3)  # IPR[144]=3, verified on 1.22–1.27
+        self.exec_wall_ms = 0.0
+        self._png = None
+        self._png_seq = -1
+        self._stall_anchor = None
+        self._stall_lo = 0
+        self._stall_hi = 0
+        self._stall_ticks = 0
+        self._run_steps(60_000)
+
+    def _install_legacy_hle(self) -> None:
         # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
@@ -267,23 +353,25 @@ class EmuSession:
         self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
         self.hooks.register(0xFFEB6DF7, lambda c, m: (m.write_u8(0x0004BA68, 0), False)[1])
 
-        self.cpu = RxCpu(self.mem, self.hooks)
-        self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
-        self.ticks = 0
-        self.rtos = InterruptSource(164, 1)
-        self.timer = InterruptSource(144, 2)
-        self.exec_wall_ms = 0.0
-        self._png = None
-        self._png_seq = -1
-        self._stall_anchor = None
-        self._stall_lo = 0
-        self._stall_hi = 0
-        self._stall_ticks = 0
-        self._run_steps(60_000)
+
+    def _diagnostic_context(self) -> dict[str, Any]:
+        cpu = getattr(self, "cpu", None)
+        rtos = getattr(self, "rtos", None)
+        timer = getattr(self, "timer", None)
+        return {
+            "ticks": self.ticks,
+            "psw": int(cpu.psw) if cpu is not None else None,
+            "waiting": bool(cpu.waiting) if cpu is not None else None,
+            "pending": {
+                "rtos": bool(rtos.pending) if rtos is not None else False,
+                "timer": bool(timer.pending) if timer is not None else False,
+            },
+            "next_deadline_ms": None,
+        }
 
     def _run_steps(self, count: int, *, tick: bool = False) -> None:
         try:
-            if tick:
+            if tick and self.legacy_hle:
                 # Provisional 1 kHz timer, staggered after the RTOS tick.
                 timer_budget = count * 3 // 10
                 self._deliver_tick(self.rtos, count - timer_budget)
@@ -521,6 +609,15 @@ class EmuSession:
             else:
                 raise ValueError(f"未知动作：{kind!r}")
 
+    def device_diagnostics(self) -> dict[str, Any]:
+        """Return image/integrity checks plus actual bus-level device diagnostics."""
+        with self.lock:
+            snapshot = self.mem.diagnostics_snapshot()
+            snapshot["mode"] = "hle" if self.legacy_hle else "hardware"
+            snapshot["image"] = image_diagnostics(self.rom)
+            snapshot["firmware_warning"] = self.firmware_warning if self.legacy_hle else None
+            return snapshot
+
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
             fb = self.mem.read_bytes(FB_BASE, FB_SIZE)
@@ -627,6 +724,11 @@ def main(argv: list[str] | None = None) -> int:
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
+    parser.add_argument(
+        "--hardware",
+        action="store_true",
+        help="硬件建模模式（Phase 0 仅用于诊断，不安装 HLE 固定桩）",
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--no-browser", default=True, action="store_true")
@@ -657,9 +759,15 @@ def main(argv: list[str] | None = None) -> int:
         started = time.perf_counter()
         # Only compiled traces survive. The live session starts with fresh RAM,
         # EEPROM, interrupt counters and the usual boot instruction budget.
-        EmuSession(rom, ext, eeprom=eeprom).handle_action({"type": "tick", "count": 600})
+        if args.hardware:
+            EmuSession(rom, ext, eeprom=eeprom, legacy_hle=False).handle_action({"type": "tick", "count": 600})
+        else:
+            EmuSession(rom, ext, eeprom=eeprom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
-    session = EmuSession(rom, ext, eeprom=eeprom)
+    if args.hardware:
+        session = EmuSession(rom, ext, eeprom=eeprom, legacy_hle=False)
+    else:
+        session = EmuSession(rom, ext, eeprom=eeprom)
     session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"

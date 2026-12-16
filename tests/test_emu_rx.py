@@ -1,6 +1,7 @@
 """Tests for the pure-Python ID-52 Renesas RX UI emulator."""
 
 import io
+import itertools
 import sys
 import unittest
 from contextlib import redirect_stderr
@@ -1230,7 +1231,7 @@ class TickDeliveryTests(unittest.TestCase):
         self.assertEqual((session.timer.delivered, session.timer.deferred), (1, 1))
         self.assertEqual([c.kwargs["max_steps"] for c in session.cpu.run.call_args_list],
                          [1] * 7 + [3, 1, 6, 1, 1, 1])
-        session.cpu.trigger_interrupt.assert_called_with(144, ipl=2)
+        session.cpu.trigger_interrupt.assert_called_with(144, ipl=3)
 
     def test_timer_wakes_wait_with_rtos_masked(self):
         with patch.object(EmuSession, "_run_steps"):
@@ -1246,6 +1247,338 @@ class TickDeliveryTests(unittest.TestCase):
         self.assertEqual(session.timer.delivered, 1)
         self.assertFalse(cpu.waiting)
         self.assertEqual(cpu.r[1], 1)
+
+
+class MemoryBusDeviceTests(unittest.TestCase):
+    def setUp(self):
+        self.mem = MemoryBus(b"")
+        self.base = self.mem.MMIO_BASE
+
+    def test_big_endian_register_subword_reads_and_writes(self):
+        state = [0x11223344]
+        reads = []
+        self.mem.bind_register(
+            self.base,
+            4,
+            lambda: state[0],
+            lambda value: state.__setitem__(0, value),
+            write_mask=0xFFFFFF7F,
+            on_read=lambda addr, size, value: reads.append((addr, size, value)),
+        )
+        self.assertEqual(self.mem.read_u8(self.base), 0x11)
+        self.assertEqual(self.mem.read_u16(self.base + 2), 0x3344)
+        self.assertEqual(self.mem.read_u32(self.base), 0x11223344)
+        self.assertEqual([item[2] for item in reads], [0x11, 0x3344, 0x11223344])
+
+        self.mem.write_u8(self.base + 3, 0xFF)
+        self.assertEqual(state[0], 0x1122337F)  # read-only bit 7 preserved
+        self.assertEqual(len(reads), 3)  # writes never invoke on_read
+        self.mem.write_u16(self.base, 0xBEEF)
+        self.assertEqual(state[0], 0xBEEF337F)
+
+    def test_read_clear_and_zero_clear_masks(self):
+        clear_state = [0xFF]
+        self.mem.bind_register(
+            self.base + 4,
+            1,
+            lambda: clear_state[0],
+            lambda value: clear_state.__setitem__(0, value),
+            read_clear_mask=0x01,
+        )
+        self.assertEqual(self.mem.read_u8(self.base + 4), 0xFF)
+        self.assertEqual(clear_state[0], 0xFE)
+        self.assertEqual(self.mem.read_u8(self.base + 4), 0xFE)
+
+        w0c_state = [0x0F]
+        self.mem.bind_register(
+            self.base + 8,
+            1,
+            lambda: w0c_state[0],
+            lambda value: w0c_state.__setitem__(0, value),
+            write_mask=0,
+            zero_clear_mask=0x03,
+        )
+        self.mem.write_u8(self.base + 8, 0x02)  # bit0 written 0 clears; bit1 written 1 keeps
+        self.assertEqual(w0c_state[0], 0x0E)
+        self.mem.write_u8(self.base + 8, 0x01)  # bit1 written 0 clears
+        self.assertEqual(w0c_state[0], 0x0C)
+
+    def test_registration_validation_overlap_and_cross_boundary(self):
+        self.mem.bind_register(self.base + 0x100, 2, lambda: 0x1234, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x100, 1, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x120, 3, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x122, 4, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(0x1000, 4, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_region(self.mem.DISPLAY_IO_BASE + 2, 8, read=lambda a, s: 0)
+        with self.assertRaises(ValueError):
+            self.mem.bind_region(self.base + 0x100, 4, read=lambda a, s: 0)
+
+        self.mem.mmio_reads[self.base + 0x200] = lambda a, s: 0
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x200, 1, lambda: 0, lambda value: None)
+
+        self.mem.current_pc = 0xFFE12345
+        self.assertEqual(self.mem.read_u32(self.base + 0x100), 0)
+        self.assertEqual(self.mem.invalid_accesses, [("r", self.base + 0x100, 4, 0)])
+
+        strict = MemoryBus(b"", strict_devices=True)
+        strict.bind_register(strict.MMIO_BASE, 2, lambda: 0x1234, lambda value: None)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.read_u32(strict.MMIO_BASE)
+
+    def test_display_io_region_callbacks_and_crossing(self):
+        mem = MemoryBus(b"", strict=True)
+        writes = []
+        mem.bind_display_io(
+            read=lambda addr, size: 0x1234,
+            write=lambda addr, size, value: writes.append((addr, size, value)),
+        )
+        mem.write_u16(mem.DISPLAY_IO_BASE + 2, 0xABCD)
+        self.assertEqual(writes, [(mem.DISPLAY_IO_BASE + 2, 2, 0xABCD)])
+        self.assertEqual(mem.read_u16(mem.DISPLAY_IO_BASE + 2), 0x1234)
+        self.assertEqual(mem.unmapped_accesses, [])
+
+        strict = MemoryBus(b"", strict_devices=True)
+        strict.bind_region(strict.DISPLAY_IO_BASE, 0x10, write=lambda a, s, v: None)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.write_u32(strict.DISPLAY_IO_BASE + 14, 0x12345678)
+
+    def test_unimplemented_mmio_stats_and_strict_device_mode(self):
+        mem = MemoryBus(b"")
+        mem.now_ms = lambda: 0
+        mem.current_pc = 0xFFE96E41
+        for _ in range(3):
+            self.assertEqual(mem.read_u16(0x0008C050), 0)
+        stat = mem.unimplemented_mmio[0x0008C050]
+        self.assertEqual(stat.reads, 3)
+        self.assertEqual(stat.first_pc, 0xFFE96E41)
+        self.assertEqual(stat.last_pc, 0xFFE96E41)
+        self.assertEqual(stat.consecutive_reads, 3)
+        self.assertEqual(stat.same_value_reads, 3)
+        self.assertEqual(mem.unmapped_accesses, [])
+
+        mem.current_pc = 0xFFE96E45
+        mem.write_u16(0x0008C050, 0xFFFF)
+        self.assertEqual(stat.writes, 1)
+        self.assertEqual(stat.last_pc, 0xFFE96E45)
+        self.assertEqual(stat.consecutive_reads, 0)
+
+        mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
+        self.assertEqual(mem.read_u8(0x0008003C), 0xFF)
+        self.assertNotIn(0x0008003C, mem.unimplemented_mmio)
+        self.assertEqual(mem.mmio_stats[0x0008003C].reads, 1)
+
+        strict = MemoryBus(b"", strict_devices=True)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.read_u8(0x0008C050)
+        self.assertIn(0x0008C050, strict.unimplemented_mmio)
+
+    def test_poll_warning_requires_two_windows_same_value_and_rate_limits(self):
+        mem = MemoryBus(b"")
+        now = [0]
+        mem.now_ms = lambda: now[0]
+        logs = []
+        mem.poll_log = logs.append
+        mem.current_pc = 0xFFE96E41
+        mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [])
+        now[0] = 10
+        for _ in range(255):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [])
+        mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [
+            "[MMIO-POLL] addr=0x0008C050 pc=0xFFE96E41 count=256"
+        ])
+
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        now[0] = 20
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(len(logs), 1)  # same site suppressed for 1 s
+
+    def test_poll_warning_alternating_sites_and_progress_reset(self):
+        mem = MemoryBus(b"")
+        now = [0]
+        mem.now_ms = lambda: now[0]
+        logs = []
+        mem.poll_log = logs.append
+        mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+
+        def burst(address: int, pc: int) -> None:
+            mem.current_pc = pc
+            for _ in range(256):
+                mem.read_u8(address)
+
+        for window in (0, 10):
+            now[0] = window
+            burst(0x0008C050, 0xFFE96E41)
+            burst(0x0008708A, 0xFFE96E45)
+        self.assertEqual(len(logs), 2)
+        self.assertIn("addr=0x0008C050", logs[0])
+        self.assertIn("pc=0xFFE96E41", logs[0])
+        self.assertIn("addr=0x0008708A", logs[1])
+        self.assertIn("pc=0xFFE96E45", logs[1])
+
+        # Any MMIO write is transaction progress and restarts the window.
+        fresh = MemoryBus(b"")
+        clock = [0]
+        fresh.now_ms = lambda: clock[0]
+        fresh_logs = []
+        fresh.poll_log = fresh_logs.append
+        fresh.current_pc = 0xFFE96E41
+        fresh.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        for _ in range(256):
+            fresh.read_u8(0x0008C050)
+        clock[0] = 10
+        fresh.write_u8(0x00080000, 1)
+        for _ in range(256):
+            fresh.read_u8(0x0008C050)
+        self.assertEqual(fresh_logs, [])
+
+        # Changing read value or short waits must not warn.
+        toggling = MemoryBus(b"")
+        tick = [0]
+        toggling.now_ms = lambda: tick[0]
+        tog_logs = []
+        toggling.poll_log = tog_logs.append
+        toggling.current_pc = 0xFFE96E41
+        values = iter(itertools.cycle((0, 1)))
+        toggling.mmio_reads[0x0008C050] = lambda a, s: next(values)
+        for window in (0, 10):
+            tick[0] = window
+            for _ in range(300):
+                toggling.read_u8(0x0008C050)
+        self.assertEqual(tog_logs, [])
+
+
+class ExecutionFastPathSwitchTests(unittest.TestCase):
+    def test_defaults_disable_poll_and_display_batching_only(self):
+        mem = MemoryBus(_rom_with_code_at(MemoryBus.ROM_BASE, b"\x03\x00"))
+        cpu = RxCpu(mem)
+        self.assertEqual(cpu.disabled_fast_paths, {"poll", "display_blit"})
+        cpu.pc = mem.ROM_BASE
+        cpu.step()
+        self.assertEqual(mem.current_pc, mem.ROM_BASE)
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 1)
+
+    def test_poll_fast_path_switch_matches_single_steps(self):
+        poll = 0xFFED7EEC
+        code = bytes(poll - MemoryBus.ROM_BASE) + bytes.fromhex("a962 7d02 20fc 2e00")
+        rom = code[:-8] + _word_swap(code[-8:])
+
+        def make(disabled):
+            mem = MemoryBus(rom)
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = poll
+            cpu.psw = PSW_C | PSW_S | PSW_O
+            cpu.r[6] = 0x8A500
+            cpu.r[2] = 0xFFFFFFFF
+            return cpu
+
+        ref = make({"poll", "display_blit", "startup_wait", "byte_compare"})
+        fast = make(set())
+        ref.run(9)
+        fast.run(9)
+        self.assertEqual(
+            (fast.pc, fast.r, fast.psw, fast.steps),
+            (ref.pc, ref.r, ref.psw, ref.steps),
+        )
+
+    def test_display_blit_fast_path_switch_matches_single_steps(self):
+        display = 0xFFF14222
+        code = bytes.fromhex("5f435f7247232414ef526c137612800262144be24b32d02f2ee8")
+
+        def make(disabled):
+            mem = MemoryBus(_rom_with_code_at(display, code))
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = display
+            cpu.r[14] = 0xB8DC
+            cpu.r[15] = 0x601FFFE
+            cpu.r[5] = 3
+            cpu.r[7] = 7
+            cpu.r[4] = 2
+            return cpu
+
+        for budget in (24, 30):
+            with self.subTest(budget=budget):
+                ref = make({"poll", "display_blit", "startup_wait", "byte_compare"})
+                fast = make(set())
+                for _ in range(budget):
+                    ref.step()
+                fast.run(budget)
+                self.assertEqual(
+                    (fast.pc, fast.r, fast.psw, fast.steps),
+                    (ref.pc, ref.r, ref.psw, ref.steps),
+                )
+
+
+class HardwareDiagnosticsTests(unittest.TestCase):
+    def test_hardware_mode_uses_image_and_bus_diagnostics_not_version_warning(self):
+        rom = bytearray(0x200000)
+        rom[:8] = b"1.22-000"
+        rom[0x1C:0x2C] = b"DX3867 V3.55    "
+        with patch.object(EmuSession, "_run_steps"):
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                hle = EmuSession(bytes(rom), b"")
+            hardware = EmuSession(bytes(rom), b"", legacy_hle=False)
+
+        self.assertIn("1.22-000", stderr.getvalue())
+        self.assertIsNotNone(hle.firmware_warning)
+        self.assertEqual(hardware.hooks._hooks, {})
+        self.assertEqual(hardware.mem.mmio_reads, {})
+        self.assertIsNone(hardware.firmware_warning)
+
+        hardware.mem.current_pc = 0xFFE12345
+        hardware.mem.read_u8(0x0008C050)
+        diagnostics = hardware.device_diagnostics()
+        self.assertEqual(diagnostics["mode"], "hardware")
+        self.assertIsNone(diagnostics["firmware_warning"])
+        self.assertTrue(diagnostics["image"]["valid"])
+        self.assertEqual(diagnostics["image"]["firmware"], "1.22-000")
+        self.assertEqual(diagnostics["unimplemented_mmio"]["0x0008C050"]["reads"], 1)
+
+        hle_diagnostics = hle.device_diagnostics()
+        self.assertEqual(hle_diagnostics["mode"], "hle")
+        self.assertIsNotNone(hle_diagnostics["firmware_warning"])
+
+
+class InterruptVectorTests(unittest.TestCase):
+    EXPECTED = {
+        122: (0xFFECA49D, 0xFFE9EE4F, 0xFFE9EE4F, 0xFFEA49E3, 0xFFE01C14),
+        123: (0xFFECA606, 0xFFE9EFAA, 0xFFE9EFAA, 0xFFEA4B3E, 0xFFE01C14),
+        125: (0xFFECAB73, 0xFFE9F370, 0xFFE9F370, 0xFFEA4F35, 0xFFE01C14),
+        126: (0xFFECABDB, 0xFFE9F3A3, 0xFFE9F3A3, 0xFFEA4F70, 0xFFE01C14),
+        127: (0xFFECABDB, 0xFFE9F3A3, 0xFFE9F3A3, 0xFFEA4F70, 0xFFE01C14),
+    }
+
+    def test_vector_entries_for_available_builds(self):
+        checked = 0
+        for version, expected in self.EXPECTED.items():
+            path = ROOT / "build" / str(version) / "component1.bin"
+            if not path.is_file():
+                continue
+            rom = path.read_bytes()
+            vectors = tuple(
+                int.from_bytes(rom[0x30 + 4 * n : 0x34 + 4 * n], "big")
+                for n in (64, 138, 139, 144, 164)
+            )
+            self.assertEqual(vectors, expected, f"build/{version}")
+            checked += 1
+        if not checked:
+            self.skipTest("Firmware build artifacts not present")
+
+
 
 
 if __name__ == "__main__":
