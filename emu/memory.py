@@ -227,6 +227,7 @@ class MemoryBus:
         self.current_pc: int | None = None
         self.access_origin = "cpu"
         self.now_ms: Callable[[], int] | None = None
+        self.current_tick = 0
         self.poll_log: Callable[[str], None] | None = None
         self.diagnostic_context: Callable[[], dict] | None = None
         self.mmio_stats: dict[int, MmioAccessStat] = {}
@@ -376,7 +377,7 @@ class MemoryBus:
 
     def _now_ms(self) -> int:
         now = self.now_ms
-        return int(now()) if now is not None else 0
+        return int(now()) if now is not None else self.current_tick
 
     def _emit_poll(self, warning: PollWarning) -> None:
         message = (
@@ -436,14 +437,13 @@ class MemoryBus:
         if not self.diagnostics_enabled:
             return
         pc = self.current_pc
-        now = self._now_ms()
+        now = self.current_tick if self.now_ms is None else self.now_ms()
         stat = self.mmio_stats.get(addr)
         if stat is None:
             stat = MmioAccessStat(addr)
-            self.mmio_stats[addr] = stat
-        if stat.first_pc is None and stat.reads == 0 and stat.writes == 0:
             stat.first_pc = pc
             stat.first_tick = now
+            self.mmio_stats[addr] = stat
         stat.last_pc = pc
         stat.last_tick = now
         stat.last_value = value

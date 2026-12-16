@@ -51,6 +51,7 @@ class GpioController:
             tuple[int, int], list[Callable[[int, int, int, int], None]]
         ] = {}
         self._watched_ports: set[int] = set()
+        self._watched_mask = bytearray(_NUM_PORTS)
 
     def install(self, mem: MemoryBus) -> None:
         mem.bind_region(
@@ -120,20 +121,24 @@ class GpioController:
     ) -> None:
         self._watchers.setdefault((port, pin), []).append(callback)
         self._watched_ports.add(port)
+        self._watched_mask[port] |= 1 << pin
 
     def _notify_port_change(self, port: int, old_val: int) -> None:
         new_val = self.read_port(port)
-        diff = old_val ^ new_val
+        diff = (old_val ^ new_val) & self._watched_mask[port]
         if not diff:
             return
-        for pin in range(8):
-            if diff & (1 << pin):
-                cbs = self._watchers.get((port, pin))
-                if cbs:
-                    old_lvl = (old_val >> pin) & 1
-                    new_lvl = (new_val >> pin) & 1
-                    for cb in list(cbs):
-                        cb(port, pin, old_lvl, new_lvl)
+        watchers = self._watchers
+        while diff:
+            lsb = diff & -diff
+            pin = lsb.bit_length() - 1
+            diff ^= lsb
+            cbs = watchers.get((port, pin))
+            if cbs:
+                old_lvl = (old_val >> pin) & 1
+                new_lvl = (new_val >> pin) & 1
+                for cb in list(cbs):
+                    cb(port, pin, old_lvl, new_lvl)
 
     def _read_byte(self, offset: int) -> int:
         if offset < 0x20:

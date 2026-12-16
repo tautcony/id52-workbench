@@ -191,7 +191,7 @@ class EmuSession:
 
     def _reset(self) -> None:
         self.mem = MemoryBus(self.rom, self.ext_flash)
-        self.mem.now_ms = lambda: self.ticks
+        self.mem.current_tick = self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
 
@@ -251,6 +251,7 @@ class EmuSession:
         self.cpu = RxCpu(self.mem, self.hooks)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.ticks = 0
+        self.mem.current_tick = 0
         self.exec_wall_ms = 0.0
         self._png = None
         self._png_gen = -1
@@ -394,6 +395,7 @@ class EmuSession:
                 self._apply_encoder(idx, delta)
             self._run_steps(STEPS_PER_TICK)
             self.ticks += 1
+            self.mem.current_tick = self.ticks
             self.rtc.advance(self.ticks)
             self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
