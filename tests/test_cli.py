@@ -76,10 +76,12 @@ class CommandTests(unittest.TestCase):
             firmware.main(["icf", str(clone), str(restored)])
             self.assertEqual(restored.read_bytes(), image)
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                ui_server.main(["--eeprom", str(clone)])
+                ui_server.main([])
 
             rom = root / "rom"
             rom.write_bytes(bytes(0x1ffffc) + bytes.fromhex("ffe00000"))
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--eeprom", str(clone), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
             for flag, path in [("--icf", clone), ("--eeprom", raw)]:
                 with (
                     patch.object(ui_server, "ThreadingHTTPServer"),
@@ -88,7 +90,7 @@ class CommandTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()),
                 ):
                     runtime.implementation.name = "cpython"
-                    ui_server.main([flag, str(path), "--rom", str(rom), "--ext", str(rom)])
+                    ui_server.main([flag, str(path), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
                     session = handler.call_args.args[0]
                     # Write b"Z" to EEPROM physical address 0x00001 via real PORT1 I2C bit-bang.
                     from emu.eeprom import SCL_PIN, SDA_PIN

@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 from wsproto import events
 
 from emu.stream import EmulatorStream, FrameCommitter, RealtimePacer
-from emu.ui_server import EmuSession, KEY_MATRIX, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
+from emu.ui_server import EmuSession, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
 
 
 class HoldTests(unittest.TestCase):
@@ -28,11 +28,11 @@ class HoldTests(unittest.TestCase):
         s = self.session
         self.assertEqual(s.ticks, 0)
         s._advance_ticks(KEY_PRESS_TICKS)
-        self.assertEqual(s._active_key, KEY_MATRIX["MENU"])
+        self.assertEqual(s._active_key, "MENU")
         s._advance_ticks(KEY_RELEASE_TICKS)
         self.assertIsNone(s._active_key)
         s._advance_ticks(1500)
-        self.assertEqual(s._active_key, KEY_MATRIX["MAIN_DUAL"])
+        self.assertEqual(s._active_key, "MAIN_DUAL")
         self.send({"type": "key_release"})
         s._advance_ticks(1)
         self.assertIsNone(s._active_key)

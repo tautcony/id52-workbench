@@ -22,6 +22,7 @@ AUDIO_CHANNELS = 2
 AUDIO_BYTES_PER_FRAME = AUDIO_CHANNELS * 2
 AUDIO_MAX_PENDING_SECONDS = 2
 AUDIO_MAX_PENDING_BYTES = AUDIO_SAMPLE_RATE * AUDIO_BYTES_PER_FRAME * AUDIO_MAX_PENDING_SECONDS
+AUDIO_SILENCE_TAIL_MS = 32
 
 SSI_BASE = 0x0008A500
 SSICR = SSI_BASE + 0x00
@@ -161,6 +162,7 @@ class AudioSink:
         self._beep_attack = 0
         self.beeps_played = 0
         self._stream_started = False
+        self._silence_tail = 0
         self._install()
 
     @property
@@ -195,10 +197,17 @@ class AudioSink:
 
         beep_active = self._beep_active
         if speech_active or beep_active:
-            # Once sound starts, keep the host stream continuous (with
-            # silence) so the browser can hold a stable jitter buffer across
-            # the firmware's short pauses between words and beeps.
+            # Keep a short silence tail after sound stops so short pauses
+            # stay continuous, then pause streaming so slow hosts do not
+            # starve the browser jitter buffer with endless zero packets.
             self._stream_started = True
+            self._silence_tail = AUDIO_SILENCE_TAIL_MS
+        elif self._stream_started:
+            if self._silence_tail > 0:
+                ticks = min(ticks, self._silence_tail)
+                self._silence_tail -= ticks
+            else:
+                self._stream_started = False
         if not self._stream_started:
             self._fraction = 0
             return
@@ -278,6 +287,8 @@ class AudioSink:
         self._bind_dmac(DMAC0_BASE, self.dmac0, on_change=self._update_beep_state)
         self._bind_dmac(DMAC4_BASE, self._dma_tx)
         self._bind_dmac(DMAC5_BASE, self._dma_rx)
+        if self._icu is not None:
+            self._icu.on_dma_request(0, self._handle_dmac0_request)
         self._bind(DAC_DADR0, 2, lambda: self._dac_dadr0,
                    lambda value: setattr(self, "_dac_dadr0", value & 0xFFFF))
         self._bind(DAC_DACR, 1, lambda: self._dac_dacr,
@@ -296,6 +307,39 @@ class AudioSink:
 
     def _set_ssi_sr(self, value: int) -> None:
         self._ssi_sr = value & 0xFFFFFFFF
+
+    def _handle_dmac0_request(self) -> bool:
+        channel = self.dmac0
+        mode = (channel.transfer_mode >> 14) & 3
+        size = channel.step
+        if not channel.enabled or mode not in (0, 1) or size > 4:
+            return False
+
+        mem = self.mem
+        previous_pc, previous_origin = mem.current_pc, mem.access_origin
+        mem.current_pc = None
+        mem.access_origin = "dma"
+        try:
+            if size == 1:
+                mem.write_u8(channel.destination, mem.read_u8(channel.source))
+            elif size == 2:
+                mem.write_u16(channel.destination, mem.read_u16(channel.source))
+            else:
+                mem.write_u32(channel.destination, mem.read_u32(channel.source))
+        finally:
+            mem.current_pc = previous_pc
+            mem.access_origin = previous_origin
+
+        channel.advance_source()
+        channel.advance_destination()
+        if mode == 0:
+            channel.count = (channel.count - 1) & 0xFFFFFF
+            if channel.count == 0:
+                channel.enabled = False
+                self._update_beep_state()
+        else:
+            self._update_beep_state()
+        return True
 
     def _set_ssi_fcr(self, value: int) -> None:
         self._ssi_fcr = value & 0xFFFFFFFF

@@ -4,7 +4,9 @@ import struct
 import unittest
 
 from emu.audio import AUDIO_SAMPLE_RATE, AudioSink, SSI_BASE, DMAC4_BASE
+from emu.icu import Icu
 from emu.memory import MemoryBus
+from emu.timers import TimerUnit
 
 
 class AudioSinkTests(unittest.TestCase):
@@ -109,6 +111,10 @@ class AudioSinkTests(unittest.TestCase):
         self.mem.write_u16(0x82010, 0x1101)   # DMAC0 DMTMD = normal/drain mode
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"\0" * (8 * 4))
+        self.sink.tick(40)
+        self.sink.take()
+        self.sink.tick()
+        self.assertEqual(self.sink.take(), b"")
 
     def test_cmt1_start_without_dmac_trigger_does_not_beep(self) -> None:
         self.mem.write_u32(0x82004, 0x88040)
@@ -119,6 +125,41 @@ class AudioSinkTests(unittest.TestCase):
         self.mem.write_u8(0x88001, 0x02)
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"")
+
+    def test_cmt1_dma_consumes_requests_until_normal_transfer_drains(self) -> None:
+        self.mem = MemoryBus(b"")
+        icu = Icu()
+        icu.install(self.mem)
+        steps = 0
+        timers = TimerUnit(icu, lambda: steps)
+        timers.install(self.mem)
+        self.sink = AudioSink(self.mem, timers=timers, icu=icu)
+        self.mem.write_u16(self.ring, 0x1234)
+        self.mem.write_u32(0x82000, self.ring)
+        self.mem.write_u8(0x87203, 1 << 5)
+        self.mem.write_u8(0x87305, 1)
+        self.start_cmt_beep()
+
+        for _ in range(2):
+            steps += 1024
+            timers.sync()
+            self.assertFalse(icu.is_pending(29))
+            self.assertEqual(self.mem.read_u8(0x8201C), 1)
+        self.assertEqual(self.mem.read_u16(0x88040), 0x1234)
+        self.sink.tick()
+        self.assertTrue(any(self.sink.take()))
+
+        self.mem.write_u32(0x82008, 1)
+        self.mem.write_u16(0x82010, 0x1101)
+        steps += 1024
+        timers.sync()
+        self.assertFalse(icu.is_pending(29))
+        self.assertEqual(self.mem.read_u8(0x8201C), 0)
+        self.assertEqual(self.mem.read_u32(0x82008), 0)
+
+        steps += 1024
+        timers.sync()
+        self.assertTrue(icu.is_pending(29))
 
 
 if __name__ == "__main__":

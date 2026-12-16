@@ -177,25 +177,37 @@ class KeypadAndAdcTests(unittest.TestCase):
         keypad.release("SQL")
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
 
-        # Matrix key: K1_4 (row 1 = bit 1 active LOW, COL2_BIT = 0x10)
+        # K1_4 is in row 1 on column 2.
         keypad.press("K1_4")
         # Row 1 not active yet -> columns still 0xFF
         _shift_out_16(mem, 0xFFFF)
         self.assertEqual(subcpu.key_columns, 0xFF)
 
-        # Drive row 1 LOW (~(1 << 1) & 0xFFFF)
-        _shift_out_16(mem, (~(1 << 1)) & 0xFFFF)
+        # Select row 1 by driving bit 4 LOW.
+        _shift_out_16(mem, 0xFFEF)
         self.assertEqual(subcpu.key_columns, 0xFF & ~COL2_BIT)
         self.assertEqual(subcpu.build_status_payload()[50], 0xFF & ~COL2_BIT)
 
         # Drive row 2 LOW while K1_4 is held -> COL2 should return HIGH
-        _shift_out_16(mem, (~(1 << 2)) & 0xFFFF)
+        _shift_out_16(mem, 0xFFF7)
         self.assertEqual(subcpu.key_columns, 0xFF)
 
         # Press K2_1 (row 2, COL0) and K2_2 (row 2, COL1) simultaneously
         keypad.press("K2_1")
         keypad.press("K2_2")
         self.assertEqual(subcpu.key_columns, 0xFF & ~(COL0_BIT | COL1_BIT))
+
+        # All rows are active for key detection before scanning individual rows.
+        _shift_out_16(mem, 0xFFE1)
+        self.assertEqual(subcpu.key_columns, 0xFF & ~(COL0_BIT | COL1_BIT | COL2_BIT))
+
+        # Selecting row 3 leaves row 4 unselected.
+        keypad.release()
+        keypad.press("K4_1")
+        _shift_out_16(mem, 0xFFFB)
+        self.assertEqual(subcpu.key_columns, 0xFF)
+        _shift_out_16(mem, 0xFFFD)
+        self.assertEqual(subcpu.key_columns, 0xFF & ~COL0_BIT)
 
         keypad.reset()
         self.assertEqual(subcpu.key_columns, 0xFF)

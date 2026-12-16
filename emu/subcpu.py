@@ -22,6 +22,9 @@ FRAME_ESC = 0xFF
 
 STATUS_PAYLOAD_LEN = 53
 ENCODER_OFFSET = 48
+INPUT_STATUS_OFFSET = 51
+PLL_LOCK_OFFSET = 52
+PLL_LOCK_BITS = 0x0C
 
 
 def escape_payload(payload: bytes) -> bytes:
@@ -135,6 +138,10 @@ class SubCpuDevice:
         buf[48] = self.encoders[0] & 0xFF
         buf[49] = self.encoders[1] & 0xFF
         buf[50] = self.key_columns & 0xFF  # active-LOW key-matrix columns (bits 0..4 idle HIGH)
+        # Input status bit 0 is active low. Bits 1 and 2 are active high.
+        buf[INPUT_STATUS_OFFSET] = 0x01
+        # Firmware reads bit 3 for the main receiver and bit 2 for the secondary receiver.
+        buf[PLL_LOCK_OFFSET] = PLL_LOCK_BITS
         return bytes(buf)
 
     def queue_status_frame(self) -> None:

@@ -24,12 +24,13 @@ from PIL import Image
 from .adc import S12AdController
 from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
+from .dsp import DspSerial
 from .eeprom import Eeprom24xxDevice
 from .gpio import GpioController, PORT3, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .icu import Icu
-from .keypad import KeypadMatrix
+from .keypad import ALL_KEY_NAMES, KeypadMatrix
 from .lcd import LcdController
 from .memory import MemoryBus, MemoryErrorTrap
 from .rtc import CalendarClock
@@ -49,7 +50,6 @@ STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的�
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
 MAX_STEPS_BATCH = 5_000_000
 
-SUPPORTED_FIRMWARE = "1.27-"  # 全部 Hook 地址与 RAM 布局均按 1.27（RX 4.01）校准
 STALL_TICKS = 3000  # 连续 3 秒 PC 困在同一小窗口即判定执行停滞并告警
 STALL_PC_SPAN = 64
 
@@ -78,21 +78,6 @@ def firmware_identity(rom: bytes) -> tuple[str, str] | None:
     return fw, rx
 
 
-def firmware_warning(rom: bytes) -> str | None:
-    """Version mismatch warning for the transitional HLE path only."""
-    identity = firmware_identity(rom)
-    if identity is None:
-        return None
-    fw, rx = identity
-    if fw.startswith(SUPPORTED_FIRMWARE) and rx == "V4.01":
-        return None
-    target = SUPPORTED_FIRMWARE.rstrip("-")
-    return (
-        f"固件版本 {fw}（RX {rx}）与过渡 HLE 路径校准版本 {target}（RX 4.01）不一致；"
-        "硬件建模模式不使用该版本判断"
-    )
-
-
 def image_diagnostics(rom: bytes) -> dict[str, Any]:
     """Check image identity/integrity without relying on a fixed firmware version."""
     identity = firmware_identity(rom)
@@ -112,11 +97,6 @@ def image_diagnostics(rom: bytes) -> dict[str, Any]:
     }
 
 
-# ID-52E 1.27 timed message state, read by 0xFFE8215E and 0xFFE82537.
-MESSAGE_ID = 0x3F4BC
-MESSAGE_TIMEOUT = MESSAGE_ID + 6
-MESSAGE_ELAPSED = 0x44FD8
-
 KEY_PRESS_TICKS = 45
 KEY_RELEASE_TICKS = 120
 ENCODER_SETTLE_TICKS = 45
@@ -125,39 +105,6 @@ ENCODER_INDEX: dict[str, int] = {
     "DIAL": 0,
     "VOL": 1,
 }
-
-# 13 physical keys from 0xFFE650E9..0xFFE652C9 -> (byte_offset_in_0x4BE1E, bit_mask)
-KEY_MATRIX: dict[str, tuple[int, int]] = {
-    "K0_1": (0, 0x01),   # SQL / MONI (side)
-    "K0_8": (0, 0x08),   # PTT (side)
-    "K1_1": (1, 0x01),   # DR (K1_1)
-    "K1_2": (1, 0x02),   # LEFT
-    "K1_4": (1, 0x04),   # MENU
-    "K2_1": (2, 0x01),   # DOWN
-    "K2_2": (2, 0x02),   # ENT
-    "K2_4": (2, 0x04),   # UP
-    "K3_1": (3, 0x01),   # V/M / BAND (K3_1)
-    "K3_2": (3, 0x02),   # RIGHT
-    "K3_4": (3, 0x04),   # BACK / CLR
-    "K4_1": (4, 0x01),   # QUICK
-    "K4_4": (4, 0x04),   # MAIN / DUAL (K4_4)
-    # Friendly aliases
-    "SQL": (0, 0x01),
-    "MONI": (0, 0x01),
-    "PTT": (0, 0x08),
-    "DR": (1, 0x01),
-    "LEFT": (1, 0x02),
-    "MENU": (1, 0x04),
-    "DOWN": (2, 0x01),
-    "ENT": (2, 0x02),
-    "UP": (2, 0x04),
-    "VM": (3, 0x01),
-    "RIGHT": (3, 0x02),
-    "BACK": (3, 0x04),
-    "QUICK": (4, 0x01),
-    "MAIN_DUAL": (4, 0x04),
-}
-
 
 def _is_icf(path: Path, raw: bytes) -> bool:
     return path.suffix.lower() == ".icf" or raw.lstrip().startswith(
@@ -194,24 +141,19 @@ class EmuSession:
         *,
         eeprom: bytes = b"",
         dsp_rom: bytes | None = None,
-        legacy_hle: bool = True,
+        legacy_hle: bool = False,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
         self.ext_flash = ext_flash
         self.dsp_rom: bytes = b"" if dsp_rom is None else bytes(dsp_rom)
-        self.legacy_hle = legacy_hle
-        self.firmware_warning = firmware_warning(rom) if legacy_hle else None
-        if self.firmware_warning:
-            _log(self.firmware_warning)
+        # Accept the former mode parameter for callers of the original API.
+        self.legacy_hle = False
+        self.firmware_warning = None
         self._eeprom_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
-        # 0x3F943 为工厂/校准模式标志（0xFF 表示未校准的工程模式，会出现 REF1:81/SLO 并屏蔽常规按键）；
-        # .icf 文件通常不包含该偏移，默认置 0x00 以正常用户双段待机模式开机。
-        if self.eeprom[0x3F943] == 0xFF:
-            self.eeprom[0x3F943] = 0x00
         self.seq = 0
         self.ticks = 0
         self.exec_wall_ms = 0.0
@@ -271,6 +213,8 @@ class EmuSession:
 
         self.spiflash = ScifaSpiFlash(self.dsp_rom)
         self.spiflash.install(self.mem, self.gpio)
+        self.dsp = DspSerial(self.dsp_rom)
+        self.dsp.install(self.mem, self.gpio, self.icu)
         self.adc = S12AdController()
         self.adc.install(self.mem)
 
@@ -286,9 +230,7 @@ class EmuSession:
 
         self.rtc = CalendarClock(datetime.now())
         self.rtc.install(
-            self.hooks,
-            self.mem,
-            lambda: self.ticks,
+            ticks=lambda: self.ticks,
             icu=self.icu,
             gpio=self.gpio,
         )
@@ -298,14 +240,13 @@ class EmuSession:
         # rate, captures 16-bit stereo PCM, and reports transmit underflow.
         self.audio = AudioSink(self.mem, timers=self.timers, icu=self.icu)
 
-        self._active_key: tuple[int, int] | None = None
-        self._key_events = deque()
+        self._active_key: str | None = None
+        self._pressed_key: str | None = None
+        self._key_events: deque[tuple[int, str | None]] = deque()
         self._key_ready = 0
         self._hold_start: int | None = None
         self._encoders = [0, 0]
         self._encoder_events: deque[tuple[int, int, int]] = deque()
-        if self.legacy_hle:
-            self._install_legacy_hle()
 
         self.cpu = RxCpu(self.mem, self.hooks)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
@@ -318,42 +259,6 @@ class EmuSession:
         self._stall_hi = 0
         self._stall_ticks = 0
         self._run_steps(60_000)
-
-    def _install_legacy_hle(self) -> None:
-        # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
-        self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
-
-        def scan_keys(c: RxCpu, m: MemoryBus) -> bool:
-            m.write_bytes(0x4BE1E, b"\x00\x00\x00\x00\x00")
-            key = self._active_key
-            # 正常用户模式下在 RTOS 启动后 200..350ms 自动注入一次 K1_4（电源键）脉冲，使机器自动上电进入待机界面
-            rtos_ticks = self.icu.delivered[164]
-            if key is None and 200 <= rtos_ticks < 350:
-                key = KEY_MATRIX["K1_4"]
-            if key is not None:
-                bidx, mask = key
-                m.write_u8(0x4BE1E + bidx, mask)
-            self.hooks.ret(c, m, 0)
-            return True
-
-        # 按键矩阵与侧键扫描：跳过硬件消抖，直接把 _active_key 写入 0x4BE1E[0..4]
-        self.hooks.register(0xFFEBB695, scan_keys)
-        self.hooks.register(0xFFEBB2D9, scan_keys)
-        # 满足 0xFFEAFE63 按键/编码器差分扫描的硬件门控引脚（0x44E83 bit2=0、0x44E85 bit2=1）
-        self.hooks.register(0xFFE9755C, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
-        self.hooks.register(0xFFE975CA, lambda c, m: (self.hooks.ret(c, m, 1), True)[1])
-        # Sub-CPU RX 完成门控（0x44E82 bit0=0、0x44E84 bit0=1，供 0xFFE97592/0xFFE97600 查询；待 Phase 5 退场）
-        def complete_adc(c: RxCpu, m: MemoryBus) -> bool:
-            m.write_u8(0x44E82, m.read_u8(0x44E82) & 0xFE)
-            m.write_u8(0x44E84, m.read_u8(0x44E84) | 1)
-            return False
-
-        self.hooks.register(0xFFE97095, complete_adc)
-        # 解除 0x442F6 bit5 锁键拦截，允许 0xFFEB0049 正常分发 UI 按键
-        self.hooks.register(0xFFE6D40A, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
-        # 清除外设初始化自检超时/错误状态标志
-        self.hooks.register(0xFFEB6DF7, lambda c, m: (m.write_u8(0x0004BA68, 0), False)[1])
-
 
     def _diagnostic_context(self) -> dict[str, Any]:
         cpu = getattr(self, "cpu", None)
@@ -376,7 +281,8 @@ class EmuSession:
         try:
             while self.cpu.steps < end_steps:
                 self.timers.sync(self.cpu.steps)
-                self.icu.deliver_to(self.cpu)
+                if self.icu.deliver_to(self.cpu):
+                    self._sync_keypad()
                 next_ev = self.timers.next_event_steps(self.cpu.steps)
                 limit = end_steps if next_ev is None else min(end_steps, next_ev)
                 budget = limit - self.cpu.steps
@@ -399,14 +305,14 @@ class EmuSession:
 
     def begin_hold(self, action: dict[str, Any]) -> None:
         name = str(action.get("key", ""))
-        if name not in KEY_MATRIX:
+        if name not in ALL_KEY_NAMES:
             raise ValueError(f"未知按键：{name!r}")
         if self._hold_start is not None:
             raise ValueError("已有按键按下")
         if len(self._key_events) >= 64:
             raise ValueError("按键队列已满")
         self._hold_start = max(self.ticks, self._key_ready)
-        self._key_events.append((self._hold_start, KEY_MATRIX[name]))
+        self._key_events.append((self._hold_start, name))
 
     def end_hold(self, minimum: int = KEY_PRESS_TICKS, *, paused: bool = False) -> None:
         if self._hold_start is None:
@@ -437,19 +343,21 @@ class EmuSession:
         self.begin_hold(action)
         self.end_hold(duration)
 
-    def _set_key(self, key: tuple[int, int] | None) -> None:
-        if key == KEY_MATRIX["BACK"] and self.mem.read_u32(MESSAGE_ID):
-            timeout = self.mem.read_u16(MESSAGE_TIMEOUT)
-            # Only consume BACK for passive notices. Prompts with callbacks
-            # at +12/+16 must keep their own confirm/cancel handling.
-            if (0 < timeout < 0xFFFF and not self.mem.read_u32(MESSAGE_ID + 12)
-                    and not self.mem.read_u32(MESSAGE_ID + 16)):
-                self.mem.write_u16(MESSAGE_ELAPSED, timeout + 1)
-                self._active_key = None
-                return
+    def _set_key(self, key: str | None) -> None:
         self._active_key = key
+        self._sync_keypad()
+
+    def _sync_keypad(self) -> None:
+        key = self._active_key
+        if key is None and 200 <= self.icu.delivered[164] < 350:
+            key = "K1_4"
+        if key == self._pressed_key:
+            return
+        if self._pressed_key is not None:
+            self.keypad.release(self._pressed_key)
         if key is not None:
-            self.mem.write_u8(0x4BE0C, 0)
+            self.keypad.press(key)
+        self._pressed_key = key
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
         self.subcpu.adjust_encoder(idx, delta)
@@ -519,7 +427,7 @@ class EmuSession:
         _log(
             f"警告: 固件执行停滞 {STALL_TICKS} ms，PC 持续停留在 "
             f"0x{self._stall_lo:08X}..0x{self._stall_hi:08X}（当前 0x{pc:08X}）"
-            f"{register_text}；可能是未模拟的硬件就绪位轮询或 Hook 地址不匹配"
+            f"{register_text}；可能是未模拟的硬件就绪位轮询"
         )
 
     @staticmethod
@@ -581,23 +489,23 @@ class EmuSession:
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key":
                 key_name = str(payload.get("key", ""))
-                if key_name not in KEY_MATRIX:
+                if key_name not in ALL_KEY_NAMES:
                     raise ValueError(f"未知按键：{key_name!r}")
                 hold = _clamp_int(payload.get("ticks"), 1, 200, KEY_PRESS_TICKS)
-                self._set_key(KEY_MATRIX[key_name])
+                self._set_key(key_name)
                 try:
                     self._advance_ticks(hold)
                 finally:
-                    self._active_key = None
+                    self._set_key(None)
                 self._advance_ticks(KEY_RELEASE_TICKS)
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key_hold":
                 key_name = str(payload.get("key", ""))
-                if key_name not in KEY_MATRIX:
+                if key_name not in ALL_KEY_NAMES:
                     raise ValueError(f"未知按键：{key_name!r}")
-                self._set_key(KEY_MATRIX[key_name])
+                self._set_key(key_name)
             elif kind == "key_release":
-                self._active_key = None
+                self._set_key(None)
             elif kind == "encoder":
                 idx, delta = self._parse_encoder(payload)
                 settle = _clamp_int(payload.get("ticks"), 1, 200, ENCODER_SETTLE_TICKS)
@@ -611,9 +519,9 @@ class EmuSession:
         """Return image/integrity checks plus actual bus-level device diagnostics."""
         with self.lock:
             snapshot = self.mem.diagnostics_snapshot()
-            snapshot["mode"] = "hle" if self.legacy_hle else "hardware"
+            snapshot["mode"] = "hardware"
             snapshot["image"] = image_diagnostics(self.rom)
-            snapshot["firmware_warning"] = self.firmware_warning if self.legacy_hle else None
+            snapshot["firmware_warning"] = self.firmware_warning
             snapshot["lcd"] = self.lcd.diagnostics()
             snapshot["subcpu"] = {
                 "connected": self.subcpu.connected,
@@ -729,20 +637,20 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
-    parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
-    parser.add_argument("--ext", type=Path, default=ROOT / "build/127/component4.bin")
-    parser.add_argument("--dsp", type=Path, default=None, help="DSP SPI Flash 镜像（默认自动查找同目录 component3.bin）")
+    parser.add_argument("--rom", type=Path, required=True, help="主控 ROM 镜像（component1.bin）")
+    parser.add_argument("--dsp", type=Path, required=True, help="DSP SPI Flash 镜像（component3.bin）")
+    parser.add_argument("--ext", type=Path, required=True, help="外部 SPI Flash 镜像（component4.bin）")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
     parser.add_argument(
         "--hardware",
         action="store_true",
-        help="硬件建模模式（Phase 0 仅用于诊断，不安装 HLE 固定桩）",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
-    parser.add_argument("--no-browser", default=True, action="store_true")
+    parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
 
     use_jit = sys.implementation.name == "pypy"
@@ -765,26 +673,14 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("EEPROM 镜像超过 256 KiB")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    rom, ext = args.rom.read_bytes(), args.ext.read_bytes()
-    dsp_path = args.dsp
-    if dsp_path is None:
-        candidate = args.rom.parent / "component3.bin"
-        if candidate.is_file():
-            dsp_path = candidate
-    dsp_rom = dsp_path.read_bytes() if dsp_path is not None else b""
+    rom, ext, dsp_rom = args.rom.read_bytes(), args.ext.read_bytes(), args.dsp.read_bytes()
     if use_jit:
         started = time.perf_counter()
         # Only compiled traces survive. The live session starts with fresh RAM,
         # EEPROM, interrupt counters and the usual boot instruction budget.
-        if args.hardware:
-            EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom, legacy_hle=False).handle_action({"type": "tick", "count": 600})
-        else:
-            EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
+        EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
-    if args.hardware:
-        session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom, legacy_hle=False)
-    else:
-        session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom)
+    session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom)
     session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"

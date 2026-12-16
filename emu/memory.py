@@ -173,7 +173,10 @@ class MemoryBus:
     EXT_RAM_SIZE = 0x00800000  # 8 MB external SRAM/SDRAM
     DISPLAY_IO_BASE = 0x06000000
     DISPLAY_IO_SIZE = 0x00020000  # output-only LCD data ports
+    CODE_FLASH_BASE = 0xFFC00000
     ROM_BASE = 0xFFE00000
+    # The update image contains only the upper half of the on-chip code flash.
+    _ERASED_CODE_FLASH = b"\xff" * (ROM_BASE - CODE_FLASH_BASE)
 
     # Bus-level high-frequency poll policy (Phase 0 diagnostics).
     POLL_WINDOW_MS = 10
@@ -619,6 +622,8 @@ class MemoryBus:
         if not write:
             if self.ROM_BASE <= addr and addr + size <= self.rom_end:
                 return self.rom, addr - self.ROM_BASE
+            if self.CODE_FLASH_BASE <= addr and addr + size <= self.ROM_BASE:
+                return self._ERASED_CODE_FLASH, addr - self.CODE_FLASH_BASE
             if self.EXT_FLASH_BASE <= addr and addr + size <= self.ext_flash_end:
                 return self.ext_flash, addr - self.EXT_FLASH_BASE
         return None, 0

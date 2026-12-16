@@ -205,6 +205,7 @@ class SubCpuBitBangTests(unittest.TestCase):
         self.assertEqual(len(payload), 53)
         self.assertEqual(payload[0:6], b"302E00")
         self.assertEqual(payload[6:12], b"010000")
+        self.assertEqual(payload[51:53], b"\x01\x0C")
         self.assertEqual(gpio.read_pin(PORTG, PIN_MISO), 1)
 
     def test_escape_0xfb_to_0xff(self) -> None:
@@ -373,7 +374,7 @@ class Rx8130RtcTests(unittest.TestCase):
         icu.install(mem)
         ticks = [0]
         rtc = CalendarClock(start)
-        rtc.install(None, mem, lambda: ticks[0], icu=icu, gpio=gpio)
+        rtc.install(mem, lambda: ticks[0], icu=icu, gpio=gpio)
         i2c = _I2cMasterHelper(mem, gpio, RTC_SCL_PORT, RTC_SCL_PIN, RTC_SDA_PORT, RTC_SDA_PIN)
         return mem, gpio, icu, rtc, ticks, i2c
 

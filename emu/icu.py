@@ -45,6 +45,7 @@ class Icu:
         self.ier = bytearray(32)
         self.ipr = bytearray(256)
         self.dmrsr = bytearray(8)
+        self._dma_handlers: dict[int, Callable[[], bool]] = {}
         self._dmrsr_raw = bytearray(32)
         self.irqcr = bytearray(16)
         self.irqflte = bytearray(2)
@@ -214,9 +215,21 @@ class Icu:
 
     # -- Interrupt control API -----------------------------------------------
 
+    def on_dma_request(self, channel: int, handler: Callable[[], bool]) -> None:
+        """Register the handler for a DMAC channel's routed requests."""
+        self._dma_handlers[channel] = handler
+
     def raise_irq(self, vector: int) -> None:
-        """Latch an interrupt request for ``vector``."""
-        self.ir[vector & 0xFF] = 1
+        """Offer the request to DMAC before latching it for the CPU."""
+        vector &= 0xFF
+        if vector:
+            for channel, route in enumerate(self.dmrsr):
+                if route == vector:
+                    handler = self._dma_handlers.get(channel)
+                    if handler is not None and handler():
+                        self.ir[vector] = 0
+                        return
+        self.ir[vector] = 1
         if self._on_change is not None:
             self._on_change()
 
