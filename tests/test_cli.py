@@ -90,10 +90,29 @@ class CommandTests(unittest.TestCase):
                     runtime.implementation.name = "cpython"
                     ui_server.main([flag, str(path), "--rom", str(rom), "--ext", str(rom)])
                     session = handler.call_args.args[0]
-                    session.mem.write_bytes(0x1000, b"Z")
-                    session.cpu.pc = 0xFFF019ED
-                    session.cpu.r[:4] = [0x2000, 1, 0x1000, 1]
-                    session.cpu.run(1)
+                    # Write b"Z" to EEPROM physical address 0x00001 via real PORT1 I2C bit-bang.
+                    from emu.eeprom import SCL_PIN, SDA_PIN
+                    from emu.gpio import GPIO_BASE, PORT1
+                    def _scl(lvl):
+                        podr = session.mem.read_u8(GPIO_BASE + 0x20 + PORT1)
+                        podr = (podr | (1 << SCL_PIN)) if lvl else (podr & ~(1 << SCL_PIN))
+                        session.mem.write_u8(GPIO_BASE + 0x20 + PORT1, podr)
+                        session.mem.write_u8(GPIO_BASE + 0x00 + PORT1, session.mem.read_u8(GPIO_BASE + 0x00 + PORT1) | (1 << SCL_PIN))
+                    def _sda(low):
+                        if low:
+                            session.mem.write_u8(GPIO_BASE + 0x20 + PORT1, session.mem.read_u8(GPIO_BASE + 0x20 + PORT1) & ~(1 << SDA_PIN))
+                            session.mem.write_u8(GPIO_BASE + 0x00 + PORT1, session.mem.read_u8(GPIO_BASE + 0x00 + PORT1) | (1 << SDA_PIN))
+                        else:
+                            session.mem.write_u8(GPIO_BASE + 0x00 + PORT1, session.mem.read_u8(GPIO_BASE + 0x00 + PORT1) & ~(1 << SDA_PIN))
+                    def _tx(b):
+                        for i in range(7, -1, -1):
+                            _sda(((b >> i) & 1) == 0)
+                            _scl(1); _scl(0)
+                        _sda(False); _scl(1); _scl(0)
+                    _sda(False); _scl(1); _sda(True); _scl(0)  # START
+                    for byte in (0xA0, 0x00, 0x01, ord("Z")):
+                        _tx(byte)
+                    _sda(True); _scl(1); _sda(False)  # STOP
                     self.assertEqual(session.eeprom[:3], b"aZc")
             self.assertEqual(clone.read_bytes(), original)
             self.assertEqual(raw.read_bytes(), b"aZc" + image[3:])

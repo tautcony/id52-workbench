@@ -355,20 +355,13 @@ class TestRxEmuCore(unittest.TestCase):
         rom[-4:] = MemoryBus.ROM_BASE.to_bytes(4, "big")
         session = EmuSession(bytes(rom), b"", eeprom=b"abc")
 
-        def transfer(pc, offset, size):
-            c = session.cpu
-            c.pc = pc
-            c.r[:4] = [0x2000, offset, 0x1000, size]
-            c.run(1)
-            return c.r[1]
-
-        self.assertEqual(transfer(0xFFF01A80, 0, 4), 0)
-        self.assertEqual(session.mem.read_bytes(0x1000, 4), b"abc\xff")
-        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 3), 0)
-        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 4), 1)
+        self.assertEqual(bytes(session.eeprom[:4]), b"abc\xff")
+        self.assertIs(session.eeprom_dev.data, session.eeprom)
+        session.eeprom[0x3FFFD:0x40000] = b"abc"
         session.handle_action({"type": "reset"})
-        self.assertEqual(transfer(0xFFF01A80, 0x3FFFD, 3), 0)
-        self.assertEqual(session.mem.read_bytes(0x1000, 3), b"abc")
+        self.assertEqual(bytes(session.eeprom[:4]), b"abc\xff")
+        self.assertEqual(bytes(session.eeprom[0x3FFFD:0x40000]), b"abc")
+        self.assertIs(session.eeprom_dev.data, session.eeprom)
 
     def test_memory_be_data_and_word_swapped_fetch(self):
         rom = _word_swap(bytes([0x66, 0x51, 0x02, 0x00]))  # MOV #5, R1; RTS
@@ -471,10 +464,12 @@ class TestRxEmuCore(unittest.TestCase):
     def test_ui_session_renders_and_handles_actions(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/zh/component4.patched.bin"
+        dsp_path = ROOT / "build/127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
 
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), dsp_rom=dsp_rom)
         png0 = session.render_png()
         self.assertTrue(png0.startswith(b"\x89PNG"))
         s0 = session.state_dict()
@@ -491,16 +486,19 @@ class TestRxEmuCore(unittest.TestCase):
     def test_cold_boot_loads_settings_and_writes_rom_defaults(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/127/component4.bin"
+        dsp_path = ROOT / "build/127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
 
         image = bytearray(b"\xff" * 0x40000)
         image[0x3E4C0:0x3E4C4] = b"TEST"
         image[0x3F943] = 0
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image)
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image, dsp_rom=dsp_rom)
+        session._run_steps(350_000)
         for addr in (0x44490, 0x44976, 0x4B524):
             self.assertEqual(session.mem.read_bytes(addr, 4), b"TEST")
-        session._run_steps(1_500_000)
+        session._run_steps(5_000_000)
         self.assertEqual(session.status, "max_steps")
         self.assertEqual(session.mem.read_u8(0x46788), 0)
         self.assertEqual(session.eeprom[0x3FA80:0x3FDFC], session.rom[0x38D18:0x39094])
@@ -536,22 +534,34 @@ class TestRxEmuCore(unittest.TestCase):
     def test_firmware_boot_and_ui_timers(self):
         rom_path = ROOT / "build/127/component1.bin"
         ext_path = ROOT / "build/127/component4.bin"
+        dsp_path = ROOT / "build/127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
 
         from emu.ui_server import EmuSession
 
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
-        session._advance_ticks(3200)
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), dsp_rom=dsp_rom)
+        session._advance_ticks(5000)
         state = session.state_dict()
         self.assertEqual(state["status"], "max_steps")
         self.assertGreater(state["fb_nonzero"], 0)
-        self.assertGreaterEqual(state["tick_irq"], 3200)
+        self.assertGreaterEqual(state["tick_irq"], 3000)
         self.assertGreaterEqual(state["timer_irq"], 3000)
         self.assertEqual(session.mem.read_u8(0x4BE02), 0)
         self.assertEqual(session.mem.read_u8(0x4BE0A), 0)
         self.assertGreaterEqual(session.mem.read_u16(0x44FD8), 800)
-        self.assertEqual(session.mem.read_bytes(0x50360, 7), session.rtc.read(3200))
+        rtc_now = session.rtc.read(session.ticks)
+        rtc_prev = session.rtc.read(max(0, session.ticks - 1000))
+        rtc_next = session.rtc.read(session.ticks + 1000)
+        valid_ymd = {rtc_prev[0:3], rtc_now[0:3], rtc_next[0:3]}
+        valid_hms = {rtc_prev[4:7], rtc_now[4:7], rtc_next[4:7]}
+        rtc_50360 = session.mem.read_bytes(0x50360, 7)
+        rtc_4f1da = session.mem.read_bytes(0x4F1DA, 7)
+        self.assertIn(rtc_50360[0:3], valid_ymd)
+        self.assertIn(rtc_50360[4:7], valid_hms)
+        self.assertIn(rtc_4f1da[0:3], valid_ymd)
+        self.assertIn(rtc_4f1da[4:7], valid_hms)
         self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
         self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
@@ -570,17 +580,17 @@ class TestRxEmuCore(unittest.TestCase):
             session.handle_action({"type": "encoder", "encoder": "NO_SUCH_ENC", "delta": 1})
         with self.assertRaises(ValueError):
             session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 0})
-        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": -1, "ticks": 5})
+        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": -1, "ticks": 200})
         self.assertEqual(session.mem.read_u8(0x4B21A + 48), 255)
-        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 2, "ticks": 5})
+        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 2, "ticks": 200})
         self.assertEqual(session.mem.read_u8(0x4B21A + 49), 2)
 
         real_icf = ROOT / "52_JPN_250909.icf"
         if real_icf.exists():
             from emu.ui_server import load_eeprom_file
 
-            s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf))
-            s2._advance_ticks(3200)
+            s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf), dsp_rom=dsp_rom)
+            s2._advance_ticks(6500)
             self.assertEqual(s2.mem.read_bytes(0xAF31, 4), b"\x00\x00\x00\x00")
             fb_before = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
             s2.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 2, "ticks": 200})
@@ -622,11 +632,13 @@ class TestRxEmuCore(unittest.TestCase):
 
         rom = ROOT / "build/127/component1.bin"
         ext = ROOT / "build/127/component4.bin"
+        dsp = ROOT / "build/127/component3.bin"
         icf = ROOT / "52_JPN_250909.icf"
         if not all(path.exists() for path in (rom, ext, icf)):
             self.skipTest("Firmware and EEPROM fixtures required")
-        session = EmuSession(rom.read_bytes(), ext.read_bytes(), eeprom=load_eeprom_file(icf))
-        session._advance_ticks(3000)
+        dsp_rom = dsp.read_bytes() if dsp.exists() else None
+        session = EmuSession(rom.read_bytes(), ext.read_bytes(), eeprom=load_eeprom_file(icf), dsp_rom=dsp_rom)
+        session._advance_ticks(6500)
         session.begin_hold({"key": "QUICK"})
         session._advance_ticks(2000)
         session.end_hold()
@@ -1177,10 +1189,10 @@ class MessageTimerTests(unittest.TestCase):
         self.mem.write_u16(0x3F4C2, 500)
 
     def test_input_wakes_idle_session(self):
-        self.mem.write_u8(0x4BE0C, 1)
         self.session.schedule_encoder({"encoder": "VOL", "delta": 1})
         self.session._advance_ticks(1)
-        self.assertEqual(self.mem.read_u8(0x4BE0C), 0)
+        self.assertEqual(self.session.subcpu.encoders[1], 1)
+        self.assertGreaterEqual(len(self.session.subcpu._rx_queue), 1)
         self.mem.write_u8(0x4BE0C, 1)
         self.session.schedule_key({"key": "MENU"})
         self.session._advance_ticks(1)

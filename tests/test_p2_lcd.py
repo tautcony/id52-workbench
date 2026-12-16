@@ -266,14 +266,17 @@ class LcdFirmwareVerificationTests(unittest.TestCase):
     """End-to-end firmware verification of ST7796S GRAM vs FB_BASE."""
 
     def test_boot_vol_and_partial_window_update(self) -> None:
+        dsp_path = COMP1.parent / "component3.bin"
         session = EmuSession(
             COMP1.read_bytes(),
             COMP4.read_bytes(),
             eeprom=load_eeprom_file(ICF_PATH),
+            dsp_rom=dsp_path.read_bytes() if dsp_path.exists() else None,
         )
 
-        # Boot to standby UI (3200 ticks) and finish any in-flight frame transfer.
-        session._advance_ticks(3200)
+        # Boot to standby UI (5000 ticks for real bit-bang EEPROM/Sub-CPU boot)
+        # and finish any in-flight frame transfer.
+        session._advance_ticks(5000)
         for _ in range(300):
             if session.frame_raw() == session.mem.read_bytes(FB_BASE, WIDTH * HEIGHT * 2):
                 break

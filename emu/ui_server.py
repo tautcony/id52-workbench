@@ -21,16 +21,21 @@ from urllib.parse import urlparse
 
 from PIL import Image
 
+from .adc import S12AdController
 from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
+from .eeprom import Eeprom24xxDevice
 from .gpio import GpioController, PORT3, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .icu import Icu
+from .keypad import KeypadMatrix
 from .lcd import LcdController
 from .memory import MemoryBus, MemoryErrorTrap
 from .rtc import CalendarClock
+from .spiflash import ScifaSpiFlash, extract_dsp_version
 from .stream import EmulatorStream
+from .subcpu import SubCpuDevice
 from .system import SystemController
 from .timers import TimerUnit
 
@@ -188,16 +193,18 @@ class EmuSession:
         ext_flash: bytes,
         *,
         eeprom: bytes = b"",
+        dsp_rom: bytes | None = None,
         legacy_hle: bool = True,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
         self.ext_flash = ext_flash
+        self.dsp_rom: bytes = b"" if dsp_rom is None else bytes(dsp_rom)
         self.legacy_hle = legacy_hle
         self.firmware_warning = firmware_warning(rom) if legacy_hle else None
         if self.firmware_warning:
             _log(self.firmware_warning)
-        self.eeprom_path: Path | None = None
+        self._eeprom_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
@@ -205,7 +212,6 @@ class EmuSession:
         # .icf 文件通常不包含该偏移，默认置 0x00 以正常用户双段待机模式开机。
         if self.eeprom[0x3F943] == 0xFF:
             self.eeprom[0x3F943] = 0x00
-        self.eeprom_writes = 0
         self.seq = 0
         self.ticks = 0
         self.exec_wall_ms = 0.0
@@ -218,6 +224,24 @@ class EmuSession:
         self._stall_ticks = 0
         self._reset()
 
+    @property
+    def eeprom_path(self) -> Path | None:
+        return self._eeprom_path
+
+    @eeprom_path.setter
+    def eeprom_path(self, value: Path | None) -> None:
+        self._eeprom_path = value
+        if hasattr(self, "eeprom_dev"):
+            self.eeprom_dev.eeprom_path = value
+
+    @property
+    def eeprom_writes(self) -> int:
+        return self.eeprom_dev.writes
+
+    @eeprom_writes.setter
+    def eeprom_writes(self, value: int) -> None:
+        self.eeprom_dev.writes = value
+
     def _request_reschedule(self) -> None:
         cpu = getattr(self, "cpu", None)
         if cpu is not None:
@@ -229,7 +253,7 @@ class EmuSession:
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
 
-        self.system = SystemController()
+        self.system = SystemController(install_spi_status=False)
         self.system.install(self.mem)
         self.icu = Icu(on_change=self._request_reschedule)
         self.icu.install(self.mem)
@@ -239,10 +263,23 @@ class EmuSession:
             on_deadline_changed=self._request_reschedule,
         )
         self.timers.install(self.mem)
+        self.icu.before_ir_read = self.timers.sync
         self.gpio = GpioController()
         self.gpio.install(self.mem)
         self.gpio.set_default_pull(PORT3, 0xFF, True)
         self.gpio.set_default_pull(PORTG, 0xFF, True)
+
+        self.spiflash = ScifaSpiFlash(self.dsp_rom)
+        self.spiflash.install(self.mem, self.gpio)
+        self.adc = S12AdController()
+        self.adc.install(self.mem)
+
+        self.subcpu = SubCpuDevice()
+        self.subcpu.install(self.gpio)
+        self.keypad = KeypadMatrix()
+        self.keypad.install(self.gpio, self.subcpu)
+        self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
+        self.eeprom_dev.install(self.gpio)
 
         self.lcd = LcdController()
         self.lcd.install(self.mem)
@@ -253,7 +290,7 @@ class EmuSession:
             self.mem,
             lambda: self.ticks,
             icu=self.icu,
-            install_hooks=self.legacy_hle,
+            gpio=self.gpio,
         )
 
         # SSI + DMAC4 feed the firmware's speech/beep PCM ring to the speaker
@@ -286,52 +323,12 @@ class EmuSession:
         # 外部 SPI Flash / 写保护状态查询：返回 0 表示非保护/就绪
         self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
 
-        def eeprom_transfer(c: RxCpu, m: MemoryBus) -> None:
-            offset, buf, length = c.r[1:4]
-            end = offset + length
-            if end > len(self.eeprom):
-                self.hooks.ret(c, m, 1)
-                return
-            if c.pc == 0xFFF01A80:
-                m.write_bytes(buf, bytes(self.eeprom[offset:end]))
-            else:
-                data = m.read_bytes(buf, length)
-                if self.eeprom_path is not None and length:
-                    with self.eeprom_path.open("r+b") as file:
-                        size = file.seek(0, 2)
-                        if offset > size:
-                            file.write(b"\xff" * (offset - size))
-                        file.seek(offset)
-                        file.write(data)
-                self.eeprom[offset:end] = data
-                self.eeprom_writes += length
-            self.hooks.ret(c, m, 0)
-
-        # EEPROM 读 / 写底层驱动：重定向到 self.eeprom 256 KiB 镜像
-        self.hooks.register(0xFFF01A80, eeprom_transfer)
-        self.hooks.register(0xFFF019ED, eeprom_transfer)
-        def subcpu_sync(c: RxCpu, m: MemoryBus) -> bool:
-            """Inject a 53-byte coprocessor frame into 0x4B252 and let 0xFFE974FA copy it to 0x4B21A."""
-            payload = bytearray(53)
-            payload[0:6] = b"302E00"
-            payload[6:12] = b"010000"
-            for off in range(32, 48, 2):
-                payload[off] = 0x0C
-                payload[off + 1] = 0x00
-            payload[48] = self._encoders[0]
-            payload[49] = self._encoders[1]
-            m.write_u8(0x4B252, 0)
-            m.write_u8(0x4B253, 0)
-            m.write_bytes(0x4B254, bytes(payload))
-            m.write_u8(0x4B252 + 75, len(payload) + 2)
-            c.pc = 0xFFE974FA
-            return True
-
         def scan_keys(c: RxCpu, m: MemoryBus) -> bool:
             m.write_bytes(0x4BE1E, b"\x00\x00\x00\x00\x00")
             key = self._active_key
-            # 正常用户模式下在开机 200..350ms 自动注入一次 K1_4（电源键）脉冲，使机器自动上电进入待机界面
-            if key is None and 200 <= self.ticks < 350:
+            # 正常用户模式下在 RTOS 启动后 200..350ms 自动注入一次 K1_4（电源键）脉冲，使机器自动上电进入待机界面
+            rtos_ticks = self.icu.delivered[164]
+            if key is None and 200 <= rtos_ticks < 350:
                 key = KEY_MATRIX["K1_4"]
             if key is not None:
                 bidx, mask = key
@@ -342,26 +339,19 @@ class EmuSession:
         # 按键矩阵与侧键扫描：跳过硬件消抖，直接把 _active_key 写入 0x4BE1E[0..4]
         self.hooks.register(0xFFEBB695, scan_keys)
         self.hooks.register(0xFFEBB2D9, scan_keys)
-        # 协处理器（Sub-CPU）串口同步等待：直接返回 0（不阻塞）
-        self.hooks.register(0xFFE97353, lambda c, m: self.hooks.ret(c, m, 0))
-        # 注入 53 字节 Sub-CPU 状态帧（302E00 匹配 3.02-E00 + 010000 + 0x0C 频段字）到 0x4B252 并转交 0xFFE974FA
-        self.hooks.register(0xFFE96F28, subcpu_sync)
-        # 在版本比对前向 0x4BD50 写入 DSP 版本串 "3.61-000\x00"（匹配 0xFFE54435），使 0xAF31..0xAF34 全 0、消除报错弹窗
-        self.hooks.register(0xFFEAD7C2, lambda c, m: (m.write_bytes(0x4BD50, b"3.61-000\x00"), False)[1])
-        # 满足 0xFFEAFE63 按键差分扫描的硬件门控引脚（0x44E83 bit2=0、0x44E85 bit2=1）
+        # 满足 0xFFEAFE63 按键/编码器差分扫描的硬件门控引脚（0x44E83 bit2=0、0x44E85 bit2=1）
         self.hooks.register(0xFFE9755C, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
         self.hooks.register(0xFFE975CA, lambda c, m: (self.hooks.ret(c, m, 1), True)[1])
-        # 解除 0x442F6 bit5 锁键拦截，允许 0xFFEB0049 正常分发 UI 按键
-        self.hooks.register(0xFFE6D40A, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
-        def complete_adc(c: RxCpu, m: MemoryBus) -> None:
-            # Publish idle/ready together for FFE97592 and FFE97600.
+        # Sub-CPU RX 完成门控（0x44E82 bit0=0、0x44E84 bit0=1，供 0xFFE97592/0xFFE97600 查询；待 Phase 5 退场）
+        def complete_adc(c: RxCpu, m: MemoryBus) -> bool:
             m.write_u8(0x44E82, m.read_u8(0x44E82) & 0xFE)
             m.write_u8(0x44E84, m.read_u8(0x44E84) | 1)
-            self.hooks.ret(c, m, 0)
+            return False
 
         self.hooks.register(0xFFE97095, complete_adc)
+        # 解除 0x442F6 bit5 锁键拦截，允许 0xFFEB0049 正常分发 UI 按键
+        self.hooks.register(0xFFE6D40A, lambda c, m: (self.hooks.ret(c, m, 0), True)[1])
         # 清除外设初始化自检超时/错误状态标志
-        self.hooks.register(0xFFE8F346, lambda c, m: (m.write_u32(c.r[0], 0), False)[1])
         self.hooks.register(0xFFEB6DF7, lambda c, m: (m.write_u8(0x0004BA68, 0), False)[1])
 
 
@@ -462,10 +452,8 @@ class EmuSession:
             self.mem.write_u8(0x4BE0C, 0)
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
-        self._encoders[idx] = (self._encoders[idx] + delta) & 0xFF
-        self.mem.write_u8(0x4B21A + 48 + idx, self._encoders[idx])
-        if self.mem.read_u8(0x4BE0C) != 0:
-            self.mem.write_u8(0x4BE0C, 0)
+        self.subcpu.adjust_encoder(idx, delta)
+        self._encoders[idx] = self.subcpu.encoders[idx]
 
     def _parse_encoder(self, action: dict[str, Any]) -> tuple[int, int]:
         raw_name = str(action.get("encoder", "")).strip().upper()
@@ -627,6 +615,16 @@ class EmuSession:
             snapshot["image"] = image_diagnostics(self.rom)
             snapshot["firmware_warning"] = self.firmware_warning if self.legacy_hle else None
             snapshot["lcd"] = self.lcd.diagnostics()
+            snapshot["subcpu"] = {
+                "connected": self.subcpu.connected,
+                "tx_frames": self.subcpu.tx_frames,
+                "rx_frames": self.subcpu.rx_frames,
+                "encoders": list(self.subcpu.encoders),
+            }
+            snapshot["eeprom"] = {
+                "writes": self.eeprom_dev.writes,
+            }
+            snapshot["dsp"] = extract_dsp_version(self.dsp_rom)
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
@@ -733,6 +731,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
     parser.add_argument("--rom", type=Path, default=ROOT / "build/127/component1.bin")
     parser.add_argument("--ext", type=Path, default=ROOT / "build/127/component4.bin")
+    parser.add_argument("--dsp", type=Path, default=None, help="DSP SPI Flash 镜像（默认自动查找同目录 component3.bin）")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
@@ -767,19 +766,25 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     rom, ext = args.rom.read_bytes(), args.ext.read_bytes()
+    dsp_path = args.dsp
+    if dsp_path is None:
+        candidate = args.rom.parent / "component3.bin"
+        if candidate.is_file():
+            dsp_path = candidate
+    dsp_rom = dsp_path.read_bytes() if dsp_path is not None else b""
     if use_jit:
         started = time.perf_counter()
         # Only compiled traces survive. The live session starts with fresh RAM,
         # EEPROM, interrupt counters and the usual boot instruction budget.
         if args.hardware:
-            EmuSession(rom, ext, eeprom=eeprom, legacy_hle=False).handle_action({"type": "tick", "count": 600})
+            EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom, legacy_hle=False).handle_action({"type": "tick", "count": 600})
         else:
-            EmuSession(rom, ext, eeprom=eeprom).handle_action({"type": "tick", "count": 600})
+            EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
     if args.hardware:
-        session = EmuSession(rom, ext, eeprom=eeprom, legacy_hle=False)
+        session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom, legacy_hle=False)
     else:
-        session = EmuSession(rom, ext, eeprom=eeprom)
+        session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom)
     session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"

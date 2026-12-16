@@ -32,8 +32,12 @@ SSIFTDR = SSI_BASE + 0x18
 SSIFRDR = SSI_BASE + 0x1C
 SSITDMR = SSI_BASE + 0x20
 
+DMAC0_BASE = 0x00082000
 DMAC4_BASE = 0x00082100
 DMAC5_BASE = 0x00082140
+
+DAC_DADR0 = 0x00088040
+DAC_DACR = 0x00088044
 
 SSICR_TEN = 1 << 1
 SSISR_TUIRQ = 1 << 29
@@ -55,11 +59,6 @@ PCLKB_HZ = 60_000_000
 BEEP_WAVEFORM_SAMPLES = 8
 BEEP_AMPLITUDE = 0.18
 BEEP_ATTACK_MS = 2
-
-# The firmware marks its short beep/DAC playback state with this RAM byte.
-# It is 0x0C from the first CMT1 start until the same task stops the sound.
-TONE_STATE = 0x0004F13C
-TONE_STATE_ON = 0x0C
 
 
 @dataclass
@@ -143,14 +142,18 @@ class AudioSink:
         self._ssi_tdr = 0
         self._ssi_rdr = 0
         self._ssi_tdmr = 0
+        self.dmac0 = _DmaChannel()
         self._dma_tx = _DmaChannel()
         self._dma_rx = _DmaChannel()
+        self._dac_dadr0 = 0
+        self._dac_dacr = 0
 
         self._cmstr0 = 0
         self._cmt1_cmcr = 0
         self._cmt1_cmcnt = 0
         self._cmt1_cmcor = 0
         self._dmrsr0 = 0
+        self._cmt1_running = False
         self._beep_active = False
         self._beep_phase = 0.0
         self._beep_phase_inc = 0.0
@@ -190,10 +193,6 @@ class AudioSink:
             self._ssi_sr |= SSISR_TUIRQ
         speech_active = ssi_ten and self._dma_tx.enabled
 
-        # CMT1/DMAC0/DAC is the firmware's short beep path.  The beep task
-        # keeps this state byte at TONE_STATE_ON while the tone is audible.
-        if self._beep_active and self.mem.read_u8(TONE_STATE) != TONE_STATE_ON:
-            self._beep_active = False
         beep_active = self._beep_active
         if speech_active or beep_active:
             # Once sound starts, keep the host stream continuous (with
@@ -276,8 +275,13 @@ class AudioSink:
         self._bind(SSIFRDR, 4, lambda: self._ssi_rdr, lambda value: setattr(self, "_ssi_rdr", value))
         self._bind(SSITDMR, 4, lambda: self._ssi_tdmr, lambda value: setattr(self, "_ssi_tdmr", value))
 
+        self._bind_dmac(DMAC0_BASE, self.dmac0, on_change=self._update_beep_state)
         self._bind_dmac(DMAC4_BASE, self._dma_tx)
         self._bind_dmac(DMAC5_BASE, self._dma_rx)
+        self._bind(DAC_DADR0, 2, lambda: self._dac_dadr0,
+                   lambda value: setattr(self, "_dac_dadr0", value & 0xFFFF))
+        self._bind(DAC_DACR, 1, lambda: self._dac_dacr,
+                   lambda value: setattr(self, "_dac_dacr", value & 0xFF))
         if self._timers is not None and self._icu is not None:
             self._timers.on_cmt_start(1, self._on_cmt1_running_changed)
         else:
@@ -288,8 +292,7 @@ class AudioSink:
                        lambda value: setattr(self, "_cmt1_cmcnt", value & 0xFFFF))
             self._bind(CMT1_CMCOR, 2, lambda: self._cmt1_cmcor,
                        lambda value: setattr(self, "_cmt1_cmcor", value & 0xFFFF))
-            self._bind(DMRSR0, 1, lambda: self._dmrsr0,
-                       lambda value: setattr(self, "_dmrsr0", value & 0xFF))
+            self._bind(DMRSR0, 1, lambda: self._dmrsr0, self._set_dmrsr0)
 
     def _set_ssi_sr(self, value: int) -> None:
         self._ssi_sr = value & 0xFFFFFFFF
@@ -297,27 +300,46 @@ class AudioSink:
     def _set_ssi_fcr(self, value: int) -> None:
         self._ssi_fcr = value & 0xFFFFFFFF
 
-    def _on_cmt1_running_changed(self, running: bool) -> None:
-        if running:
-            if self._icu.dmrsr_value(0) == CMT1_VECTOR:
+    def _dmrsr0_value(self) -> int:
+        if self._icu is not None:
+            return self._icu.dmrsr_value(0)
+        return self._dmrsr0
+
+    def _is_beep_hardware_active(self) -> bool:
+        return (
+            self._cmt1_running
+            and self._dmrsr0_value() == CMT1_VECTOR
+            and self.dmac0.enabled
+            and self.dmac0.destination == DAC_DADR0
+            and (self.dmac0.transfer_mode & 0xC000) == 0x4000
+        )
+
+    def _update_beep_state(self) -> None:
+        active = self._is_beep_hardware_active()
+        if active and not self._beep_active:
+            if self._timers is not None:
                 cmt1 = self._timers.cmt_channel(1)
                 self._start_beep(cmcr=cmt1.cmcr, cmcor=cmt1.cmcor)
-        else:
+            else:
+                self._start_beep()
+        elif not active and self._beep_active:
             self._beep_active = False
+
+    def _on_cmt1_running_changed(self, running: bool) -> None:
+        self._cmt1_running = running
+        self._update_beep_state()
 
     def _set_cmstr0(self, value: int) -> None:
         value &= 0xFFFF
-        was_running = bool(self._cmstr0 & 0x2)
         self._cmstr0 = value
-        is_running = bool(value & 0x2)
-        if is_running and not was_running and self._dmrsr0 == CMT1_VECTOR:
-            self._start_beep()
-        elif was_running and not is_running:
-            self._beep_active = False
+        self._cmt1_running = bool(value & 0x2)
+        self._update_beep_state()
+
+    def _set_dmrsr0(self, value: int) -> None:
+        self._dmrsr0 = value & 0xFF
+        self._update_beep_state()
 
     def _start_beep(self, *, cmcr: int | None = None, cmcor: int | None = None) -> None:
-        if self.mem.read_u8(TONE_STATE) != TONE_STATE_ON:
-            return
         if cmcor is None:
             cmcor = self._cmt1_cmcor
         if not cmcor:
@@ -338,20 +360,32 @@ class AudioSink:
         self._beep_attack = max(1, int(round(BEEP_ATTACK_MS * self.rate / 1000)))
         self.beeps_played += 1
 
-    def _bind_dmac(self, base: int, channel: _DmaChannel) -> None:
+    def _bind_dmac(self, base: int, channel: _DmaChannel, *, on_change=None) -> None:
+        def _set_dest(value: int) -> None:
+            channel.destination = value & 0xFFFFFFFF
+            if on_change is not None:
+                on_change()
+
+        def _set_transfer_mode(value: int) -> None:
+            channel.transfer_mode = value & 0xFFFF
+            if on_change is not None:
+                on_change()
+
+        def _set_enabled(value: int) -> None:
+            channel.enabled = bool(value & 0x1)
+            if on_change is not None:
+                on_change()
+
         self._bind(base + 0x00, 4, lambda: channel.source,
                    lambda value: setattr(channel, "source", value & 0xFFFFFFFF))
-        self._bind(base + 0x04, 4, lambda: channel.destination,
-                   lambda value: setattr(channel, "destination", value & 0xFFFFFFFF))
+        self._bind(base + 0x04, 4, lambda: channel.destination, _set_dest)
         self._bind(base + 0x08, 4, lambda: channel.count,
                    lambda value: setattr(channel, "count", value & 0xFFFFFFFF))
-        self._bind(base + 0x10, 2, lambda: channel.transfer_mode,
-                   lambda value: setattr(channel, "transfer_mode", value & 0xFFFF))
+        self._bind(base + 0x10, 2, lambda: channel.transfer_mode, _set_transfer_mode)
         self._bind(base + 0x13, 1, lambda: 0, lambda value: None)
         self._bind(base + 0x14, 2, lambda: channel.address_mode,
                    lambda value: setattr(channel, "address_mode", value & 0xFFFF))
-        self._bind(base + 0x1C, 1, lambda: int(channel.enabled),
-                   lambda value: setattr(channel, "enabled", bool(value & 0x1)))
+        self._bind(base + 0x1C, 1, lambda: int(channel.enabled), _set_enabled)
 
     def _bind(self, base: int, width: int, get, set_) -> None:
         """Bind a big-endian register through the bus register interface."""

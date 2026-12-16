@@ -33,8 +33,14 @@ def ipr_index(vector: int) -> int:
 class Icu:
     """Renesas RX64M/RX71M Interrupt Controller Unit (ICU)."""
 
-    def __init__(self, *, on_change: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        on_change: Callable[[], None] | None = None,
+        before_ir_read: Callable[[], None] | None = None,
+    ) -> None:
         self._on_change = on_change
+        self.before_ir_read = before_ir_read
         self.ir = bytearray(256)
         self.ier = bytearray(32)
         self.ipr = bytearray(256)
@@ -127,6 +133,8 @@ class Icu:
             self.ir[idx] = 0
 
     def _read_ir(self, addr: int, width: int) -> int:
+        if self.before_ir_read is not None:
+            self.before_ir_read()
         return self._read_be(addr, width, self._read_ir_byte)
 
     def _write_ir(self, addr: int, width: int, val: int) -> None:
