@@ -27,6 +27,7 @@ from .gpio import GpioController, PORT3, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .icu import Icu
+from .lcd import LcdController
 from .memory import MemoryBus, MemoryErrorTrap
 from .rtc import CalendarClock
 from .stream import EmulatorStream
@@ -34,7 +35,6 @@ from .system import SystemController
 from .timers import TimerUnit
 
 ROOT = Path(__file__).resolve().parents[1]
-FB_BASE = 0x0000B8DC
 FB_WIDTH = 320
 FB_HEIGHT = 280
 FB_STRIDE = 0x280
@@ -211,7 +211,7 @@ class EmuSession:
         self.exec_wall_ms = 0.0
         self.status = "init"
         self._png: bytes | None = None
-        self._png_seq = -1
+        self._png_gen = -1
         self._stall_anchor: int | None = None
         self._stall_lo = 0
         self._stall_hi = 0
@@ -244,6 +244,9 @@ class EmuSession:
         self.gpio.set_default_pull(PORT3, 0xFF, True)
         self.gpio.set_default_pull(PORTG, 0xFF, True)
 
+        self.lcd = LcdController()
+        self.lcd.install(self.mem)
+
         self.rtc = CalendarClock(datetime.now())
         self.rtc.install(
             self.hooks,
@@ -272,7 +275,7 @@ class EmuSession:
         self.ticks = 0
         self.exec_wall_ms = 0.0
         self._png = None
-        self._png_seq = -1
+        self._png_gen = -1
         self._stall_anchor = None
         self._stall_lo = 0
         self._stall_hi = 0
@@ -531,36 +534,41 @@ class EmuSession:
             f"{register_text}；可能是未模拟的硬件就绪位轮询或 Hook 地址不匹配"
         )
 
+    @staticmethod
+    def _render_png_from_raw(raw: bytes) -> bytes:
+        rgb = bytearray(FB_WIDTH * FB_HEIGHT * 3)
+        pos = 0
+        for y in range(FB_HEIGHT):
+            row_off = y * FB_STRIDE
+            for x in range(FB_WIDTH):
+                p = (raw[row_off + x * 2] << 8) | raw[row_off + x * 2 + 1]
+                rgb[pos] = ((p >> 11) & 0x1F) * 255 // 31
+                rgb[pos + 1] = ((p >> 5) & 0x3F) * 255 // 63
+                rgb[pos + 2] = (p & 0x1F) * 255 // 31
+                pos += 3
+        img = Image.frombytes("RGB", (FB_WIDTH, FB_HEIGHT), bytes(rgb))
+        buf = io.BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+
     def render_png(self) -> bytes:
         with self.lock:
-            raw = self.mem.read_bytes(FB_BASE, FB_SIZE)
-            rgb = bytearray(FB_WIDTH * FB_HEIGHT * 3)
-            pos = 0
-            for y in range(FB_HEIGHT):
-                row_off = y * FB_STRIDE
-                for x in range(FB_WIDTH):
-                    p = (raw[row_off + x * 2] << 8) | raw[row_off + x * 2 + 1]
-                    rgb[pos] = ((p >> 11) & 0x1F) * 255 // 31
-                    rgb[pos + 1] = ((p >> 5) & 0x3F) * 255 // 63
-                    rgb[pos + 2] = (p & 0x1F) * 255 // 31
-                    pos += 3
-            img = Image.frombytes("RGB", (FB_WIDTH, FB_HEIGHT), bytes(rgb))
-            buf = io.BytesIO()
-            img.save(buf, format="PNG")
-            return buf.getvalue()
+            raw = self.lcd.frame_bytes()
+        return self._render_png_from_raw(raw)
 
     def frame_raw(self) -> bytes:
         """Return raw 179,200-byte big-endian RGB565 framebuffer without PNG encoding."""
         with self.lock:
-            return self.mem.read_bytes(FB_BASE, FB_SIZE)
+            return self.lcd.frame_bytes()
 
     def frame_png(self) -> bytes:
-        """同一 seq 下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
+        """同一 LCD generation 下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
         with self.lock:
-            if self._png is not None and self._png_seq == self.seq:
+            gen, raw = self.lcd.snapshot()
+            if self._png is not None and self._png_gen == gen:
                 return self._png
-            self._png = self.render_png()
-            self._png_seq = self.seq
+            self._png = self._render_png_from_raw(raw)
+            self._png_gen = gen
             return self._png
 
     def take_audio(self) -> bytes:
@@ -618,11 +626,12 @@ class EmuSession:
             snapshot["mode"] = "hle" if self.legacy_hle else "hardware"
             snapshot["image"] = image_diagnostics(self.rom)
             snapshot["firmware_warning"] = self.firmware_warning if self.legacy_hle else None
+            snapshot["lcd"] = self.lcd.diagnostics()
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
-            fb = self.mem.read_bytes(FB_BASE, FB_SIZE)
+            gen, fb = self.lcd.snapshot()
             return {
                 "seq": self.seq,
                 "pc": f"{self.cpu.pc:08X}",
@@ -644,6 +653,7 @@ class EmuSession:
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": len(fb) - fb.count(0),
                 "fb_total": FB_SIZE,
+                "lcd_generation": gen,
                 "eeprom_writes": self.eeprom_writes,
                 "audio_rate": self.audio.rate,
                 "audio_channels": AUDIO_CHANNELS,
