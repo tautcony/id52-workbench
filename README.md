@@ -44,25 +44,34 @@ uv run --locked id52 build --verify
 ```sh
 ./emu.sh --icf 52_JPN_250909.icf \
   --rom build/zh/menu/component1.patched.bin \
+  --dsp build/zh/menu/component3.bin \
   --ext build/zh/menu/component4.patched.bin
 ```
 
-如果只想体验或调试**原厂固件**，可先解包生成默认镜像再启动模拟器：
+如果只想体验或调试**原厂固件**，可先解包固件镜像再显式指定 `--rom`、`--dsp`、`--ext` 启动模拟器：
 
 ```sh
 uv run --locked id52 unpack 52E127.dat build/127
-./emu.sh --icf 52_JPN_250909.icf
+./emu.sh --icf 52_JPN_250909.icf \
+  --rom build/127/component1.bin \
+  --dsp build/127/component3.bin \
+  --ext build/127/component4.bin
 ```
 
-`--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件，建议使用副本。省略两者时仅使用内存。
+虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/evidence/p5-hardware-boot.md)。
+
+`--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件。
 
 ```sh
 uv run --locked id52 icf 52_JPN_250909.icf build/eeprom.bin
-./emu.sh --eeprom build/eeprom.bin
+./emu.sh --eeprom build/eeprom.bin \
+  --rom build/127/component1.bin \
+  --dsp build/127/component3.bin \
+  --ext build/127/component4.bin
 uv run --locked id52 icf build/eeprom.bin build/export.icf
 ```
 
-转换命令按扩展名判断方向，拒绝覆盖已有文件。BIN 为 256 KiB，空缺处填充 `0xFF`。导出使用日版样例的固定文件头，重新计算 `#CD`，不保留自定义注释。若 `0x3EA40` 起有非 `0xFF` 数据，导出完整 EEPROM 以便无损回读，这种扩展文件未验证真机兼容性。
+转换命令按扩展名判断方向，拒绝覆盖已有文件。BIN 为 256 KiB，空缺处填充 `0xFF`。导出使重新计算 `#CD`，不保留自定义注释。
 
 > **运行环境说明**：`./emu.sh` 默认调用 **PyPy 3.11** 运行 `id52-emu`。可通过 `--python 3.12` 切换为 CPython，更多参数见 `./emu.sh --help`。
 

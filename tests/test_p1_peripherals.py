@@ -504,26 +504,6 @@ class SubCpuHandshakeFixture:
         self.data_edges.append((self.session.cpu.steps, old, new))
 
 
-class _Boot122Phase1Session(EmuSession):
-    """EmuSession with a minimal test-only hook on 0x0007D348 (Phase 4 SPI flash check).
-
-    In Phase 1, the external SPI flash state machine (Phase 4) is not yet modeled,
-    so 0x0007D348 would otherwise fail its flash status check and trigger SWRR
-    before cold boot reaches the Sub-CPU handshake at 0xFFE96DFF.
-    """
-
-    def _reset(self) -> None:
-        orig_run_steps = self._run_steps
-
-        def _first_run_steps(count: int) -> None:
-            self.hooks.register(0x0007D348, lambda c, m: self.hooks.ret(c, m, 0))
-            self._run_steps = orig_run_steps
-            return orig_run_steps(count)
-
-        self._run_steps = _first_run_steps  # type: ignore[method-assign]
-        super()._reset()
-
-
 @unittest.skipUnless(
     (BUILD_DIR / "122" / "component1.bin").exists(),
     "build/122/component1.bin not available",
@@ -540,8 +520,8 @@ class SubCpuHandshakeExitTests(unittest.TestCase):
         *,
         ack_on_req: bool,
         max_chunks: int = 50,
-    ) -> tuple[_Boot122Phase1Session, SubCpuHandshakeFixture, dict[str, int]]:
-        session = _Boot122Phase1Session(self.rom, self.ext, legacy_hle=False)
+    ) -> tuple[EmuSession, SubCpuHandshakeFixture, dict[str, int]]:
+        session = EmuSession(self.rom, self.ext)
         session.subcpu.connected = False
         fixture = SubCpuHandshakeFixture(session, ack_on_req=ack_on_req)
         result: dict[str, int] = {}

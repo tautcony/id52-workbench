@@ -219,6 +219,8 @@ RX CPU Core ──► MemoryBus（区间路由、大端子字访问、访问 PC 
 
 ### Phase 5：全版本回归与清理
 
+本轮使用已运行的 `52_eeprom.bin` 和五版原厂组件。具体接线、验证范围及模型限制见 [Phase 5 取证](evidence/p5-hardware-boot.md)。
+
 - 新增 5 版本自动化回归测试（`build/122`、`build/123`、`build/125`、`build/126`、`build/127`）：
   - 全版本冷启动至待机界面，LCD 虚拟 GRAM 非空、无 DSP/NOR 版本错误弹窗、无未建模 MMIO 轮询告警；
   - 按键（MENU / UP / DOWN / ENT / BACK）与旋钮（DIAL / VOL）可驱动画面变化；

@@ -52,8 +52,8 @@
 ### 2.3 纯硬件蜂鸣器触发（`emu/audio.py`）
 - 移除 `TONE_STATE = 0x0004F13C` 固件 RAM 依赖，改为绑定 `DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），按纯硬件条件触发：`CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000`（停止时固件切为 `0x1101` 单次排空模式）。
 
-## 3. 当前遗留过渡 Hook（Phase 5 清理清单）
-原始 20 个函数 Hook 中已移除 **12 个**（含全部延迟、EEPROM、Sub-CPU、RTC、DSP 与 SPI 延迟 Hook），当前仅余 8 个过渡 Hook 留待 Phase 5 收口：
+## 3. Phase 4 结束时的过渡 Hook（已在 [Phase 5](p5-hardware-boot.md) 移除）
+原始 20 个函数 Hook 中已移除 **12 个**（含全部延迟、EEPROM、Sub-CPU、RTC、DSP 与 SPI 延迟 Hook），当时保留以下 8 个过渡 Hook：
 - `0x0007D348`（早启动内部双 Bank 闪存检查 / `SWRR`）；
 - `0xFFE97095`、`0xFFE9755C`、`0xFFE975CA`、`0xFFEB6DF7`（Sub-CPU RX 门控与初始化就绪标志）；
 - `0xFFEBB695`、`0xFFEBB2D9`、`0xFFE6D40A`（前面板/侧键扫描与开机自动 `K1_4` 脉冲注入）。

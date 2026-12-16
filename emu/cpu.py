@@ -44,26 +44,14 @@ PSW_I = 1 << 16
 PSW_U = 1 << 17
 PSW_PM = 1 << 20
 
-# Tight guest loops that are safe to fast-forward without polling MMIO.
-_STARTUP_WAIT_PC = 0xFFE8A56F
+# MOVU.W [R14], R15 / CMP #375, R15 / BLTU back to the load.
 _STARTUP_WAIT_CODE = bytes.fromhex("5cef760f770123fa")
-_STARTUP_WAIT_PCS = (0xFFE8A56F, 0xFFE8A571, 0xFFE8A575)
-_DISPLAY_BLIT_PC = 0xFFF14222
-_DISPLAY_BLIT_CODE = bytes.fromhex("5f435f7247232414ef526c137612800262144be24b32d02f2ee8")
-_DISPLAY_BLIT_PCS = (
-    0xFFF14222, 0xFFF14224, 0xFFF14226, 0xFFF14228, 0xFFF1422A, 0xFFF1422C,
-    0xFFF1422E, 0xFFF14232, 0xFFF14234, 0xFFF14236, 0xFFF14238, 0xFFF1423A,
-)
-_BYTE_COMPARE_PC = 0xFFF8BB0E
+_STARTUP_WAIT_OFFSETS = (0, 2, 6)
+# Compare successive bytes from R1 and R2, with R14 counting up to R3.
 _BYTE_COMPARE_CODE = bytes.fromhex("473e220efd382f621efd381547f520f2")
-_BYTE_COMPARE_PCS = (
-    0xFFF8BB0E, 0xFFF8BB10, 0xFFF8BB12, 0xFFF8BB15, 0xFFF8BB17, 0xFFF8BB1A, 0xFFF8BB1C,
-)
+_BYTE_COMPARE_OFFSETS = (0, 2, 4, 7, 9, 12, 14)
 
-# Fixed-PC execution fast paths. Phase 0 keeps a per-instance disable switch;
-# polling and display batching skip device side effects and are disabled by
-# default. Set ID52_EMU_DISABLED_FAST_PATHS=1/all to disable every fast path,
-# or pass an explicit iterable to RxCpu.
+# Keep the legacy switch names for callers with existing configurations.
 FAST_PATH_NAMES = ("startup_wait", "display_blit", "byte_compare", "poll")
 DEFAULT_DISABLED_FAST_PATHS = frozenset(("poll", "display_blit"))
 
@@ -95,6 +83,8 @@ class RxCpu:
         if unknown:
             raise ValueError(f"Unknown fast path names: {sorted(unknown)}")
         self.disabled_fast_paths = set(disabled_fast_paths)
+        self._wait_loop_pcs = self._find_rom_pattern(_STARTUP_WAIT_CODE)
+        self._compare_loop_pcs = self._find_rom_pattern(_BYTE_COMPARE_CODE)
         self.r = [0] * 16  # r[0] is SP (ISP or USP)
         self.pc = 0
         self.psw = 0
@@ -333,73 +323,45 @@ class RxCpu:
 
     # -- Main execution loop --------------------------------------------------
 
-    def _loop_is_clear(self, pcs: tuple[int, ...]) -> bool:
+    def _find_rom_pattern(self, pattern: bytes) -> set[int]:
+        code = self.mem.code
+        pcs = set()
+        offset = code.find(pattern)
+        while offset >= 0:
+            pcs.add(self.mem.ROM_BASE + offset)
+            offset = code.find(pattern, offset + 1)
+        return pcs
+
+    def _loop_is_clear(self, pc: int, offsets: tuple[int, ...]) -> bool:
         breakpoints = self.breakpoints
         hooks = self.hooks._hooks
-        for addr in pcs:
+        for offset in offsets:
+            addr = pc + offset
             if addr in breakpoints or addr in hooks:
                 return False
         return True
 
-    def _batch_startup_wait(self, remaining: int) -> int:
+    def _batch_startup_wait(self, pc: int, remaining: int) -> int:
         mem = self.mem
-        if not mem.code.startswith(_STARTUP_WAIT_CODE, _STARTUP_WAIT_PC - mem.ROM_BASE):
+        if not self._loop_is_clear(pc, _STARTUP_WAIT_OFFSETS):
             return 0
-        if self.r[14] != 0x44FB8 or not self._loop_is_clear(_STARTUP_WAIT_PCS):
+        # A writable backing buffer identifies RAM and excludes device reads.
+        buf, offset = mem._resolve(self.r[14], 2, write=True)
+        if buf is None:
             return 0
-        value = mem.read_u16(0x44FB8)
+        value = (buf[offset] << 8) | buf[offset + 1]
         if value >= 375:
             return 0
-        # The loop has no side effects while the timer is below 375. Consume the
-        # remaining instruction budget in one step and keep the exact PC phase.
-        phase = remaining % 3
         self.r[15] = value
         self._sub32(value, 375)
-        self.pc = _STARTUP_WAIT_PC + (0, 2, 6)[phase]
+        self.pc = pc + _STARTUP_WAIT_OFFSETS[remaining % 3]
+        mem.current_pc = pc + _STARTUP_WAIT_OFFSETS[(remaining - 1) % 3]
         self.steps += remaining
         return remaining
 
-    def _batch_display_blit(self, remaining: int) -> int:
+    def _batch_byte_compare(self, pc: int, remaining: int) -> int:
         mem = self.mem
-        if not mem.code.startswith(_DISPLAY_BLIT_CODE, _DISPLAY_BLIT_PC - mem.ROM_BASE):
-            return 0
-        if not self._loop_is_clear(_DISPLAY_BLIT_PCS):
-            return 0
-        r = self.r
-        if r[14] != 0xB8DC or r[15] != 0x601FFFE:
-            return 0
-        x = r[4] & 0xFFFF
-        x_end = r[7] & 0xFFFF
-        y = r[5] & 0xFFFF
-        if r[5] != y or x > x_end or x_end >= 320 or y >= 280:
-            return 0
-        pixels = x_end - x + 1
-        finish = remaining >= pixels * 12 + 4
-        count = pixels if finish else min(pixels, remaining // 12)
-        if count <= 0:
-            return 0
-        r[4] = (r[4] + count) & 0xFFFFFFFF
-        if finish:
-            r[3] = r[4] & 0xFFFF
-            r[2] = r[7] & 0xFFFF
-            self._sub32(r[3], r[2])
-            self.pc = 0xFFF1423C
-            skipped = pixels * 12 + 4
-        else:
-            last_x = (x + count - 1) & 0xFFFF
-            r[3] = (last_x << 1) & 0xFFFFFFFF
-            r[2] = (r[5] * 0x280) & 0xFFFFFFFF
-            r[2] = self._add32(r[2], r[14])
-            r[2] = self._add32(r[2], r[3])
-            skipped = count * 12
-        self.steps += skipped
-        return skipped
-
-    def _batch_byte_compare(self, remaining: int) -> int:
-        mem = self.mem
-        if not mem.code.startswith(_BYTE_COMPARE_CODE, _BYTE_COMPARE_PC - mem.ROM_BASE):
-            return 0
-        if not self._loop_is_clear(_BYTE_COMPARE_PCS):
+        if not self._loop_is_clear(pc, _BYTE_COMPARE_OFFSETS):
             return 0
         r = self.r
         r14 = r[14] & 0xFFFFFFFF
@@ -433,7 +395,8 @@ class RxCpu:
             r[15] = s1[mismatch]
             r[5] = s2[mismatch]
             self._sub32(r[5], r[15])
-            self.pc = 0xFFF8BB1E
+            self.pc = (pc + len(_BYTE_COMPARE_CODE)) & 0xFFFFFFFF
+            mem.current_pc = pc + _BYTE_COMPARE_OFFSETS[-1]
             skipped = consumed * 7
         elif compare == total and remaining >= total * 7 + 2:
             r[1] = (r1 + total) & 0xFFFFFFFF
@@ -442,7 +405,8 @@ class RxCpu:
             r[15] = s1[total - 1]
             r[5] = s2[total - 1]
             self._sub32(r[14], r3)
-            self.pc = 0xFFF8BB1E
+            self.pc = (pc + len(_BYTE_COMPARE_CODE)) & 0xFFFFFFFF
+            mem.current_pc = pc + _BYTE_COMPARE_OFFSETS[1]
             skipped = total * 7 + 2
         else:
             r[1] = (r1 + compare) & 0xFFFFFFFF
@@ -451,30 +415,11 @@ class RxCpu:
             r[15] = s1[compare - 1]
             r[5] = s2[compare - 1]
             self._sub32(0, 0)
-            self.pc = _BYTE_COMPARE_PC
+            self.pc = pc
+            mem.current_pc = pc + _BYTE_COMPARE_OFFSETS[-1]
             skipped = compare * 7
         self.steps += skipped
         return skipped
-
-    def _batch_poll(self, remaining: int) -> int:
-        # MOV.L 16[R6], R2 / BTST #16, R2 / BEQ.B -4. Only unhandled
-        # MMIO reads are guaranteed to return zero without side effects.
-        mem = self.mem
-        addr = (self.r[6] + 16) & 0xFFFFFFFF
-        if not (mem.MMIO_BASE <= addr < mem.MMIO_BASE + mem.MMIO_SIZE) or mem.is_mmio_bound(addr):
-            return 0
-        offset = 0xFFED7EEC - mem.ROM_BASE
-        if mem.code[offset : offset + 6] != b"\xa9\x62\x7d\x02\x20\xfc":
-            return 0
-        for pc in (0xFFED7EEC, 0xFFED7EEE, 0xFFED7EF0):
-            if pc in self.breakpoints or pc in self.hooks._hooks:
-                return 0
-        # Whole iterations leave PC unchanged. Run any tail normally.
-        count = remaining - remaining % 3
-        self.r[2] = 0
-        self.psw = (self.psw & ~PSW_C) | PSW_Z
-        self.steps += count
-        return count
 
     def run(self, max_steps: int = 1_000_000) -> str:
         """Execute until breakpoint, RTS to sentinel, or ``max_steps``."""
@@ -492,23 +437,13 @@ class RxCpu:
             mem.access_origin = "cpu"
             if breakpoints and pc in breakpoints:
                 return "breakpoint"
-            if pc == 0xFFED7EEC and "poll" not in disabled and remaining >= 3:
-                skipped = self._batch_poll(remaining)
+            if pc in self._wait_loop_pcs and "startup_wait" not in disabled and remaining >= 3:
+                skipped = self._batch_startup_wait(pc, remaining)
                 if skipped:
                     remaining -= skipped
                     continue
-            if pc == _STARTUP_WAIT_PC and "startup_wait" not in disabled and remaining >= 3:
-                skipped = self._batch_startup_wait(remaining)
-                if skipped:
-                    remaining -= skipped
-                    continue
-            if pc == _DISPLAY_BLIT_PC and "display_blit" not in disabled and remaining >= 12:
-                skipped = self._batch_display_blit(remaining)
-                if skipped:
-                    remaining -= skipped
-                    continue
-            if pc == _BYTE_COMPARE_PC and "byte_compare" not in disabled and remaining >= 7:
-                skipped = self._batch_byte_compare(remaining)
+            if pc in self._compare_loop_pcs and "byte_compare" not in disabled and remaining >= 7:
+                skipped = self._batch_byte_compare(pc, remaining)
                 if skipped:
                     remaining -= skipped
                     continue
@@ -538,9 +473,7 @@ class RxCpu:
             op = mem.fetch_u8(pc)
         self.steps += 1
 
-        # The current ID-52 idle-loop profile is dominated by these three
-        # opcodes (BEQ.B, BTST #imm5, and MOV.L dsp5[Rn], Rm). Keep direct
-        # fast paths here so they avoid walking the general decoder below.
+        # Decode common polling-loop instructions before the general decoder.
         if op == 0x20:  # BEQ.B disp8
             disp = _s8(self._f8(pc + 1))
             self.pc = ((pc + disp) if self.psw & PSW_Z else (pc + 2)) & 0xFFFFFFFF
@@ -1386,7 +1319,6 @@ class RxCpu:
         # Actually in RX:
         # 0xC0..0xCF: 1100 lds[1:0] ldd[1:0]? No:
         # 0xC0..0xCF = sz=0 (.B), 0xD0..0xDF = sz=1 (.W), 0xE0..0xEF = sz=2 (.L)!
-        # Wait: let's check `draw_text` (`0xFFF121D7`):
         # `6e 6a` (PUSHM R6-R10)
         # `ed 0a 08` -> `0xED` is `1110 1101` (`sz=2 (.L)`, `op[3:0]=0xD` -> `1101`)!
         # That's `MOV.L 0x20[R0], R10` (`ed 0a 08` -> `b1=0x0a` (`rs=0, rd=10`), `dsp8=0x08` -> `8*4=0x20`)!

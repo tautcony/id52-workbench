@@ -7,7 +7,6 @@ from datetime import datetime, timedelta
 from enum import IntEnum
 
 from .gpio import PORT6, PORT7, GpioController
-from .hooks import HookManager
 from .memory import MemoryBus
 
 SCL_PORT = PORT7
@@ -149,15 +148,12 @@ class CalendarClock:
 
     def install(
         self,
-        hooks: HookManager | None = None,
         mem: MemoryBus | None = None,
         ticks: Callable[[], int] | None = None,
         *,
         icu=None,
         gpio: GpioController | None = None,
-        install_hooks: bool = False,
     ) -> None:
-        del hooks, install_hooks
         if ticks is not None:
             self._ticks = ticks
         if icu is not None:

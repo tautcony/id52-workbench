@@ -9,8 +9,9 @@ const AUDIO_WORKLET_SOURCE = `
 class PcmPlayerProcessor extends AudioWorkletProcessor {
   constructor() {
     super()
-    this.capacity = Math.max(4096, Math.round(sampleRate * 0.5))
-    this.prebuffer = Math.round(sampleRate * 0.1)
+    this.capacity = Math.max(8192, Math.round(sampleRate * 2.0))
+    this.prebuffer = Math.round(sampleRate * 0.25)
+    this.idleTimeout = 0.18
     this.left = new Float32Array(this.capacity)
     this.right = new Float32Array(this.capacity)
     this.readIndex = 0
@@ -55,7 +56,7 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
         this.started = true
       } else {
         this.idleBlocks++
-        if (this.count > 0 && this.idleBlocks * need / sampleRate >= 0.06) {
+        if (this.count > 0 && this.idleBlocks * need / sampleRate >= this.idleTimeout) {
           this.started = true
         } else {
           for (let i = 0; i < need; i++) {
@@ -76,6 +77,10 @@ class PcmPlayerProcessor extends AudioWorkletProcessor {
     for (let i = filled; i < need; i++) {
       left[i] = 0
       right[i] = 0
+    }
+    if (this.count === 0) {
+      this.started = false
+      this.idleBlocks = 0
     }
     return true
   }
