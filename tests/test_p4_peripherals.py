@@ -1,0 +1,272 @@
+"""Phase 4 peripheral unit and end-to-end tests: SPI Flash (DSP), KeypadMatrix, S12AD."""
+
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+from emu.adc import (
+    ADCSR_ADST_BIT,
+    ADDR_BASE_OFFSET,
+    DEFAULT_CHANNEL_VALUE,
+    S12AD0_BASE,
+    S12AD1_BASE,
+    S12AdController,
+)
+from emu.gpio import GpioController, PORT1, PORT3, PORTC, PORTJ
+from emu.keypad import (
+    COL0_BIT,
+    COL1_BIT,
+    COL2_BIT,
+    KeypadMatrix,
+    PIN_PTT,
+    PIN_SQL,
+    PIN_SR_CLK,
+    PIN_SR_DATA,
+    PIN_SR_LATCH,
+)
+from emu.memory import MemoryBus
+from emu.spiflash import (
+    DSP_VERSION_OFFSET_BACKUP,
+    DSP_VERSION_OFFSET_PRIMARY,
+    SCIFA10_FRDR,
+    SCIFA10_FSR,
+    SCIFA10_FTDR,
+    SCIFA10_SCR,
+    SPI_FLASH_SIZE,
+    ScifaSpiFlash,
+    extract_dsp_version,
+)
+from emu.subcpu import SubCpuDevice
+from emu.ui_server import EmuSession, load_eeprom_file
+
+ROOT = Path(__file__).resolve().parents[1]
+BUILD_DIR = ROOT / "build"
+ICF_PATH = ROOT / "52_JPN_250909.icf"
+
+
+def _shift_out_16(mem: MemoryBus, value: int) -> None:
+    """Shift a 16-bit row mask MSB-first into PORTC.bit6/bit5 and latch on PORTJ.bit3."""
+    pdr_base = 0x0008C000
+    podr_base = 0x0008C020
+    mem.write_u8(pdr_base + PORTC, (1 << PIN_SR_CLK) | (1 << PIN_SR_DATA))
+    mem.write_u8(pdr_base + PORTJ, 1 << PIN_SR_LATCH)
+    mem.write_u8(podr_base + PORTJ, 0)
+    for bit in range(15, -1, -1):
+        data_bit = (value >> bit) & 1
+        base = (1 << PIN_SR_DATA) if data_bit else 0
+        mem.write_u8(podr_base + PORTC, base)
+        mem.write_u8(podr_base + PORTC, base | (1 << PIN_SR_CLK))
+        mem.write_u8(podr_base + PORTC, base)
+    mem.write_u8(podr_base + PORTJ, 1 << PIN_SR_LATCH)
+    mem.write_u8(podr_base + PORTJ, 0)
+
+
+class SpiFlashDspTests(unittest.TestCase):
+    def test_extract_dsp_version_all_builds(self) -> None:
+        builds = ["122", "123", "125", "126", "127"]
+        found = 0
+        versions: dict[str, str] = {}
+        for tag in builds:
+            path = BUILD_DIR / tag / "component3.bin"
+            if not path.is_file():
+                continue
+            found += 1
+            info = extract_dsp_version(path.read_bytes())
+            self.assertTrue(info["valid"], f"build/{tag}: {info}")
+            self.assertTrue(info["consistent"], f"build/{tag}: {info}")
+            self.assertEqual(info["size"], SPI_FLASH_SIZE)
+            self.assertEqual(info["warnings"], [])
+            self.assertIsNotNone(info["version"])
+            self.assertEqual(info["at_10020"], info["at_3ffee"])
+            versions[tag] = info["version"]
+        if found == 0:
+            self.skipTest("No build/*/component3.bin images present")
+        if "127" in versions:
+            self.assertEqual(versions["127"], "3.61-000")
+        if "122" in versions:
+            self.assertEqual(versions["122"], "3.41-000")
+
+    def test_extract_dsp_version_diagnostics(self) -> None:
+        empty = extract_dsp_version(b"")
+        self.assertFalse(empty["valid"])
+        self.assertFalse(empty["consistent"])
+        self.assertTrue(empty["warnings"])
+
+        truncated = extract_dsp_version(b"\xFF" * 0x20000)
+        self.assertFalse(truncated["valid"])
+        self.assertTrue(any("size mismatch" in w for w in truncated["warnings"]))
+
+        # Mismatched primary vs backup version
+        img = bytearray([0xFF] * SPI_FLASH_SIZE)
+        v1 = b"".join(bytes([0, ord(c)]) for c in "3.61-000")
+        v2 = b"".join(bytes([0, ord(c)]) for c in "3.41-000")
+        img[DSP_VERSION_OFFSET_PRIMARY : DSP_VERSION_OFFSET_PRIMARY + 16] = v1
+        img[DSP_VERSION_OFFSET_BACKUP : DSP_VERSION_OFFSET_BACKUP + 16] = v2
+        mismatch = extract_dsp_version(img)
+        self.assertFalse(mismatch["valid"])
+        self.assertFalse(mismatch["consistent"])
+        self.assertEqual(mismatch["at_10020"], "3.61-000")
+        self.assertEqual(mismatch["at_3ffee"], "3.41-000")
+        self.assertTrue(any("mismatch" in w for w in mismatch["warnings"]))
+
+    def test_scifa10_reset_status_and_read_3ffee(self) -> None:
+        img = bytearray([0xFF] * SPI_FLASH_SIZE)
+        expected = b"".join(bytes([0, ord(c)]) for c in "3.61-000")
+        img[DSP_VERSION_OFFSET_BACKUP : DSP_VERSION_OFFSET_BACKUP + 16] = expected
+
+        mem = MemoryBus(b"\x00" * 0x100, b"\x00" * 0x100)
+        gpio = GpioController()
+        gpio.install(mem)
+        mem.write_u8(0x0008C000 + PORT1, 1 << 6)
+        mem.write_u8(0x0008C020 + PORT1, 1 << 6)  # CS# high (inactive)
+
+        flash = ScifaSpiFlash(bytes(img))
+        flash.install(mem, gpio)
+        mem.write_u16(SCIFA10_SCR, 0x0030)  # TE | RE
+
+        def xfer(tx_bytes: list[int]) -> bytes:
+            mem.write_u8(0x0008C020 + PORT1, 0)  # CS# low
+            rx = bytearray()
+            for b in tx_bytes:
+                mem.write_u8(SCIFA10_FTDR, b)
+                fsr = mem.read_u16(SCIFA10_FSR)
+                self.assertTrue(fsr & 0x0002, "RDF should be set after TX")
+                rx.append(mem.read_u8(SCIFA10_FRDR))
+            mem.write_u8(0x0008C020 + PORT1, 1 << 6)  # CS# high
+            return bytes(rx)
+
+        # 0x66 Enable Reset, 0x99 Reset
+        xfer([0x66])
+        xfer([0x99])
+
+        # 0x05 Read Status Register -> 0x00 (ready, not busy)
+        rdsr = xfer([0x05, 0xFF])
+        self.assertEqual(rdsr[1], 0x00)
+
+        # 0x03 Read Data at 0x03FFEE (16 bytes)
+        cmd = [0x03, 0x03, 0xFF, 0xEE] + [0xFF] * 16
+        resp = xfer(cmd)
+        self.assertEqual(resp[4:], expected)
+
+
+class KeypadAndAdcTests(unittest.TestCase):
+    def test_keypad_side_keys_and_shift_register_matrix(self) -> None:
+        mem = MemoryBus(b"\x00" * 0x100, b"\x00" * 0x100)
+        gpio = GpioController()
+        gpio.install(mem)
+        subcpu = SubCpuDevice()
+        subcpu.install(gpio)
+        keypad = KeypadMatrix()
+        keypad.install(gpio, subcpu)
+
+        # Idle: PORT3 side keys HIGH, Sub-CPU key_columns 0xFF
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 1)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
+        self.assertEqual(subcpu.key_columns, 0xFF)
+        self.assertEqual(subcpu.build_status_payload()[50], 0xFF)
+
+        # Press PTT (PORT3.bit1) and SQL (PORT3.bit5)
+        keypad.press("PTT")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 0)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
+        keypad.press("SQL")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 0)
+        keypad.release("PTT")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 1)
+        keypad.release("SQL")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
+
+        # Matrix key: K1_4 (row 1 = bit 1 active LOW, COL2_BIT = 0x10)
+        keypad.press("K1_4")
+        # Row 1 not active yet -> columns still 0xFF
+        _shift_out_16(mem, 0xFFFF)
+        self.assertEqual(subcpu.key_columns, 0xFF)
+
+        # Drive row 1 LOW (~(1 << 1) & 0xFFFF)
+        _shift_out_16(mem, (~(1 << 1)) & 0xFFFF)
+        self.assertEqual(subcpu.key_columns, 0xFF & ~COL2_BIT)
+        self.assertEqual(subcpu.build_status_payload()[50], 0xFF & ~COL2_BIT)
+
+        # Drive row 2 LOW while K1_4 is held -> COL2 should return HIGH
+        _shift_out_16(mem, (~(1 << 2)) & 0xFFFF)
+        self.assertEqual(subcpu.key_columns, 0xFF)
+
+        # Press K2_1 (row 2, COL0) and K2_2 (row 2, COL1) simultaneously
+        keypad.press("K2_1")
+        keypad.press("K2_2")
+        self.assertEqual(subcpu.key_columns, 0xFF & ~(COL0_BIT | COL1_BIT))
+
+        keypad.reset()
+        self.assertEqual(subcpu.key_columns, 0xFF)
+
+    def test_s12ad_adst_auto_clear_and_channels(self) -> None:
+        mem = MemoryBus(b"\x00" * 0x100, b"\x00" * 0x100)
+        adc = S12AdController()
+        adc.install(mem)
+
+        # Default channel reading
+        self.assertEqual(mem.read_u16(S12AD0_BASE + ADDR_BASE_OFFSET), DEFAULT_CHANNEL_VALUE)
+        self.assertEqual(mem.read_u16(S12AD1_BASE + ADDR_BASE_OFFSET + 4), DEFAULT_CHANNEL_VALUE)
+
+        # Configure custom channel values
+        adc.set_channel(0, 3, 0x0A55)
+        adc.set_channel(1, 7, 0x0321)
+        self.assertEqual(mem.read_u16(S12AD0_BASE + ADDR_BASE_OFFSET + 3 * 2), 0x0A55)
+        self.assertEqual(mem.read_u16(S12AD1_BASE + ADDR_BASE_OFFSET + 7 * 2), 0x0321)
+
+        # Writing ADST=1 increments conversions and auto-clears ADST
+        mem.write_u8(S12AD0_BASE, ADCSR_ADST_BIT | 0x10)
+        self.assertEqual(adc.conversions, 1)
+        self.assertEqual(mem.read_u8(S12AD0_BASE), 0x10)
+
+        mem.write_u16(S12AD1_BASE, (ADCSR_ADST_BIT << 8) | 0x0040)
+        self.assertEqual(adc.conversions, 2)
+        self.assertEqual(mem.read_u16(S12AD1_BASE), 0x0040)
+
+
+class EndToEndHardwareDspTests(unittest.TestCase):
+    def setUp(self) -> None:
+        rom_path = BUILD_DIR / "127" / "component1.bin"
+        ext_path = BUILD_DIR / "127" / "component4.bin"
+        dsp_127_path = BUILD_DIR / "127" / "component3.bin"
+        if not (rom_path.is_file() and ext_path.is_file() and dsp_127_path.is_file() and ICF_PATH.is_file()):
+            self.skipTest("build/127 firmware images or 52_JPN_250909.icf not available")
+        self.rom = rom_path.read_bytes()
+        self.ext = ext_path.read_bytes()
+        self.dsp_127 = dsp_127_path.read_bytes()
+        self.eeprom = load_eeprom_file(ICF_PATH)
+
+    def test_build_127_native_dsp_version_without_hook(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        self.assertNotIn(0xFFEAD7C2, session.hooks._hooks)
+        self.assertNotIn(0xFFE8F346, session.hooks._hooks)
+        session._advance_ticks(600)
+
+        dsp_ver = session.mem.read_bytes(0x4BD50, 9)
+        err_flags = session.mem.read_bytes(0xAF31, 4)
+        self.assertEqual(dsp_ver, b"3.61-000\x00")
+        self.assertEqual(err_flags, b"\x00\x00\x00\x00")
+        diag = session.device_diagnostics()
+        self.assertTrue(diag["dsp"]["valid"])
+        self.assertEqual(diag["dsp"]["version"], "3.61-000")
+
+    def test_build_127_with_mismatched_122_dsp_reads_real_version(self) -> None:
+        dsp_122_path = BUILD_DIR / "122" / "component3.bin"
+        if not dsp_122_path.is_file():
+            self.skipTest("build/122/component3.bin not available")
+        dsp_122 = dsp_122_path.read_bytes()
+
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=dsp_122)
+        self.assertNotIn(0xFFEAD7C2, session.hooks._hooks)
+        session._advance_ticks(600)
+
+        # Must read the actual 1.22 DSP version from SPI flash, NOT patched to 3.61-000
+        dsp_ver = session.mem.read_bytes(0x4BD50, 9)
+        self.assertEqual(dsp_ver, b"3.41-000\x00")
+        diag = session.device_diagnostics()
+        self.assertEqual(diag["dsp"]["version"], "3.41-000")
+
+
+if __name__ == "__main__":
+    unittest.main()

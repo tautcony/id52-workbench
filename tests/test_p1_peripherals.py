@@ -542,6 +542,7 @@ class SubCpuHandshakeExitTests(unittest.TestCase):
         max_chunks: int = 50,
     ) -> tuple[_Boot122Phase1Session, SubCpuHandshakeFixture, dict[str, int]]:
         session = _Boot122Phase1Session(self.rom, self.ext, legacy_hle=False)
+        session.subcpu.connected = False
         fixture = SubCpuHandshakeFixture(session, ack_on_req=ack_on_req)
         result: dict[str, int] = {}
 

@@ -85,11 +85,13 @@ class AudioSinkTests(unittest.TestCase):
         self.assertFalse(self.mem.read_u32(0x8A510) & 0x10000)
 
     def start_cmt_beep(self, period: int = 0xBC) -> None:
-        self.mem.write_u8(0x4F13C, 0x0C)
-        self.mem.write_u16(0x88008, 0x00C1)  # CMT1 CMIE=1, PCLKB/32
+        self.mem.write_u32(0x82004, 0x88040)  # DMAC0 DMDAR = DAC DADR0
+        self.mem.write_u16(0x82010, 0x5101)   # DMAC0 DMTMD = repeat mode
+        self.mem.write_u8(0x8201C, 1)         # DMAC0 DMCNT.DTE = 1
+        self.mem.write_u16(0x88008, 0x00C1)   # CMT1 CMIE=1, PCLKB/32
         self.mem.write_u16(0x8800C, period)
-        self.mem.write_u8(0x87400, 29)  # DMAC0 triggered by CMT1 CMI1
-        self.mem.write_u8(0x88001, 0x02)  # start CMT1
+        self.mem.write_u8(0x87400, 29)        # DMAC0 triggered by CMT1 CMI1
+        self.mem.write_u8(0x88001, 0x02)      # start CMT1
 
     def test_cmt1_beep_is_mixed_without_the_ssi_stream(self) -> None:
         self.start_cmt_beep()
@@ -100,16 +102,18 @@ class AudioSinkTests(unittest.TestCase):
         self.assertEqual(len(pcm), 8 * 4)
         self.assertGreater(sum(abs(struct.unpack_from("<h", pcm, i)[0]) for i in range(0, len(pcm), 4)), 0)
 
-    def test_tone_state_ends_the_beep(self) -> None:
+    def test_dmac0_mode_switch_ends_the_beep(self) -> None:
         self.start_cmt_beep()
         self.sink.tick()
         self.assertEqual(len(self.sink.take()), 8 * 4)
-        self.mem.write_u8(0x4F13C, 0x0D)
+        self.mem.write_u16(0x82010, 0x1101)   # DMAC0 DMTMD = normal/drain mode
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"\0" * (8 * 4))
 
     def test_cmt1_start_without_dmac_trigger_does_not_beep(self) -> None:
-        self.mem.write_u8(0x4F13C, 0x0C)
+        self.mem.write_u32(0x82004, 0x88040)
+        self.mem.write_u16(0x82010, 0x5101)
+        self.mem.write_u8(0x8201C, 1)
         self.mem.write_u16(0x88008, 0x00C1)
         self.mem.write_u16(0x8800C, 0x00BC)
         self.mem.write_u8(0x88001, 0x02)

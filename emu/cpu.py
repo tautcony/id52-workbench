@@ -1728,6 +1728,27 @@ class RxCpu:
             self.r[rd] = self._read_cr(cr)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
+        if 0x6C <= b1 <= 0x6F:  # ROTR / ROTL #imm, Rd
+            cnt = ((b1 & 1) << 4) | ((b2 >> 4) & 0xF)
+            rd = b2 & 0xF
+            val = self.r[rd] & 0xFFFFFFFF
+            if cnt == 0:
+                res = val
+                c = self.psw & PSW_C
+            elif b1 < 0x6E:  # ROTR
+                res = ((val >> cnt) | (val << (32 - cnt))) & 0xFFFFFFFF
+                c = (res >> 31) & 1
+            else:  # ROTL
+                res = ((val << cnt) | (val >> (32 - cnt))) & 0xFFFFFFFF
+                c = res & 1
+            self.r[rd] = res
+            self._set_zs(res)
+            if c:
+                self.psw |= PSW_C
+            else:
+                self.psw &= ~PSW_C
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
         if 0x70 <= b1 <= 0x7F and (b1 & 0x03) in (0, 3):
             li = (b1 >> 2) & 3
             imm, ilen = self._f_imm(pc + 3, li)

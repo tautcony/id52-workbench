@@ -569,7 +569,15 @@ class TimerUnit:
 
                 def set_tgra(v: int) -> None:
                     self.sync()
-                    c.tgra = v & 0xFFFF
+                    val = v & 0xFFFF
+                    if c.running and ((c.tcr >> 5) & 0x7) == 0:
+                        ahead = (val - c.tcnt) & 0xFFFF
+                        behind = (c.tcnt - val) & 0xFFFF
+                        if ahead <= 1 or behind <= 64:
+                            if ahead != 1:
+                                val = (c.tcnt + 1) & 0xFFFF
+                            c.rem = 0
+                    c.tgra = val
                     self._notify_deadline()
 
                 def get_tgrb() -> int:

@@ -1,0 +1,246 @@
+"""Sub-CPU GPIO bit-bang wire protocol device for ID-52 emulator."""
+
+from __future__ import annotations
+
+from collections import deque
+
+from .gpio import PORT6, PORTG, GpioController
+
+# Master -> Slave lines on PORT6 (all idle HIGH = 1).
+PIN_CLK = 4
+PIN_MOSI = 6
+PIN_REQ = 7
+
+# Slave -> Master lines on PORTG (all idle HIGH = 1).
+PIN_ACK = 1
+PIN_MISO = 6
+
+FRAME_SYNC = 0xFB
+FRAME_START = 0xFC
+FRAME_END = 0xFE
+FRAME_ESC = 0xFF
+
+STATUS_PAYLOAD_LEN = 53
+ENCODER_OFFSET = 48
+
+
+def escape_payload(payload: bytes) -> bytes:
+    """Escape any byte >= 0xFB as [0xFF, b & 0x0F]."""
+    out = bytearray()
+    for b in payload:
+        if b >= 0xFB:
+            out.append(FRAME_ESC)
+            out.append(b & 0x0F)
+        else:
+            out.append(b)
+    return bytes(out)
+
+
+def unescape_payload(data: bytes | bytearray) -> bytes:
+    """Decode [0xFF, 0x0B..0x0F] sequences back to 0xFB..0xFF."""
+    out = bytearray()
+    i = 0
+    n = len(data)
+    while i < n:
+        b = data[i]
+        if b == FRAME_ESC and i + 1 < n:
+            nxt = data[i + 1]
+            if 0x0B <= nxt <= 0x0F:
+                out.append(nxt | 0xF0)
+            else:
+                out.append(nxt)
+            i += 2
+        else:
+            out.append(b)
+            i += 1
+    return bytes(out)
+
+
+def encode_frame(offset: int, payload: bytes, start: int = FRAME_START) -> bytes:
+    """Build a wire frame: [start, offset] + escaped(payload) + [0xFE]."""
+    return bytes([start & 0xFF, offset & 0xFF]) + escape_payload(payload) + bytes([FRAME_END])
+
+
+class SubCpuDevice:
+    """Emulates the ID-52 Sub-CPU attached via GPIO bit-bang on PORT6/PORTG."""
+
+    def __init__(self, connected: bool = True) -> None:
+        self.connected: bool = connected
+        self.encoders: list[int] = [0, 0]
+        self.key_columns: int = 0xFF
+
+        # Diagnostic counters.
+        self.tx_frames: int = 0
+        self.rx_frames: int = 0
+        self.last_tx_frame: bytes = b""
+
+        self._gpio: GpioController | None = None
+        self._ack_level: int = 1
+        self._miso_level: int = 1
+
+        # Master -> Slave TX state.
+        self._tx_active: bool = False
+        self._tx_bit_idx: int = 0
+        self._tx_cur_byte: int = 0
+        self._tx_frame: bytearray = bytearray()
+
+        # Slave -> Master RX state.
+        self._rx_queue: deque[bytes] = deque()
+        self._rx_active: bool = False
+        self._rx_cur_frame: bytes = b""
+        self._rx_byte_idx: int = 0
+        self._rx_bit_idx: int = 0
+
+    @property
+    def _rx_pending(self) -> bool:
+        return bool(self._rx_queue) and not self._rx_active
+
+    def install(self, gpio: GpioController) -> None:
+        """Attach pin watchers to GpioController and drive idle HIGH levels."""
+        self._gpio = gpio
+        gpio.set_default_pull(
+            PORT6,
+            (1 << PIN_CLK) | (1 << PIN_MOSI) | (1 << PIN_REQ),
+            high=True,
+        )
+        self._set_ack(1)
+        self._set_miso(1)
+
+        gpio.watch_pin(PORT6, PIN_REQ, self._on_req)
+        gpio.watch_pin(PORT6, PIN_CLK, self._on_clk)
+        gpio.watch_pin(PORT6, PIN_MOSI, self._on_mosi)
+
+    def reset(self) -> None:
+        """Clear in-flight TX/RX state and queue, releasing ACK=1 and MISO=1."""
+        self._tx_active = False
+        self._tx_bit_idx = 0
+        self._tx_cur_byte = 0
+        self._tx_frame.clear()
+
+        self._rx_queue.clear()
+        self._rx_active = False
+        self._rx_cur_frame = b""
+        self._rx_byte_idx = 0
+        self._rx_bit_idx = 0
+
+        self._set_ack(1)
+        self._set_miso(1)
+
+    def build_status_payload(self) -> bytes:
+        """Build the 53-byte Sub-CPU status payload."""
+        buf = bytearray(STATUS_PAYLOAD_LEN)
+        buf[0:6] = b"302E00"
+        buf[6:12] = b"010000"
+        buf[32:48] = b"\x0C\x00" * 8
+        buf[48] = self.encoders[0] & 0xFF
+        buf[49] = self.encoders[1] & 0xFF
+        buf[50] = self.key_columns & 0xFF  # active-LOW key-matrix columns (bits 0..4 idle HIGH)
+        return bytes(buf)
+
+    def queue_status_frame(self) -> None:
+        """Queue a full 53-byte status frame at offset 0."""
+        self._queue_frame(encode_frame(0, self.build_status_payload()))
+
+    def adjust_encoder(self, idx: int, delta: int) -> None:
+        """Update encoder counter (0=DIAL, 1=VOL) and queue a 2-byte delta frame."""
+        if idx not in (0, 1):
+            raise ValueError(f"encoder index must be 0 or 1, got {idx}")
+        self.encoders[idx] = (self.encoders[idx] + delta) & 0xFF
+        self._queue_frame(encode_frame(ENCODER_OFFSET, bytes(self.encoders)))
+
+    def _queue_frame(self, frame: bytes) -> None:
+        self._rx_queue.append(frame)
+        if not self._rx_active:
+            self._set_miso(0)
+
+    def _set_ack(self, level: int) -> None:
+        self._ack_level = 1 if level else 0
+        if self._gpio is not None:
+            self._gpio.set_external_input(PORTG, PIN_ACK, self._ack_level)
+
+    def _set_miso(self, level: int) -> None:
+        self._miso_level = 1 if level else 0
+        if self._gpio is not None:
+            self._gpio.set_external_input(PORTG, PIN_MISO, self._miso_level)
+
+    def _on_req(self, _port: int, _pin: int, old_lvl: int, new_lvl: int) -> None:
+        if old_lvl == 1 and new_lvl == 0:
+            # REQ falling edge: Master -> Slave TX request.
+            if self.connected:
+                self._set_ack(0)
+                self._tx_active = True
+                self._tx_bit_idx = 0
+                self._tx_cur_byte = 0
+                self._tx_frame.clear()
+        elif old_lvl == 0 and new_lvl == 1:
+            # REQ rising edge: end of Master -> Slave TX frame.
+            self._set_ack(1)
+            if self._tx_active:
+                self._tx_active = False
+                frame = bytes(self._tx_frame)
+                self._tx_frame.clear()
+                self._process_tx_frame(frame)
+
+    def _on_clk(self, _port: int, _pin: int, old_lvl: int, new_lvl: int) -> None:
+        if self._gpio is None:
+            return
+        if old_lvl == 0 and new_lvl == 1:
+            # CLK rising edge: sample MOSI during Master -> Slave TX.
+            if (
+                self._tx_active
+                and self._ack_level == 0
+                and self._gpio.read_pin(PORT6, PIN_REQ) == 0
+            ):
+                mosi = self._gpio.read_pin(PORT6, PIN_MOSI)
+                self._tx_cur_byte |= mosi << self._tx_bit_idx
+                self._tx_bit_idx += 1
+                if self._tx_bit_idx == 8:
+                    self._tx_frame.append(self._tx_cur_byte)
+                    self._tx_bit_idx = 0
+                    self._tx_cur_byte = 0
+        elif old_lvl == 1 and new_lvl == 0:
+            # CLK falling edge: drive next MISO bit during Slave -> Master RX.
+            if self._rx_active:
+                if self._rx_byte_idx < len(self._rx_cur_frame):
+                    bit = (
+                        self._rx_cur_frame[self._rx_byte_idx] >> self._rx_bit_idx
+                    ) & 1
+                    self._set_miso(bit)
+                    self._rx_bit_idx += 1
+                    if self._rx_bit_idx == 8:
+                        self._rx_bit_idx = 0
+                        self._rx_byte_idx += 1
+                else:
+                    self._set_miso(1)
+
+    def _on_mosi(self, _port: int, _pin: int, old_lvl: int, new_lvl: int) -> None:
+        if self._gpio is None:
+            return
+        if old_lvl == 1 and new_lvl == 0:
+            # MOSI falling edge while REQ == 1: Master acknowledges Slave RX-REQ.
+            if self._gpio.read_pin(PORT6, PIN_REQ) == 1 and self._rx_pending:
+                self._rx_cur_frame = self._rx_queue.popleft()
+                self._rx_active = True
+                self._rx_byte_idx = 0
+                self._rx_bit_idx = 0
+        elif old_lvl == 0 and new_lvl == 1:
+            # MOSI rising edge: end of Slave -> Master RX frame.
+            if self._rx_active:
+                self._rx_active = False
+                self._rx_cur_frame = b""
+                self.rx_frames += 1
+                if self._rx_queue:
+                    self._set_miso(0)
+                else:
+                    self._set_miso(1)
+
+    def _process_tx_frame(self, frame: bytes) -> None:
+        if not frame:
+            return
+        self.tx_frames += 1
+        self.last_tx_frame = frame
+        if frame[0] == FRAME_START and frame[-1] == FRAME_END:
+            _body = unescape_payload(frame[1:-1])
+            self.queue_status_frame()
+        elif frame[0] == FRAME_SYNC:
+            self.queue_status_frame()
