@@ -1,0 +1,70 @@
+# Phase 1 片内基础外设与中断源取证（ICU / 定时器 / GPIO / SYSTEM）
+
+对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
+`component1.bin`，以及冷启动与运行期对 `SYSTEM/CLOCK`（`0x00080000..0x000803FF`）、
+`ICU`（`0x00087000..0x000875FF`）、`CMT/TPU/CMTW0`（`0x00088000..0x0008816F`、
+`0x00094280..0x000942A7`）、`GPIO`（`0x0008C000..0x0008C0FF`）和外部 SPI Flash 状态口
+（`0x000D0040..0x000D0054`）的 MMIO 读写轨迹。
+
+## 1. MCU 家族与 SYSTEM / CLOCK 寄存器归属
+
+五版固件冷启动时钟初始化轨迹完全一致，寄存器布局对应 **RX64M / RX71M** 家族：
+
+| 地址 | 宽度 | 寄存器名 | 实测冷启动轨迹与语义 |
+| --- | --- | --- | --- |
+| `0x000803FE` | 16-bit | `PRCR` | 写 `0xA50B` 解锁，配置完成后写 `0xA500` 上锁；高字节为密钥 `0xA5` |
+| `0x00080036` | 8-bit | `MOSCWTCR` / `HOCOCR` | 冷启动写 `0x01`（`PC=0xFFFFE33F`） |
+| `0x000800A2` | 8-bit | `MOFCR` | 冷启动写 `0x29`（`PC=0xFFFFE34F`） |
+| `0x00080032` | 8-bit | `MOSCCR` | 写 `0x00` 启动主时钟振荡器（`PC=0xFFFFE353`） |
+| `0x0008003C` | 8-bit | `OSCOVFSR` | 只读稳定标志：`PC=0xFFFFE35D` 轮询 bit0（`MOOVF`），`PC=0xFFFFE38E` 轮询 bit2（`PLOVF`）；动态反映 `MOSCCR.bit0==0` 与 `PLLCR2.bit0==0` |
+| `0x00080028` / `0x0008002A` | 16 / 8-bit | `PLLCR` / `PLLCR2` | 写 `0x1300` / `0x00` 启动 PLL |
+| `0x00080020` / `24` / `26` | 32 / 16 / 16-bit | `SCKCR` / `SCKCR2` / `SCKCR3` | 切换系统时钟到 PLL（`0x20C32233`、`0x0041`、`0x0400`） |
+| `0x00080006` | 16-bit | `SYSCR0` | 写 `0x5A03`（密钥 `0x5A`，使能 `ROME` + `EXBE`），随后轮询 bit1（`EXBE`）置 1（`PC=0xFFF05935..39`） |
+| `0x00080008` | 16-bit | `SYSCR1` | 写 `0x007F` 使能片内 RAM |
+| `0x00080010..1C` | 32-bit | `MSTPCRA..D` | 模块停止控制（`MSTPCRB.bit0` 解除 `CMTW0` 停止） |
+| `0x000800C0` / `0x000800C2` | 8 / 16-bit | `RSTSR0` / `SWRR` | 复位状态与软件复位寄存器（写 `0xA501` 触发软件复位） |
+| `0x000D0040..54` | 8 / 16-bit | 外部 SPI Flash 控制器 | 发送 `0x66`/`0x99`/`0x05`/`0x03` 命令；`0x000D0048` 为 16-bit 状态寄存器（`PC=0xFFE8F282` 等处轮询 bit1），Phase 1 保留状态就绪占位，Phase 4 完整建模 |
+
+## 2. ICU 寻址与定时器中断源映射
+
+RX64M / RX71M ICU 采用如下寻址规则：
+
+- `IR[n]` = `0x00087000 + n`（写 0 清除，写 1 不置位；中断请求锁存后即使 `IER=0` 或 `PSW.I=0` 仍可被软件轮询）；
+- `IER[n >> 3]` = `0x00087200 + (n >> 3)`，位号 `n & 7`；
+- `IPR[k]` = `0x00087300 + k`（低 4 位有效）：`CMT0..3`（向量 `28..31`）使用 `IPR[4..7]`，向量 `>= 32` 使用直接下标 `IPR[n]`；
+- `DMRSR0..7` 位于 `0x00087400 + 4 * ch`，`IRQCR0..15` 位于 `0x00087500..0x0008750F`。
+
+基于 `PCLKB = 60 MHz`（`10,000 steps/ms` 近似口径下 `1 step = 6 PCLKB cycles`）实测确认的定时器与向量映射：
+
+| 定时器通道 | 寄存器基址 | 配置特征 | 对应向量 / IPR | 用途 |
+| --- | --- | --- | --- | --- |
+| `CMT1` | `0x00088008` | `CMCR=0x00C1`（`PCLK/32`, `CMIE=1`） | 29 / `IPR[5]=3` | 蜂鸣器频率驱动（配合 `DMRSR0=29`） |
+| `TPU1` | `0x00088120` | `TCR=0x0B`（自由运行, `PCLK/64`），`TGRA` 每次 ISR 递增 `936`（~1 ms） | 144 (`TGI1A`), 135 (`TGI1B`) / `IPR=3` | 1 ms 主节拍（递增 `[0x44F5A]`） |
+| `TPU2` | `0x00088130` | `TCR=0x0B`（自由运行, `PCLK/64`），`TIER=0x43`，`IER` 禁能（轮询） | 138 (`TGI2A`), 139 (`TGI2B`) | Sub-CPU 握手超时计数（`TGRA = TCNT + 0x2710/0x3E80`） |
+| `TPU3` | `0x00088140` | `TCR=0x0B`，`TIER=0x40` | 142 (`TGI3A`), 143 (`TGI3B`) / `IPR=3` | 周期/辅助定时 |
+| `TPU4` | `0x00088150` | `TCR=0x2B`（`TGRA` 清零, `PCLK/64`），`TGRA=9374`（10 ms） | 160 (`TGI4A`) / `IPR=1` | 10 ms 周期定时 |
+| `TPU5` | `0x00088160` | `TCR=0x23`（`TGRA` 清零, `PCLK/64`），`TGRA` 动态重载（`0xE9`/`0xB1`/`0x3A8`） | 164 (`TGI5A`) / `IPR=1` | RTOS 调度节拍 |
+| `CMTW0` | `0x00094280` | `CMWCR=0x0001`（`PCLK/32`），`CMWSTR=0x0001`，32-bit `CMWCNT` (`0x94290`) | 无 ISR（轮询） | `0xFFEB6CF4` / `0xFFEB6D94` 延迟与超时比较时钟源 |
+
+## 3. GPIO 与 Sub-CPU 握手 / 延迟函数核对
+
+- **GPIO 端口布局（`0x0008C000..0x0008C0FF`）**：`PDR`（`+0x00`）、`PODR`（`+0x20`）、`PIDR`（`+0x40`）、`PMR`（`+0x60`）、`ODR0/1`（`+0x80`）、`PCR`（`+0xC0`）、`DSCR`（`+0xE0`）。其中 `PORT3=3`（`PIDR=0x8C043`）、`PORT6=6`（`PODR=0x8C026`）、`PORTG=16`（`PIDR=0x8C050`）。
+- **Sub-CPU 握手双分支**（`1.22` `0xFFE96DFF` / `0xFFE81B02`，`1.27` `0xFFE97353` / `0xFFE81E85`）：
+  - `REQ`：`PORT6.PODR.bit7`（低有效）；`ACK`：`PORTG.PIDR.bit1`（空闲高、应答低）；`CLK`：`PORT6.PODR.bit4`；`DATA(TX)`：`PORT6.PODR.bit6`。
+  - 超时辅助函数 `0xFFE81B02`/`0xFFE81E85` 在关中断下计算 `TPU2.TGRA = TPU2.TCNT + R1` 并清除 `ICU.IR[138]`（不重置 `TCNT`）。
+  - **不应答分支**：`TPU2` 匹配 `TGRA` 后置位 `ICU.IR[138]=1`，固件退出轮询循环 `0xFFE96E41..0xFFE96E4B`，拉高 `REQ`/`DATA` 并返回 `R1=1`。
+  - **按时应答分支**：`PORTG.PIDR.bit1` 在超时前拉低，固件在 `ICU.IR[138]==0` 状态下退出等待循环，立即经 `PORT6.bit4/bit6` 输出同步串行时钟与数据位流。
+- **电源键与 `PORT3` 扫描顺序**：`1.27` 冷启动在 step `34,128`（`0xFFEB7189`）读取 `PORT3.PIDR.bit1`，早于首次 Sub-CPU 握手（step `64,008`）；`GpioController` 默认将 `PORT3` 与 `PORTG` 上拉为 `0xFF`。
+- **延迟函数移除**：`0xFFEB6CF4`（`delay_ms`，冷启动调用 17 次共 ~340 ms）与 `0xFFEB6D94`（`CMTW0.CMWCNT` 比较）均已从 `_install_legacy_hle()` 移除，由真实 `TPU1` 与 `CMTW0` 原生推进。
+
+## 4. 复现与固化验证
+
+上述结论已全部固化在以下测试中：
+
+- `tests/test_p1_peripherals.py`：`IcuTests`、`TimerUnitTests`、`GpioTests`、`SystemControllerTests`、`SubCpuHandshakeExitTests`（在 `build/122` 上实测不应答超时与按时应答串行传输双分支）及 `MultiVersionHardwareBootTests`（五版硬件模式冷启动通过 `OSCOVFSR` 与 GPIO）。
+- `tests/test_emu_rx.py`：全量回归（178 项测试中 175 passed, 3 skipped, 0 failed）。
+
+```bash
+.venv/bin/python -m unittest tests/test_p1_peripherals.py -v
+.venv/bin/python -m unittest discover -s tests
+```
