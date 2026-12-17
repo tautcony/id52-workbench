@@ -1,4 +1,4 @@
-# 外部外设与板级总线协议取证（Bit-Bang / SPI Flash / 按键 / ADC / 音频）
+# 外部外设与板级总线协议（Bit-Bang / SPI Flash / 按键 / ADC / 音频）
 
 对象：`build/122`–`build/127` 的 `component1.bin` 与配套 `component3.bin`（256 KiB DSP 镜像）。
 

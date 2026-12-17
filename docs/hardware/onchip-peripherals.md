@@ -1,4 +1,4 @@
-# 片内基础外设与中断源取证（SYSTEM / ICU / 定时器 / GPIO）
+# 片内基础外设与中断源（SYSTEM / ICU / 定时器 / GPIO）
 
 对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
 `component1.bin`，以及冷启动与运行期对 `SYSTEM/CLOCK`（`0x00080000..0x000803FF`）、
@@ -45,6 +45,15 @@ RX64M / RX71M ICU 采用如下寻址规则：
 | `TPU4` | `0x00088150` | `TCR=0x2B`（`TGRA` 清零, `PCLK/64`），`TGRA=9374`（10 ms） | 160 (`TGI4A`) / `IPR=1` | 10 ms 周期定时 |
 | `TPU5` | `0x00088160` | `TCR=0x23`（`TGRA` 清零, `PCLK/64`），`TGRA` 动态重载（`0xE9`/`0xB1`/`0x3A8`） | 164 (`TGI5A`) / `IPR=1` | RTOS 调度节拍 |
 | `CMTW0` | `0x00094280` | `CMWCR=0x0001`（`PCLK/32`），`CMWSTR=0x0001`，32-bit `CMWCNT` (`0x94290`) | 无 ISR（轮询） | `0xFFEB6CF4` / `0xFFEB6D94` 延迟与超时比较时钟源 |
+
+### 2.1 五版本关键中断向量入口（`INTB = 0xFFE00030`）
+
+| build | 64 (RTC IRQ0) | 138 / 139 (`TPU2`) | 144 (`TPU1`) | 164 (`TPU5`) |
+| --- | --- | --- | --- | --- |
+| `122` | `FFECA49D` | `FFE9EE4F` | `FFEA49E3` | `FFE01C14` |
+| `123` | `FFECA606` | `FFE9EFAA` | `FFEA4B3E` | `FFE01C14` |
+| `125` | `FFECAB73` | `FFE9F370` | `FFEA4F35` | `FFE01C14` |
+| `126` / `127` | `FFECABDB` | `FFE9F3A3` | `FFEA4F70` | `FFE01C14` |
 
 ## 3. GPIO 与 Sub-CPU 握手 / 延迟函数核对
 

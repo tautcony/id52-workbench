@@ -1,0 +1,30 @@
+# 文档目录索引
+
+`docs/` 按**文档类**（指南、架构与硬件分析结论）和**证据类**（逆向取证、原始反汇编与校验审计）两层组织。
+
+## 一、文档类
+
+### 1. 指南与架构（`docs/`）
+- [manual.md](manual.md) — ID-52A/E 固件汉化与虚拟机操作手册（工具用法、DAT 容器格式、字库与写回约束）
+- [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
+
+### 2. 硬件与外设分析结论（`docs/hardware/`）
+- [hardware-boot.md](hardware/hardware-boot.md) — 原生冷启动、早启动代码 Flash 空白检查、双接收链路与五版本实测校验
+- [onchip-peripherals.md](hardware/onchip-peripherals.md) — 片内基础外设（`SYSTEM`、`ICU`、定时器、`GPIO`）与五版本中断向量表
+- [lcd-controller.md](hardware/lcd-controller.md) — 并行 LCD 控制器（ST7796S）与五版本总线协议
+- [external-peripherals.md](hardware/external-peripherals.md) — 外部外设与板级总线协议（Sub-CPU、I2C EEPROM、外部 RTC、SCIFA10 SPI Flash、按键、ADC、音频）
+
+## 二、证据类（`docs/evidence/`）
+
+### 1. 解码审计与系统逆向
+- [rx-decode-audit.md](evidence/rx-decode-audit.md) — RX 指令解码器对照校验（以 `rx-elf-objdump` 为基准）
+- [rtos-task-model.md](evidence/rtos-task-model.md) — 1.27 固件 RTOS 任务模型与调度逆向记录
+
+### 2. 汉化与界面逆向证据
+- [menu-catalog.md](evidence/menu-catalog.md) — 全量界面文案三层结构、清单统计、词表与字形注入
+- [bank1-update-check.md](evidence/bank1-update-check.md) — Bank 1 更新选择与回滚模拟
+- [display-coordinates.md](evidence/display-coordinates.md) — 无图标设置行坐标证据与官方截图字形匹配
+- [display-items.md](evidence/display-items.md) — `SET > Display` 首屏词条偏移依据
+- [menu-background.md](evidence/menu-background.md) — 无图标设置菜单底图与滚动条证据
+- [menu-text-callchain.md](evidence/menu-text-callchain.md) — 菜单文本调用链与语言模式字节静态证据
+- [menu-text-disasm.txt](evidence/menu-text-disasm.txt) — 文本绘制链路原始反汇编输出

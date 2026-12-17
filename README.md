@@ -58,7 +58,7 @@ uv run --locked id52 unpack 52E127.dat build/127
   --ext build/127/component4.bin
 ```
 
-虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/evidence/hardware-boot.md)。
+虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/hardware/hardware-boot.md)。
 
 `--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件。
 
@@ -112,7 +112,11 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 │   └── analysis/               # 可选的 Ghidra analyzeHeadless 离线分析脚本
 ├── wordlists/                  # 原厂文案清单、简体中文译文词表与截图比对基准
 ├── tests/                      # 单元测试与渲染回归测试
-└── docs/                       # 操作手册、虚拟机设计文档与逆向分析笔记
+└── docs/                       # 文档目录（指南/架构/硬件结论 + 逆向证据）
+    ├── manual.md               # 固件汉化与虚拟机操作手册
+    ├── vm-architecture.md      # 虚拟机启动流程与硬件抽象架构
+    ├── hardware/               # 硬件与外设分析结论（冷启动/片内外设/LCD/外部总线）
+    └── evidence/               # 逆向取证、反汇编原始输出与校验审计证据
 ```
 
 ---
@@ -149,9 +153,16 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 
 ## 相关文档
 
-- [汉化与虚拟机操作手册](docs/manual.md) — 完整操作流程与复现命令
-- [虚拟机硬件架构](docs/vm-architecture.md) — 虚拟机总线、时间模型与外设架构说明
-- [启动及外设接线](docs/evidence/hardware-boot.md) — 原生冷启动与五版本固件校验
-- [片内外设取证](docs/evidence/onchip-peripherals.md) — SYSTEM / ICU / 定时器 / GPIO 取证
-- [外部外设与协议](docs/evidence/external-peripherals.md) — Sub-CPU / EEPROM / RTC / SPI / 按键 / ADC / 音频
-- [RTOS 任务模型](docs/evidence/rtos-task-model.md) — 固件任务调度逆向分析记录
+完整目录索引见 [docs/README.md](docs/README.md)，目录按**文档类**（指南、架构与硬件分析结论）和**证据类**（逆向取证与校验审计）划分：
+
+- **文档类（`docs/` 与 `docs/hardware/`）**
+  - [汉化与虚拟机操作手册](docs/manual.md) — 完整操作流程与复现命令
+  - [虚拟机架构：启动流程与硬件抽象](docs/vm-architecture.md) — 会话装配、冷启动时序与外设内部逻辑
+  - [启动及外设接线](docs/hardware/hardware-boot.md) — 早启动空白检查与五版本原生冷启动核对
+  - [片内外设](docs/hardware/onchip-peripherals.md) — `SYSTEM` / `ICU` / 定时器 / `GPIO` 与五版本向量表
+  - [并行 LCD 控制器](docs/hardware/lcd-controller.md) — ST7796S 并行总线与五版本一致性
+  - [外部外设与协议](docs/hardware/external-peripherals.md) — Sub-CPU / EEPROM / RTC / SPI / 按键 / ADC / 音频
+- **证据类（`docs/evidence/`）**
+  - [RX 解码器对照校验](docs/evidence/rx-decode-audit.md) — `rx-elf-objdump` 指令解码审计
+  - [RTOS 任务模型](docs/evidence/rtos-task-model.md) — 固件任务调度逆向分析记录
+  - [全量文案清单与写回](docs/evidence/menu-catalog.md) — 三层文案结构、词表与字形注入证据
