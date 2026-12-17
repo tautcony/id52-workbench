@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import emu.runtime.session as _session_mod
+from emu.core import nor
 from emu.hardware.board import eeprom as eeprom_mod
 from emu.hardware.board import rtc as rtc_mod
 from emu.hardware.board.eeprom import EEPROM_SIZE
@@ -272,6 +273,12 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "position": int(dsp._position),
         },
         "sdhi": session.sdhi.snapshot(),
+        "nor": None if session.mem.nor is None else {
+            "data": session.mem.ext_flash[nor.START:].hex(),
+            "pending": session.mem.nor.pending,
+            "programmed": session.mem.nor.programmed,
+            "erases": session.mem.nor.erases,
+        },
         "gps": session.gps.snapshot(),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
@@ -431,7 +438,7 @@ def save_snapshot_file(session: _session_mod.EmuSession, path: Path | str) -> Pa
 def _verify_images(session: _session_mod.EmuSession, images: dict[str, Any]) -> None:
     checks = (
         ("主控 ROM", session.rom, images.get("rom_size"), images.get("rom_sha256")),
-        ("外部 SPI Flash", session.ext_flash, images.get("ext_flash_size"), images.get("ext_flash_sha256")),
+        ("外部并行 NOR", session.ext_flash, images.get("ext_flash_size"), images.get("ext_flash_sha256")),
         ("DSP ROM", session.dsp_rom, images.get("dsp_rom_size"), images.get("dsp_rom_sha256")),
     )
     for label, blob, exp_size, exp_sha in checks:
@@ -495,6 +502,16 @@ def apply_snapshot(
         raise SnapshotError("lcd_gram.bin 大小不匹配")
     if len(cpu_d["r"]) != 16:
         raise SnapshotError("CPU 寄存器数量无效")
+
+    if session.mem.nor is not None:
+        state = manifest.get("nor")
+        data = session.ext_flash[nor.START:] if state is None else bytes.fromhex(state["data"])
+        if len(data) != nor.END - nor.START:
+            raise SnapshotError("NOR 图片区大小不匹配")
+        session.mem.nor.programmed = int((state or {}).get("programmed", 0))
+        session.mem.nor.erases = int((state or {}).get("erases", 0))
+        session.mem.nor.pending = [] if state is None else [(int(a), int(v)) for a, v in state["pending"]]
+        session.mem.ext_flash[nor.START:] = data
 
     # Apply memory & EEPROM.
     _copy_into_bytearray(session.mem.ram_low, ram_low, "ram_low.bin")

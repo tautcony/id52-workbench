@@ -63,6 +63,7 @@ def read_memory(session, address, length):
 def telemetry(session):
     cpu, icu, gpio = session.cpu, session.icu, session.gpio
     sub, timers = session.subcpu, session.timers
+    nor = session.mem.nor
     sdhi = getattr(session, "sdhi", None)
     sd_card = sdhi.card if sdhi is not None else None
     return {
@@ -83,6 +84,15 @@ def telemetry(session):
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),
+        "nor": None if nor is None else {
+            "size_bytes": len(nor.flash),
+            "file": nor.path.name if nor.path else None,
+            "programmed": nor.programmed,
+            "erases": nor.erases,
+            "marker": nor.flash[-16:] == b"ICOM INC 2020.07",
+            "banks": [nor.flash[end-16:end].decode("ascii", "replace").strip()
+                      for end in (0x20000, 0xF00000, 0xFA0000, 0xFC0000)],
+        },
         "sd": None if (sd_card is None or sdhi is None) else {
             "size_bytes": len(sd_card.image),
             "blocks": sd_card.blocks,

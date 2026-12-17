@@ -45,6 +45,9 @@ const sdError = ref('')
 const sdLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 
+const nor = computed(() => state.value?.devices.nor)
+const bankLabels = ['界面图像与频率字形', '图像、数字掩码与菜单字库', '索引资源', '用途待确认']
+
 const sdRows = computed<Record<string, string>>(() => {
   const sd = state.value?.devices.sd
   if (!sd) return { SD卡: '未插入' } as Record<string, string>
@@ -208,6 +211,10 @@ onActivated(() => {
         <n-button size="small" secondary @click="downloadSnapshot">保存完整快照</n-button>
       </div>
       <dl class="details">
+        <div v-if="nor">
+          <dt>并行 NOR</dt>
+          <dd>{{ formatSize(nor.size_bytes) }} · {{ nor.file ?? '仅本次会话' }}</dd>
+        </div>
         <div v-for="(value, name) in sdRows" :key="name">
           <dt>{{ name }}</dt>
           <dd class="mono-val">{{ value }}</dd>
@@ -218,6 +225,36 @@ onActivated(() => {
         </div>
       </dl>
       <n-alert v-if="warning" type="warning" style="margin-top: 12px">{{ warning }}</n-alert>
+    </n-tab-pane>
+
+    <n-tab-pane name="nor" tab="并行 NOR">
+      <n-empty v-if="!nor" description="未加载 16 MiB NOR 镜像" />
+      <template v-else>
+        <div class="control-heading">
+          <h2>IC27 · 并行 NOR</h2>
+          <n-tag size="small" :type="nor.file ? 'success' : 'default'">
+            {{ nor.file ? '写入文件' : '仅本次会话' }}
+          </n-tag>
+        </div>
+        <dl class="details">
+          <div><dt>映射容量</dt><dd>{{ formatSize(nor.size_bytes) }}</dd></div>
+          <div><dt>可写尾区</dt><dd>256 KiB · {{ nor.file ?? '内存' }}</dd></div>
+          <div><dt>开机图标记</dt><dd>{{ nor.marker ? '已检测到' : '未检测到' }}</dd></div>
+          <div><dt>本次启动</dt><dd>擦除 {{ fmt(nor.erases) }} 个扇区 · 写入 {{ fmt(nor.programmed) }} B</dd></div>
+        </dl>
+        <div class="toolbar">
+          <n-button tag="a" href="/api/nor" size="small" secondary>下载可写尾区</n-button>
+        </div>
+        <p class="legend">在电台 SD Card → Opening Picture 中确认图片后，固件将图片写入 NOR。下次开机无需插卡。</p>
+        <n-table size="small" :bordered="false">
+          <thead><tr><th>Bank</th><th>用途</th><th>版本标记</th></tr></thead>
+          <tbody>
+            <tr v-for="(bank, i) in nor.banks" :key="i">
+              <td>{{ i }}</td><td>{{ bankLabels[i] }}</td><td class="mono-val">{{ bank }}</td>
+            </tr>
+          </tbody>
+        </n-table>
+      </template>
     </n-tab-pane>
 
     <n-tab-pane name="files" tab="SD 卡文件">

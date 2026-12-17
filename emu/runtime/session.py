@@ -13,6 +13,7 @@ from typing import Any
 
 from PIL import Image
 
+from emu.core import nor
 from emu.core.cpu import RxCpu, RxTrap
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus, MemoryErrorTrap
@@ -92,10 +93,12 @@ class EmuSession:
         snapshot: bytes | Path | str | None = None,
         verify_rom: bool = True,
         sd_image: bytearray | None = None,
+        nor_path: Path | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
         self.ext_flash = ext_flash
+        self.nor_path = nor_path
         self.dsp_rom: bytes = b"" if dsp_rom is None else bytes(dsp_rom)
         # Accept the former mode parameter for callers of the original API.
         self.legacy_hle = False
@@ -159,7 +162,18 @@ class EmuSession:
             cpu.request_reschedule()
 
     def _reset(self, *, boot_steps: int = 60_000) -> None:
+        previous = getattr(self, "mem", None)
         self.mem = MemoryBus(self.rom, self.ext_flash, diagnostics=self.diagnostics)
+        if self.mem.nor is not None:
+            self.mem.nor.path = self.nor_path
+            if previous is not None:
+                self.mem.ext_flash[nor.START:] = previous.ext_flash[nor.START:]
+            elif self.nor_path is not None and self.nor_path.exists():
+                with self.nor_path.open("r+b") as file:
+                    data = file.read(nor.END - nor.START + 1)
+                if len(data) != nor.END - nor.START:
+                    raise ValueError(f"NOR 可写区必须为 256 KiB：{self.nor_path}")
+                self.mem.ext_flash[nor.START:] = data
         self.mem.current_tick = self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()

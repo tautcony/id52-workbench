@@ -94,7 +94,7 @@ class TestEmulatorCLI(unittest.TestCase):
             ui_server.main(["--no-browser", "--eeprom", "test.bin", "--rom", "rom.bin", "--dsp", "dsp.bin", "--ext", "ext.bin"])
         self.assertEqual(session.call_args_list, [
             call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp"),
-            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None),
+            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None, nor_path=Path("test.bin.nor.bin")),
         ])
         self.assertNotIn("eeprom_path", vars(warm))
         self.assertEqual(live.eeprom_path, Path("test.bin"))
@@ -324,6 +324,31 @@ class TestRxHotLoopFastPaths(unittest.TestCase):
         cpu.breakpoints.add(self.COMPARE + 4)
         self.assertEqual(cpu.run(100), "breakpoint")
         self.assertEqual(cpu.steps, 2)
+
+
+class TestRomNopRuns(unittest.TestCase):
+    def test_repeated_runs_and_rom_end(self):
+        base = MemoryBus.ROM_BASE
+        cpu = RxCpu(MemoryBus(_word_swap(b"\x03" * 16 + b"\x00\x03\x03\x03")))
+        for step, (start, end) in enumerate([(0, 16), (0, 16), (15, 16), (17, 20), (17, 20)], 1):
+            cpu.pc = base + start
+            cpu.step()
+            self.assertEqual((cpu.pc, cpu.steps), (base + end, step))
+
+    def test_debug_stops_after_cache_warmup(self):
+        base = MemoryBus.ROM_BASE
+        cpu = RxCpu(MemoryBus(_word_swap(b"\x03" * 16 + b"\x00")))
+        cpu.pc = base
+        cpu.step()
+        cpu.breakpoints.add(base + 5)
+        cpu.pc = base
+        cpu.step()
+        self.assertEqual(cpu.pc, base + 5)
+        cpu.breakpoints.clear()
+        cpu.hooks.register(base + 7, lambda cpu, mem: True)
+        cpu.pc = base
+        cpu.step()
+        self.assertEqual(cpu.pc, base + 7)
 
 
 class TestRxEmuCore(unittest.TestCase):

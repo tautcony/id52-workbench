@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from emu.core import nor
 from emu.runtime import monitor
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SnapshotError
@@ -116,6 +117,14 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                     raw,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'},
                 )
+            elif path == "/api/nor":
+                with session.lock:
+                    if session.mem.nor is None:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                        return
+                    data = bytes(session.mem.ext_flash[nor.START:])
+                self._send(HTTPStatus.OK, "application/octet-stream", data,
+                           headers={"Content-Disposition": 'attachment; filename="id52.nor.bin"'})
             elif path == "/api/snapshot":
                 with session.lock:
                     ticks = session.ticks
@@ -262,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dir", type=Path, help="固件镜像目录（自动读取 component1/3/4.bin）")
     parser.add_argument("--rom", type=Path, help="主控 ROM 镜像（component1.bin）")
     parser.add_argument("--dsp", type=Path, help="DSP SPI Flash 镜像（component3.bin）")
-    parser.add_argument("--ext", type=Path, help="外部 SPI Flash 镜像（component4.bin）")
+    parser.add_argument("--ext", type=Path, help="并行 NOR 基础镜像（component4.bin，只读）")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
@@ -274,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--snapshot", type=Path, help="从指定快照文件恢复运行状态（暂停在快照时刻）")
+    parser.add_argument("--nor", type=Path, help="并行 NOR 可写尾区（256 KiB，首次擦写时创建，默认 <EEPROM>.nor.bin）")
     parser.add_argument("--sd", type=Path, help="SD 卡镜像文件，固件与网页端写入会同步修改文件")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
@@ -283,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.host not in ("localhost", "127.0.0.1"):
             parser.error("MCP 仅支持本机模拟器")
         if args.command:
-            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp, args.sd)):
+            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp, args.sd, args.nor)):
                 parser.error("连接已有实例请用 mcp --port，启动新实例请用 --mcp")
             serve(args.port)
             return 0
@@ -349,10 +359,23 @@ def main(argv: list[str] | None = None) -> int:
             "dsp_rom": dsp_rom,
             "snapshot": args.snapshot,
         }
+        nor_path = args.nor
+        if nor_path is not None and len(ext) != nor.END:
+            parser.error("--nor 需要 16 MiB 的 component4 基础镜像")
+        if nor_path is None and args.eeprom is not None:
+            nor_path = args.eeprom.with_name(args.eeprom.name + ".nor.bin")
+        if nor_path is not None:
+            if not nor_path.parent.is_dir():
+                parser.error(f"NOR 目录不存在：{nor_path.parent}")
+            if nor_path.exists():
+                for source in (rom_path, dsp_path, ext_path, args.eeprom, args.icf, args.sd, args.snapshot):
+                    if source and nor_path.samefile(source):
+                        parser.error("NOR 可写区不能与其他输入共用文件")
+            session_kwargs["nor_path"] = nor_path
         if sd_image is not None:
             session_kwargs["sd_image"] = sd_image
         session = EmuSession(rom, ext, **session_kwargs)
-    except SnapshotError as exc:
+    except (SnapshotError, ValueError, OSError) as exc:
         parser.error(str(exc))
     session.eeprom_path = args.eeprom
     session.sd_path = args.sd
