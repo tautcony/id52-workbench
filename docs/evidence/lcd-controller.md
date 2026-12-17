@@ -1,4 +1,4 @@
-# Phase 2 并行 LCD 控制器与五版本总线协议取证
+# 并行 LCD 控制器（ST7796S）与五版本总线协议取证
 
 对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
 `component1.bin`，以及运行期对并行 `DISPLAY_IO`（`0x06000000..0x0601FFFF`）的全部访问轨迹。
