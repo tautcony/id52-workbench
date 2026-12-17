@@ -191,7 +191,7 @@ class MemoryBus:
         *,
         strict: bool = False,
         strict_devices: bool = False,
-        diagnostics: bool = True,
+        diagnostics: bool = False,
     ) -> None:
         self.rom = bytes(rom)
         # Keep data reads in bus order and precompute instruction order for
@@ -223,6 +223,10 @@ class MemoryBus:
         self._registers: list[_RegisterBinding] = []
         self._register_at: dict[int, tuple[_RegisterBinding, int]] = {}
         self._regions: list[_DeviceRegion] = []
+        self._mmio_pages: list[_DeviceRegion | tuple[_DeviceRegion, ...] | None] = [None] * (
+            self.MMIO_SIZE >> 8
+        )
+        self._display_regions: list[_DeviceRegion] = []
 
         # Phase 0 diagnostics state.
         self.current_pc: int | None = None
@@ -265,7 +269,17 @@ class MemoryBus:
             )
 
     def _region_at(self, addr: int) -> _DeviceRegion | None:
-        for region in self._regions:
+        if 0x00080000 <= addr < 0x00100000:
+            entry = self._mmio_pages[(addr - 0x00080000) >> 8]
+            if entry is None:
+                return None
+            if isinstance(entry, _DeviceRegion):
+                return entry if entry.start <= addr < entry.end else None
+            for region in entry:
+                if region.start <= addr < region.end:
+                    return region
+            return None
+        for region in self._display_regions:
             if region.start <= addr < region.end:
                 return region
         return None
@@ -353,7 +367,22 @@ class MemoryBus:
         for addr in self.mmio_reads.keys() | self.mmio_writes.keys():
             if start <= addr < end:
                 raise ValueError(f"区间与回调重叠绑定: 0x{addr:08X}")
-        self._regions.append(_DeviceRegion(start, size, read, write, name))
+        region = _DeviceRegion(start, size, read, write, name)
+        self._regions.append(region)
+        if self.MMIO_BASE <= start and end <= self.MMIO_BASE + self.MMIO_SIZE:
+            p0 = (start - self.MMIO_BASE) >> 8
+            p1 = (end - 1 - self.MMIO_BASE) >> 8
+            pages = self._mmio_pages
+            for p in range(p0, p1 + 1):
+                cur = pages[p]
+                if cur is None:
+                    pages[p] = region
+                elif isinstance(cur, _DeviceRegion):
+                    pages[p] = (cur, region)
+                else:
+                    pages[p] = cur + (region,)
+        else:
+            self._display_regions.append(region)
 
     def bind_display_io(
         self,

@@ -47,7 +47,7 @@ class HardwareBootTests(unittest.TestCase):
         rom, dsp, flash = (path.read_bytes() for path in components)
         with patch("emu.ui_server.datetime") as clock:
             clock.now.return_value = datetime(2025, 9, 9, 12)
-            session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False)
+            session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False, diagnostics=True)
 
         def standby_digest():
             return sha256(_region(session.frame_raw(), STANDBY_REGION)).hexdigest()

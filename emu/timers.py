@@ -11,6 +11,7 @@ STEPS_PER_MS = 10_000
 CYCLES_PER_STEP = 6
 
 CMT_PRESCALERS: dict[int, int] = {0: 8, 1: 32, 2: 128, 3: 512}
+_CMT_PRESCALE_TUPLE = (8, 32, 128, 512)
 TPU_PRESCALERS: dict[int, int] = {
     0: 1,
     1: 4,
@@ -21,7 +22,9 @@ TPU_PRESCALERS: dict[int, int] = {
     6: 256,
     7: 1024,
 }
+_TPU_PRESCALE_TUPLE = (1, 4, 16, 64, 256, 1024, 256, 1024)
 CMTW_PRESCALERS: dict[int, int] = {0: 8, 1: 32, 2: 128, 3: 512}
+_CMTW_PRESCALE_TUPLE = (8, 32, 128, 512)
 
 TPU_VECTORS: dict[int, dict[str, int]] = {
     1: {"A": 144, "B": 135},
@@ -60,7 +63,7 @@ class CmtChannel:
     def advance(self, delta_cycles: int, icu) -> None:
         if not self.running or delta_cycles <= 0:
             return
-        presc = self.prescaler
+        presc = _CMT_PRESCALE_TUPLE[self.cmcr & 0x3]
         total = self.rem + delta_cycles
         ticks = total // presc
         self.rem = total % presc
@@ -154,14 +157,14 @@ class TpuChannel:
     def advance(self, delta_cycles: int, icu) -> None:
         if not self.running or delta_cycles <= 0:
             return
-        presc = self.prescaler
+        presc = _TPU_PRESCALE_TUPLE[self.tcr & 0x7]
         total = self.rem + delta_cycles
         ticks = total // presc
         self.rem = total % presc
         if ticks == 0:
             return
 
-        cclr = self.cclr
+        cclr = (self.tcr >> 5) & 0x7
         old_tcnt = self.tcnt
         matched_a = False
         matched_b = False
@@ -238,7 +241,7 @@ class TpuChannel:
         if not vecs:
             return None
         best: int | None = None
-        cclr = self.cclr
+        cclr = (self.tcr >> 5) & 0x7
         if (self.tier & 0x01) and "A" in vecs:
             if cclr == 1:
                 d = (
@@ -311,9 +314,9 @@ class CmtwChannel:
         self.rem = 0
 
     def advance(self, delta_cycles: int) -> None:
-        if not self.running or delta_cycles <= 0:
+        if not (self.cmwstr & 0x01) or delta_cycles <= 0:
             return
-        presc = self.prescaler
+        presc = _CMTW_PRESCALE_TUPLE[self.cmwcr & 0x3]
         total = self.rem + delta_cycles
         ticks = total // presc
         self.rem = total % presc
@@ -336,8 +339,8 @@ class TimerUnit:
         self._on_deadline_changed = on_deadline_changed
         self._last_steps = 0
 
-        self._cmt = [CmtChannel(i) for i in range(4)]
-        self._tpu = [TpuChannel(i) for i in range(6)]
+        self._cmt = tuple(CmtChannel(i) for i in range(4))
+        self._tpu = tuple(TpuChannel(i) for i in range(6))
         self._tstr = 0
         self._tsyr = 0
         self._cmtw = CmtwChannel()
@@ -379,7 +382,7 @@ class TimerUnit:
         for ch in self._tpu:
             if ch.running:
                 ch.advance(delta_cycles, icu)
-        if self._cmtw.running:
+        if self._cmtw.cmwstr & 0x01:
             self._cmtw.advance(delta_cycles)
 
     def next_event_steps(self, current_steps: int | None = None, *, sync_first: bool = True) -> int | None:
@@ -393,7 +396,7 @@ class TimerUnit:
                 continue
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
-                cycles_needed = ticks * ch.prescaler - ch.rem
+                cycles_needed = ticks * _CMT_PRESCALE_TUPLE[ch.cmcr & 0x3] - ch.rem
                 steps_needed = max(
                     1, (cycles_needed + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
                 )
@@ -406,7 +409,7 @@ class TimerUnit:
                 continue
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
-                cycles_needed = ticks * ch.prescaler - ch.rem
+                cycles_needed = ticks * _TPU_PRESCALE_TUPLE[ch.tcr & 0x7] - ch.rem
                 steps_needed = max(
                     1, (cycles_needed + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
                 )
