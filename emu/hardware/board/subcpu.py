@@ -209,8 +209,16 @@ class SubCpuDevice:
         return bytes(buf)
 
     def queue_status_frame(self) -> None:
-        """Queue a full 53-byte status frame at offset 0."""
-        self._queue_frame(encode_frame(0, self.build_status_payload()))
+        """Queue a full 53-byte status frame at offset 0, replacing any pending one."""
+        frame = encode_frame(0, self.build_status_payload())
+        prefix = bytes((FRAME_START, 0))
+        for idx, queued in enumerate(self._rx_queue):
+            if queued.startswith(prefix):
+                self._rx_queue[idx] = frame
+                if not self._rx_active:
+                    self._set_miso(0)
+                return
+        self._queue_frame(frame)
 
     def adjust_encoder(self, idx: int, delta: int) -> None:
         """Update encoder counter (0=DIAL, 1=VOL) and queue a 2-byte delta frame."""
