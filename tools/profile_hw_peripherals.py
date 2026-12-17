@@ -20,28 +20,28 @@ import pstats
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from emu.hardware.onchip.adc import S12AdController
-from emu.hardware.board.audio import AudioSink
 from emu.core.cpu import RxCpu
+from emu.core.hooks import HookManager
+from emu.core.memory import MemoryBus
+from emu.hardware.board.audio import AudioSink
 from emu.hardware.board.dsp import DspSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
-from emu.hardware.onchip.gpio import GPIO_BASE, PORT3, PORTG, GpioController
-from emu.core.hooks import HookManager
-from emu.hardware.onchip.icu import Icu
 from emu.hardware.board.keypad import KeypadMatrix
 from emu.hardware.board.lcd import LcdController
-from emu.core.memory import MemoryBus
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
+from emu.hardware.onchip.adc import S12AdController
+from emu.hardware.onchip.gpio import GPIO_BASE, PORT3, GpioController
+from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.session import EmuSession
@@ -73,7 +73,6 @@ def _make_full_bus(*, diagnostics: bool = True) -> dict:
     dsp.install(mem, gpio, icu)
     adc = S12AdController()
     adc.install(mem)
-    subcpu = spiflash
     from emu.hardware.board.subcpu import SubCpuDevice
     sub = SubCpuDevice()
     sub.install(gpio)
@@ -362,7 +361,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if sys.implementation.name == "pypy":
         try:
-            import pypyjit
+            import pypyjit  # pyright: ignore[reportMissingImports]
             pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
         except ImportError:
             pass

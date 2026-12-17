@@ -17,9 +17,9 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
+from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
 from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
-from emu.runtime.session import EmuSession
 from emu.ui_server import make_handler
 
 

@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import importlib.util
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -43,11 +43,13 @@ class Font0InjectionTests(unittest.TestCase):
             levels = 3 if index == 0 else 15
             width, _, height = zh.reference_metrics(font, self.c4)
             for char in "表示背光日":
-                stock = core.glyph_raster(font, self.c4, core.encode_sjis(char))
+                code = core.encode_sjis(char)
+                assert code is not None
+                stock = core.glyph_raster(font, self.c4, code)
                 new = zh.rasterize(char, str(FONT), width, height,
                                    pixel_format=font["pixel_format"])
-                def ink(rows):
-                    return sum(levels - value for row in rows for value in row)
+                def ink(rows, lv=levels):
+                    return sum(lv - value for row in rows for value in row)
 
                 self.assertAlmostEqual(ink(new["rows"]) / ink(stock), 1, delta=0.16,
                                        msg=f"font {index} {char}")
@@ -88,6 +90,7 @@ class Font0InjectionTests(unittest.TestCase):
             for font_id in (0, 3, 4):
                 desc = zh.descriptor(patched_fonts[font_id], self.patched, code)
                 self.assertIsNotNone(desc, f"{char} font {font_id}")
+                assert desc is not None
                 width, top, bottom, height, pointer = desc
                 self.assertEqual(top + bottom + height, patched_fonts[font_id]["line_height"])
                 self.assertNotEqual(pointer, 0)
@@ -115,12 +118,14 @@ class Font0InjectionTests(unittest.TestCase):
                                      f"{char} 0x{code:04x} overwrites a factory descriptor in font {font_id}")
                     desc = zh.descriptor(fonts[font_id], self.patched, code)
                     self.assertIsNotNone(desc, f"{label.get('key')}: {char} font {font_id}")
+                    assert desc is not None
                     width, top, bottom, height, pointer = desc
                     self.assertGreater(width, 0, f"{char} font {font_id}")
                     self.assertGreater(height, 0, f"{char} font {font_id}")
                     self.assertEqual(top + bottom + height, fonts[font_id]["line_height"])
                     self.assertNotEqual(pointer, 0, f"{char} font {font_id}")
                     glyph = core.glyph_of(fonts[font_id], self.patched, code)
+                    assert glyph is not None
                     self.assertFalse(glyph["empty"], f"{label.get('key')}: {char} font {font_id}")
         self.assertTrue(code_owners)
         self.assertTrue(all(len(chars) == 1 for chars in code_owners.values()))

@@ -83,7 +83,7 @@ def telemetry(session):
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),
-        "sd": None if sd_card is None else {
+        "sd": None if (sd_card is None or sdhi is None) else {
             "size_bytes": len(sd_card.image),
             "blocks": sd_card.blocks,
             "state": sd_card.state,

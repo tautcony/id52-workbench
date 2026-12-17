@@ -1,7 +1,7 @@
 """Build a small MBR + FAT32 SD card image for emulator experiments."""
 import argparse
-from pathlib import Path
 import struct
+from pathlib import Path
 
 SECTOR = 512
 

@@ -58,6 +58,7 @@ class DspSerial:
             value = (value << 8) | self._registers[offset]
             if offset == _RDR:
                 self._registers[_SSR] &= ~_RDRF
+                assert self._icu is not None
                 self._icu.clear_irq(SCI1_RXI)
         return value
 
@@ -75,6 +76,7 @@ class DspSerial:
                 self._update_irq()
 
     def _transfer(self) -> None:
+        assert self._gpio is not None
         response = 0xFF
         if not self._gpio.read_pin(PORT2, _CS_PIN) and self._position < len(self._boot_frame):
             response = self._boot_frame[self._position]
@@ -89,6 +91,7 @@ class DspSerial:
         self._update_irq()
 
     def _update_irq(self) -> None:
+        assert self._icu is not None
         if self._registers[_SCR] & _RIE and self._registers[_SSR] & _RDRF:
             self._icu.raise_irq(SCI1_RXI)
         else:

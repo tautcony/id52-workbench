@@ -11,10 +11,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import catalog as catalog_tool
 from . import dat as core
 from . import menu_tiles
 from . import text as firmware_text
-from . import catalog as catalog_tool
 from .display.layout import TEXT_BUDGET
 
 TARGET_FONTS = (0, 3, 4)         # 菜单正文所用字体；三套共用同一组外字码位
@@ -116,7 +116,7 @@ def stock_codes(chars, fonts, component4):
     return result
 
 
-def pointer_index(component1: bytes) -> dict[int, list[int]]:
+def pointer_index(component1: bytes | bytearray) -> dict[int, list[int]]:
     index = {}
     for i, (value,) in enumerate(struct.iter_unpack(">I", component1[:len(component1) // 4 * 4])):
         offset = value - core.COMPONENT1_BASE
@@ -155,7 +155,7 @@ def is_text_boundary(raw: bytes, delta: int) -> bool:
     return index == delta
 
 
-def stray_owners(component1: bytes, record: dict, owners: list[int]) -> list[int]:
+def stray_owners(component1: bytes | bytearray, record: dict, owners: list[int]) -> list[int]:
     """筛出共用后缀的引用。后缀起点必须位于原始文本的字符边界。"""
     offset, span = record["offset"], record["size"]
     raw = bytes(component1[offset:offset + span - 1])
@@ -221,7 +221,7 @@ def apply_patches(component1: bytearray, targets: dict[int, dict],
     return written, skipped
 
 
-def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
+def write_review_list(out: Path, catalog: dict, translations: dict[str, str | tuple[str, str]],
                       build_report: dict) -> Path:
     """生成人工复核用的《文案清单》：原文 + 译文 + 处理状态。"""
     written = {int(entry["offset"], 16) for entry in build_report["written_entries"]}
@@ -253,7 +253,7 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
              "日文列是固件日文显示分支的原文（CP932），中文列是本轮译文，状态列说明写回结果。"
              "「保留原文」包含未收录的数字/方位/格式模板等条目。", ""]
 
-    lines += ["## 页面标题与入口标签（%d 页）" % len(catalog["pages"]), "",
+    lines += [f"## 页面标题与入口标签（{len(catalog['pages'])} 页）", "",
               "| # | 类型 | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|---|"]
     for page in catalog["pages"]:
         for field, label in (("title", "标题"), ("label", "入口")):
@@ -262,7 +262,7 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
             lines.append(table_row(page["index"], label, address(offset), page[f"en_{field}"], jp,
                                    translations.get(jp, ""), status(offset, jp)))
 
-    lines += ["", "## 设置项标签（%d 条）" % len(catalog["items"]), "",
+    lines += ["", f"## 设置项标签（{len(catalog['items'])} 条）", "",
               "| # | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|"]
     for item in catalog["items"]:
         jp = item["jp"]
@@ -271,7 +271,7 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str],
                                translations.get(jp, ""), status(offset, jp)))
 
     options = [option for option in catalog["options"] if option["lang"] == "jp"]
-    lines += ["", "## 选项字符串（%d 个文本槽）" % len(options), "",
+    lines += ["", f"## 选项字符串（{len(options)} 个文本槽）", "",
               "| 文本地址 | 日文原文 | 中文 | 状态 |", "|---|---|---|---|"]
     for option in options:
         jp = option["text"]

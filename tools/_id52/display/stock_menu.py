@@ -5,8 +5,8 @@ from __future__ import annotations
 import struct
 
 from .. import preview as proto
-from .stock_scroll import draw_scrollbar
 from .layout import PAGE_H, PAGE_W
+from .stock_scroll import draw_scrollbar
 
 TITLE_FONT = proto.TITLE_FONT
 TITLE_ORIGIN = (proto.TITLE_X, proto.TITLE_Y)

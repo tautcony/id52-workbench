@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import struct
 import unittest
 from pathlib import Path
 
 from emu.core.cpu import PSW_I, RxCpu
-from emu.hardware.onchip.gpio import GPIO_BASE, GpioController, PORT0, PORT1, PORT2, PORT6, PORTG
 from emu.core.hooks import HookManager
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.gpio import GPIO_BASE, PORT0, PORT1, PORT2, PORT6, PORTG, GpioController
 from emu.hardware.onchip.icu import (
     IER_BASE,
     IPR_BASE,
@@ -16,9 +16,8 @@ from emu.hardware.onchip.icu import (
     Icu,
     ipr_index,
 )
-from emu.core.memory import MemoryBus
 from emu.hardware.onchip.system import SystemController
-from emu.hardware.onchip.timers import CYCLES_PER_STEP, TimerUnit
+from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.session import EmuSession
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -5,9 +5,9 @@ from __future__ import annotations
 import struct
 import sys
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable
-
+from typing import Literal, overload
 
 _U32_STRUCT = struct.Struct(">I")
 _U32_UNPACK_FROM = _U32_STRUCT.unpack_from
@@ -50,7 +50,7 @@ class MmioAccessStat:
         self.consecutive_reads = 0
         self.last_dir = ""
 
-    def as_dict(self) -> dict[str, int | None]:
+    def as_dict(self) -> dict[str, str | int | None]:
         return {
             "address": f"0x{self.address:08X}",
             "reads": self.reads,
@@ -668,6 +668,12 @@ class MemoryBus:
             )
 
     # -- Bus accesses --------------------------------------------------------
+
+    @overload
+    def _resolve(self, addr: int, size: int, write: Literal[True]) -> tuple[bytearray | None, int]: ...
+
+    @overload
+    def _resolve(self, addr: int, size: int, write: Literal[False] = False) -> tuple[bytes | bytearray | None, int]: ...
 
     def _resolve(self, addr: int, size: int, write: bool = False) -> tuple[bytes | bytearray | None, int]:
         if addr < self.RAM_LOW_SIZE and addr + size <= self.RAM_LOW_SIZE:

@@ -4,12 +4,11 @@ import sys
 import unittest
 from pathlib import Path
 
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from _id52 import dat as core  # noqa: E402
-from _id52 import update as update_check  # noqa: E402
 from _id52 import preview as zh  # noqa: E402
+from _id52 import update as update_check  # noqa: E402
 
 
 class UpdateCheckTests(unittest.TestCase):

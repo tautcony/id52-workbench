@@ -43,6 +43,7 @@ def prepare(c1, c4, row_font=0):
         measured = preview.run_text(raw, font, c4, mode=1)
         if is_title:
             x, y = preview.TITLE_X, preview.TITLE_Y
+            row_x = x
             ramp = 0x0A
             bottom = preview.HEADER_H
             budget = preview.PAGE_W - 24
@@ -142,8 +143,8 @@ def render_main(argv: list[str] | None = None):
         parser.error(f"找不到参考帧 {args.compare}")
 
     c4 = args.component4.read_bytes()
+    c1 = args.component1.read_bytes()
     if not args.spec:
-        c1 = args.component1.read_bytes()
         prepare(c1, c4, args.row_font)
     if args.prepare_only:
         return 0
@@ -410,7 +411,7 @@ def loop_main(argv: list[str] | None = None):
         results = re.findall(r"item=(\d+) bytes=(\d+) ok=(\w+) pc=([0-9a-f]+) width=(\d+) expected=(\d+)", run.stdout)
         if len(results) != len(entries):
             raise SystemExit(f"expected {len(entries)} PCode results, found {len(results)}")
-        for index, (item, byte_count, ok, pc, width, want) in enumerate(results):
+        for index, (item, _byte_count, ok, pc, width, want) in enumerate(results):
             if int(item) != index or ok != "true" or int(pc, 16) != 0xB000 or width != want or width != str(expected[index]):
                 raise SystemExit(f"invalid PCode result for row {index}: {results[index]}")
         if not frame_path.is_file() or frame_path.stat().st_size != 0x280 * 280:

@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
+from emu.runtime.session import KEY_PRESS_TICKS, KEY_RELEASE_TICKS, EmuSession
 from emu.server.stream import EmulatorStream, FrameCommitter, RealtimePacer
-from emu.runtime.session import EmuSession, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
 
 
 class HoldTests(unittest.TestCase):

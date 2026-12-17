@@ -33,8 +33,8 @@ watch(
       <div><dt>当前按键</dt><dd class="mono-val">{{ sub.pressed.join(' + ') || '无' }}</dd></div>
     </dl>
     <div class="toolbar">
-      <n-select size="small" v-model:value="key" :options="sub.keys.map(value => ({ label: value, value }))" />
-      <n-input-number size="small" v-model:value="ticks" :min="1" :max="3000" :precision="0" />
+      <n-select v-model:value="key" size="small" :options="sub.keys.map(value => ({ label: value, value }))" />
+      <n-input-number v-model:value="ticks" size="small" :min="1" :max="3000" :precision="0" />
       <span class="legend">ms</span>
       <n-button size="small" type="primary" :disabled="busy" @click="apply({ type: 'key', key, ticks })">
         按下并释放

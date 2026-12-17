@@ -8,7 +8,7 @@ from itertools import chain
 from urllib.parse import urlparse
 
 from wsproto import ConnectionType, WSConnection, events
-from wsproto.extensions import PerMessageDeflate
+from wsproto.extensions import Extension, PerMessageDeflate
 from wsproto.utilities import ProtocolError
 
 FRAME_MARKER = b"\x01"
@@ -183,8 +183,12 @@ class EmulatorStream:
             headers = [(k.encode(), v.encode("latin1")) for k, v in handler.headers.items()]
             ws.initiate_upgrade_connection(headers, handler.path)
             request = next(ws.events())
-            extensions = [PerMessageDeflate()] if any(
-                ext.startswith("permessage-deflate") for ext in request.extensions
+            extensions: list[Extension] = [PerMessageDeflate()] if (
+                isinstance(request, events.Request)
+                and any(
+                    (ext.startswith("permessage-deflate") if isinstance(ext, str) else ext.name == "permessage-deflate")
+                    for ext in request.extensions
+                )
             ) else []
             sock.sendall(ws.send(events.AcceptConnection(extensions=extensions)))
             self.serve(sock, ws)
@@ -309,7 +313,7 @@ class EmulatorStream:
                     next_check = now + interval
                     lcd = getattr(session, "lcd", None)
                     cgen = getattr(lcd, "committed_generation", None)
-                    if isinstance(cgen, int):
+                    if lcd is not None and isinstance(cgen, int):
                         vis = session.display_visible() if callable(getattr(session, "display_visible", None)) else True
                         lcd_key = (cgen, vis)
                         if lcd_key != last_lcd_key or frames.pending is not None or snapshot_restored:

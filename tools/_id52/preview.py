@@ -15,35 +15,32 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import dat as core
-from .dat import COMPONENT1_BASE as BASE, RESOURCE_BASE as RESOURCE_BASE
-from .text import (
-    GLYPH_ALLOC as GLYPH_ALLOC,
-    GLYPH_RECORD as GLYPH_RECORD,
-    USER_AREA as USER_AREA,
-    decode_next as decode_next,
-    decode_text as decode_text,
-    descriptor as descriptor,
-    encode_stock,
-    encode_zh as encode_zh,
-    free_slots as free_slots,
-    inject as inject,
-    is_hanzi as is_hanzi,
-    is_lead_byte as is_lead_byte,
-    rasterize as rasterize,
-    reference_metrics as reference_metrics,
-    run_text as run_text,
-    zh_descriptor_pointer as zh_descriptor_pointer,
-)
-from .display.layout import (
-    PAGE_H as PAGE_H,
-    PAGE_W as PAGE_W,
-    ROW_LOCAL_BOTTOM as ROW_LOCAL_BOTTOM,
-    ROW_LOCAL_RIGHT as ROW_LOCAL_RIGHT,
-    ROW_LOCAL_X as ROW_LOCAL_X,
-    ROW_LOCAL_Y as ROW_LOCAL_Y,
-    ROW_TEXT_ROLE as ROW_TEXT_ROLE,
-    TEXT_BUDGET as TEXT_BUDGET,
-)
+from .dat import COMPONENT1_BASE as BASE
+from .dat import RESOURCE_BASE as RESOURCE_BASE
+from .display.layout import PAGE_H as PAGE_H
+from .display.layout import PAGE_W as PAGE_W
+from .display.layout import ROW_LOCAL_BOTTOM as ROW_LOCAL_BOTTOM
+from .display.layout import ROW_LOCAL_RIGHT as ROW_LOCAL_RIGHT
+from .display.layout import ROW_LOCAL_X as ROW_LOCAL_X
+from .display.layout import ROW_LOCAL_Y as ROW_LOCAL_Y
+from .display.layout import ROW_TEXT_ROLE as ROW_TEXT_ROLE
+from .display.layout import TEXT_BUDGET as TEXT_BUDGET
+from .text import GLYPH_ALLOC as GLYPH_ALLOC
+from .text import GLYPH_RECORD as GLYPH_RECORD
+from .text import USER_AREA as USER_AREA
+from .text import decode_next as decode_next
+from .text import decode_text as decode_text
+from .text import descriptor as descriptor
+from .text import encode_stock
+from .text import encode_zh as encode_zh
+from .text import free_slots as free_slots
+from .text import inject as inject
+from .text import is_hanzi as is_hanzi
+from .text import is_lead_byte as is_lead_byte
+from .text import rasterize as rasterize
+from .text import reference_metrics as reference_metrics
+from .text import run_text as run_text
+from .text import zh_descriptor_pointer as zh_descriptor_pointer
 
 FONT_DIRECTORY = core.FONT_DIRECTORY  # 0x4D010
 GLYPH_PIXELS = (0x33F8F8, 0xCCD294)   # 原厂字模像素区（已排满，无空洞）
@@ -264,6 +261,8 @@ def draw_run(canvas: Canvas, c4: bytes, font: dict, codes: list[int], x: int, y:
             cursor += width
             continue
         rows = core.glyph_raster(font, c4, code)
+        if rows is None:
+            continue
         painted = 0
         for row_index, values in enumerate(rows):
             py = y + top + row_index
@@ -321,27 +320,28 @@ def cmd_analyze(args) -> int:
     page = resolve_spec(spec, c1)
     fonts = core.read_fonts(c1, c4)
     chars = wordlist_hanzi(page)
-    report = {"page": page["page"], "glyph_policy": "NotoSansSC for every Hanzi",
-              "characters": []}
+    report: dict = {"page": page["page"], "glyph_policy": "NotoSansSC for every Hanzi",
+                    "characters": []}
     for char in chars:
-        item = {"char": char, "codepoint": f"U+{ord(char):04X}"}
+        item: dict = {"char": char, "codepoint": f"U+{ord(char):04X}"}
         try:
             raw = char.encode("shift_jis")
-            item["shift_jis"] = raw.hex()
+            shift_jis_hex: str | None = raw.hex()
+            item["shift_jis"] = shift_jis_hex
             item["firmware_code"] = f"0x{int.from_bytes(raw, 'big'):04x}"
             item["shift_jis_encodable"] = True
         except UnicodeEncodeError:
+            shift_jis_hex = None
             item["shift_jis"] = None
             item["firmware_code"] = None
             item["shift_jis_encodable"] = False
-        item["lead_byte_accepted"] = (None if not item["shift_jis_encodable"]
-                                      or len(item["shift_jis"]) != 4
-                                      else is_lead_byte(int(item["shift_jis"][:2], 16)))
+        item["lead_byte_accepted"] = (None if shift_jis_hex is None or len(shift_jis_hex) != 4
+                                      else is_lead_byte(int(shift_jis_hex[:2], 16)))
         item["glyphs"] = {}
         for index in (3, 4, 6, 7):
             code = core.encode_sjis(char)
-            found = code is not None and core.glyph_of(fonts[index], c4, code) is not None \
-                and not core.glyph_of(fonts[index], c4, code)["empty"]
+            glyph = core.glyph_of(fonts[index], c4, code) if code is not None else None
+            found = glyph is not None and not glyph["empty"]
             item["glyphs"][str(index)] = bool(found)
         item["status"] = "unified-font-required"
         report["characters"].append(item)
@@ -725,7 +725,7 @@ def cmd_glyphsheet(args) -> int:
     canvas = Canvas(len(cells) * (width * scale + pad * 2) + pad,
                     height * scale + pad * 2 + 14, "#101010")
     canvas.fill(0, 0, canvas.width, 14, "#202020")
-    for index, (label, rows) in enumerate(cells):
+    for index, (_label, rows) in enumerate(cells):
         if not rows:
             continue
         x0 = pad + index * (width * scale + pad * 2)
@@ -779,6 +779,7 @@ def run_preview(*, verify: bool = False, show: bool = True) -> int:
             emit("\n$ " + " ".join(command))
             with subprocess.Popen([*command], cwd=root, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, text=True, encoding="utf-8") as task:
+                assert task.stdout is not None
                 for line in task.stdout:
                     emit(line.rstrip("\n"))
                 if status := task.wait():

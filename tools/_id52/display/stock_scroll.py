@@ -6,7 +6,6 @@ import struct
 
 from .. import preview as proto
 
-
 SCROLL_RECT_ROLES = {
     "full": 0x551,       # (310, 40, 318, 278), SET display-sized list
     "short_top": 0x552,  # (310, 40, 318, 238)

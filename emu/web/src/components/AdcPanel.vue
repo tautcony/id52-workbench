@@ -43,8 +43,8 @@ function selectChannel(ch: number, sample: number) {
         S12AD0 · AN00{{ channel }}{{ currentHint ? ` · ${currentHint.label}` : '' }}
       </n-tag>
       <n-input-number
-        size="small"
         v-model:value="value"
+        size="small"
         :min="0"
         :max="4095"
         :precision="0"

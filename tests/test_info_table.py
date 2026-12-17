@@ -1,8 +1,8 @@
 """ID-52 info 命令的终端表格格式。"""
 import subprocess
 import sys
-import unittest
 import unicodedata
+import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]

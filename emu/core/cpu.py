@@ -1298,7 +1298,6 @@ class RxCpu:
         scale = 1 << sz
         is_load = bool(op & 0x08)
         b1 = self._f8(pc + 1)
-        dsp5 = ((op & 0x03) << 3) | ((op & 0x04) << 2)  # wait: dsp[4:3] is in op[2]?
         # Let's be exact:
         # Byte 0: 10 sz[1:0] dir[1] d[4] d[2:0]? No:
         # Byte 0: 1 0 sz[1:0] dir d[4] d[3] d[2]? Wait:

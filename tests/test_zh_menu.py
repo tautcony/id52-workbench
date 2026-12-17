@@ -11,11 +11,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import dat as core          # noqa: E402
+from _id52 import build as menu  # noqa: E402
 from _id52 import catalog as cat  # noqa: E402
-from _id52 import build as menu      # noqa: E402
+from _id52 import dat as core  # noqa: E402
 from _id52 import menu_tiles
-from _id52 import preview as proto    # noqa: E402
+from _id52 import preview as proto  # noqa: E402
 
 WORDS = ROOT / "wordlists" / "zh_cn_menu.json"
 STOCK = ROOT / cat.STOCK_DAT
@@ -133,7 +133,7 @@ class MenuCatalogTests(unittest.TestCase):
 
     def test_every_target_fits_its_original_slot(self):
         overflow = []
-        for offset, record in self.targets.items():
+        for _offset, record in self.targets.items():
             need = predicted_bytes(record["zh"]) + 1
             if need > record["size"]:
                 overflow.append((record["zh"], need, record["size"]))

@@ -55,8 +55,8 @@ function drive(level: number | null) {
     <span class="legend">点击行或引脚位快速切换</span>
   </div>
   <div class="toolbar">
-    <n-select size="small" v-model:value="port" :options="ports" />
-    <n-select size="small" v-model:value="pin" :options="pins" />
+    <n-select v-model:value="port" size="small" :options="ports" />
+    <n-select v-model:value="pin" size="small" :options="pins" />
     <n-button size="small" @click="drive(0)">拉低 (0)</n-button>
     <n-button size="small" @click="drive(1)">拉高 (1)</n-button>
     <n-button size="small" secondary @click="drive(null)">释放</n-button>

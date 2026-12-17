@@ -39,24 +39,30 @@ const screenBrightness = computed(() => {
     </div>
 
     <div class="bezel" :class="{ 'backlight-off': state?.backlight_on === false }">
-      <canvas ref="canvasRef" class="screen" width="320" height="280"
-              :style="{ filter: `brightness(${screenBrightness})` }" />
-      <div v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
-           class="power-off-hint">
+      <canvas
+        ref="canvasRef" class="screen" width="320" height="280"
+        :style="{ filter: `brightness(${screenBrightness})` }"
+      />
+      <div
+        v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
+        class="power-off-hint"
+      >
         已关机 · 请长按「电源 PWR」开机
       </div>
       <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
         背光关闭
       </span>
-      <button v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
-              class="start" @click="toggleRun">
+      <button
+        v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
+        class="start" @click="toggleRun"
+      >
         <n-icon :size="18"><Play /></n-icon>启动仿真
       </button>
     </div>
 
     <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
       <div class="bank">
-        <button v-bind="keyBindings('MENU')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
+        <button v-bind="keyBindings('MENU')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3" /><path d="M9 5H2v3m3-3v2" /></svg></small></button>
         <button v-bind="keyBindings('MODE')">MODE<small>SCAN</small></button>
         <button v-bind="keyBindings('MAIN')">MAIN<small>DUAL</small></button>
       </div>
@@ -64,13 +70,13 @@ const screenBrightness = computed(() => {
         <svg class="rim" viewBox="0 0 100 100" aria-hidden="true">
           <defs>
             <clipPath id="key-top" clipPathUnits="objectBoundingBox">
-              <path d="M.13 .03 H.86 C.98 .03 1 .21 .94 .39 Q.87 .62 .84 .82 Q.82 .97 .7 .97 H.14 Q.03 .97 .03 .76 L.02 .25 Q.02 .03 .13 .03Z"/>
+              <path d="M.13 .03 H.86 C.98 .03 1 .21 .94 .39 Q.87 .62 .84 .82 Q.82 .97 .7 .97 H.14 Q.03 .97 .03 .76 L.02 .25 Q.02 .03 .13 .03Z" />
             </clipPath>
             <clipPath id="key-mid" clipPathUnits="objectBoundingBox">
-              <path d="M.16 .03 H.69 Q.8 .03 .81 .24 Q.83 .5 .87 .72 Q.9 .97 .77 .97 H.17 Q.06 .97 .06 .74 L.04 .26 Q.03 .03 .16 .03Z"/>
+              <path d="M.16 .03 H.69 Q.8 .03 .81 .24 Q.83 .5 .87 .72 Q.9 .97 .77 .97 H.17 Q.06 .97 .06 .74 L.04 .26 Q.03 .03 .16 .03Z" />
             </clipPath>
             <clipPath id="key-bottom" clipPathUnits="objectBoundingBox">
-              <path d="M.25 .03 H.87 C.99 .03 1 .28 .94 .45 Q.79 .97 .62 .97 H.38 Q.23 .97 .2 .71 L.15 .34 Q.11 .03 .25 .03Z"/>
+              <path d="M.25 .03 H.87 C.99 .03 1 .28 .94 .45 Q.79 .97 .62 .97 H.38 Q.23 .97 .2 .71 L.15 .34 Q.11 .03 .25 .03Z" />
             </clipPath>
             <path id="dial-face" d="M36 6 H64 C84 6 97 29 97 50 S84 94 64 94 H36 C16 94 3 71 3 50 S16 6 36 6Z" />
             <clipPath id="dial-clip" clipPathUnits="objectBoundingBox">
@@ -95,7 +101,7 @@ const screenBrightness = computed(() => {
     </fieldset>
 
     <n-text depth="3" class="hint">
-      <span v-if="!queuedKeyCount"><kbd>M</kbd>菜单　<kbd>D</kbd>主频段 / 双守候　<kbd>Q</kbd>快捷</span>
+      <span v-if="!queuedKeyCount"><kbd>M</kbd>菜单 <kbd>D</kbd>主频段 / 双守候 <kbd>Q</kbd>快捷</span>
       <span v-else>排队中：{{ queuedKeyCount }} 项</span>
     </n-text>
   </n-card>

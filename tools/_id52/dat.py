@@ -513,7 +513,8 @@ def cmd_coverage(args) -> int:
             if code is None:
                 no_code.append(ch)
                 continue
-            if glyph_of(f, c4, code) is None or glyph_of(f, c4, code).get("empty"):
+            glyph = glyph_of(f, c4, code)
+            if glyph is None or glyph.get("empty"):
                 no_glyph.append(ch)
             else:
                 ok.append(ch)
@@ -570,11 +571,11 @@ def cmd_pack(args) -> int:
     base_images, base_report = unpack(base_raw)
     root = Path(args.components)
     images = []
-    for i, (name, _old) in enumerate(base_images):
+    for i, (_name, _old) in enumerate(base_images):
         path = root / f"component{i + 1}.bin"
         images.append(path.read_bytes() if path.exists() else _old)
     preserved = []
-    for i, (name, old) in enumerate(base_images):
+    for i, (_name, old) in enumerate(base_images):
         preserved.append(None if images[i] != old else
                          base_raw[base_report["components"][i]["offset"]:
                                   base_report["components"][i]["offset"]

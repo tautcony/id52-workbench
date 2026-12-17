@@ -13,17 +13,14 @@ from unittest.mock import patch
 
 from emu.core.memory import MemoryBus
 from emu.hardware.onchip.icu import Icu
-from emu.runtime.session import EmuSession
-from emu.ui_server import make_handler
-from emu.utils.fatfs import FatError, FatVolume
 from emu.hardware.onchip.sdhi import (
     ARG,
     BUF0,
     CMD,
-    DMAC2_BASE,
-    DMAC2I_VECTOR,
     DMA_MODE,
     DMA_MODE_EN,
+    DMAC2_BASE,
+    DMAC2I_VECTOR,
     INFO1,
     INFO1_AE,
     INFO1_CD,
@@ -43,6 +40,9 @@ from emu.hardware.onchip.sdhi import (
     SdCard,
     SdhiController,
 )
+from emu.runtime.session import EmuSession
+from emu.ui_server import make_handler
+from emu.utils.fatfs import FatError, FatVolume
 from tools.analysis.sd_image import make_fat16_image, make_fat32_image, make_sd_image
 
 
@@ -195,6 +195,7 @@ class SdhiTests(unittest.TestCase):
             with patch.object(EmuSession, "_run_steps"):
                 session = EmuSession(bytes(rom), b"", sd_image=bytearray(sd_file.read_bytes()))
             session.sd_path = sd_file
+            assert session.sdhi.card is not None
             session.sdhi.card.write_sector(2047, b"SEC" + b"\x00" * 509)
             self.assertEqual(sd_file.read_bytes()[2047 * 512 : 2047 * 512 + 3], b"SEC")
 

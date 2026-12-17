@@ -290,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
 
     use_jit = sys.implementation.name == "pypy"
     if use_jit:
-        import pypyjit
+        import pypyjit  # pyright: ignore[reportMissingImports]
 
         # Shorter traces reduce compilation cost in the branch-heavy RX decoder.
         pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
@@ -359,6 +359,7 @@ def main(argv: list[str] | None = None) -> int:
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     if args.mcp:
+        from emu.server.mcp_server import serve
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             print(f"ID-52 UI Emulator listening at {url}", file=sys.stderr)
