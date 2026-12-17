@@ -5,6 +5,7 @@
 ## 一、文档类
 
 ### 1. 指南与架构（`docs/`）
+- [仿真控制台与 MCP](emu-console.md) — 启动、限速、输入队列和子系统操作
 - [manual.md](manual.md) — ID-52A/E 固件汉化与虚拟机操作手册（工具用法、DAT 容器格式、字库与写回约束）
 - [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
 

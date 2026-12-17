@@ -1,4 +1,5 @@
 export interface EmulatorState {
+  devices: Devices
   seq: number
   pc: string
   sp: string
@@ -7,7 +8,10 @@ export interface EmulatorState {
   ticks: number
   emulated_ms: number
   wall_ms: number
-  emu_real_ratio: number
+  realtime: boolean
+  queued_inputs: number
+  run_ticks: number
+  run_wall_ms: number
   tick_irq: number
   tick_deferred: number
   tick_pending: boolean
@@ -20,8 +24,10 @@ export interface EmulatorState {
   backlight_on?: boolean
   backlight_dac?: number
   panel_powered?: boolean
-  power_source: string
-  power_mv: number
+  battery_type: 'lithium' | 'dry'
+  battery_mv: number
+  external_connected: boolean
+  external_mv: number
   power_presets: Record<string, [number, number, number]>
   display_on?: boolean
   eeprom_writes: number
@@ -31,4 +37,18 @@ export interface EmulatorState {
   audio_pending?: number
   audio_dropped?: number
   audio_beeps?: number
+}
+
+export type PostAction = (payload: Record<string, unknown>) => Promise<EmulatorState>
+export type Notify = (message: string, type?: 'error' | 'info') => void
+interface Timer { running: boolean; counter: number; compare: number }
+interface Devices {
+  cpu: { registers: number[]; psw: number; intb: number; waiting: boolean }
+  irq: { vector: number; enabled: boolean; pending: boolean; priority: number; delivered: number }[]
+  timers: { tmr01: string; tpu: Timer[]; cmt: Timer[] }
+  adc: { channels: number[][]; conversions: number }
+  gpio: { input: number; output: number; direction: number; mask: number; drive: number }[]
+  subcpu: { tx: number; rx: number; connected: boolean; pressed: string[]; keys: string[]; encoders: number[]; payload: string }
+  rtc: string
+  lcd: { total_frames: number; command_count: number; window: number[]; invalid_writes: number }
 }

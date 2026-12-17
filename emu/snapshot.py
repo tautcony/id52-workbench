@@ -194,6 +194,8 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
         },
         "timers": {
             "last_steps": int(timers._last_steps),
+            "tmr01": timers._tmr.regs.hex(),
+            "tmr01_rem": timers._tmr.rem,
             "tstr": int(timers._tstr),
             "tsyr": int(timers._tsyr),
             "cmt": [
@@ -278,8 +280,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
         },
         "subcpu": {
             "connected": bool(subcpu.connected),
-            "power_source": subcpu.power_source,
-            "power_mv": subcpu.power_mv,
+            **subcpu.power_state(),
             "encoders": [int(x) for x in subcpu.encoders],
             "key_columns": int(subcpu.key_columns),
             "tx_frames": int(subcpu.tx_frames),
@@ -568,6 +569,15 @@ def apply_snapshot(
     # Apply TimerUnit.
     timers = session.timers
     timers._last_steps = int(tmr_d["last_steps"])
+    if "tmr01" in tmr_d:
+        timers._tmr.regs[:] = _hex_to_bytes(tmr_d["tmr01"], expected_len=12, name="tmr01")
+    elif icu.is_enabled(timers._tmr.VECTOR):
+        # Older snapshots did not capture the power monitor timer. Recover
+        # the paired mode configured by the guest, starting a fresh period.
+        timers._tmr.regs[:] = bytes.fromhex("4848 e0f0 16e2 0000 0000 180d")
+    else:
+        timers._tmr.regs[:] = bytes(12)
+    timers._tmr.rem = int(tmr_d.get("tmr01_rem", 0))
     timers._tstr = int(tmr_d["tstr"])
     timers._tsyr = int(tmr_d["tsyr"])
     for ch, src in zip(timers._cmt, tmr_d["cmt"], strict=True):
@@ -598,7 +608,10 @@ def apply_snapshot(
         setattr(timers._cmtw, field, int(cmtw_d[field]))
 
     # Apply GPIO (direct copy without firing watchers).
-    session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
+    if "battery_type" in sub_d:
+        session.subcpu.set_power(**{k: sub_d[k] for k in session.subcpu.power_state()}, notify=False)
+    else:
+        session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
     gpio = session.gpio
     for attr, key in (
         ("pdr", "pdr"), ("podr", "podr"), ("pmr", "pmr"), ("odr", "odr"),

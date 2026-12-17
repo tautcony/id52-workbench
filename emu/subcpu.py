@@ -77,8 +77,10 @@ class SubCpuDevice:
         self.encoders: list[int] = [0, 0]
         self.key_columns: int = 0xFF
         self.ptt_pressed = False
-        self.power_source = "external"
-        self.power_mv = POWER_PRESETS["external"][0]
+        self.battery_type = "lithium"
+        self.battery_mv = POWER_PRESETS["lithium"][0]
+        self.external_mv = POWER_PRESETS["external"][0]
+        self.external_connected = True
 
         # Diagnostic counters.
         self.tx_frames: int = 0
@@ -137,27 +139,56 @@ class SubCpuDevice:
         self._set_ack(1)
         self._set_miso(1)
 
-    def set_power(self, source: str, mv: int | None = None, *, notify: bool = True) -> None:
-        if not isinstance(source, str) or source not in POWER_PRESETS:
-            raise ValueError("未知电源类型")
-        default, low, high = POWER_PRESETS[source]
-        if mv is None:
-            mv = default
-        if type(mv) is not int or not low <= mv <= high:
-            raise ValueError(f"电压范围为 {low}–{high} mV")
-        self.power_source, self.power_mv = source, mv
+    @property
+    def power_source(self) -> str:
+        return "external" if self.external_connected else self.battery_type
+
+    @property
+    def power_mv(self) -> int:
+        return self.external_mv if self.external_connected else self.battery_mv
+
+    def power_state(self) -> dict:
+        return dict(battery_type=self.battery_type, battery_mv=self.battery_mv,
+                    external_connected=self.external_connected, external_mv=self.external_mv)
+
+    def set_power(self, source=None, mv=None, *, battery_type=None, battery_mv=None,
+                  external_connected=None, external_mv=None, notify=True) -> None:
+        if source is not None:
+            if not isinstance(source, str) or source not in POWER_PRESETS:
+                raise ValueError("未知电源类型")
+            external_connected = source == "external"
+            if external_connected:
+                external_mv = mv
+            else:
+                battery_type, battery_mv = source, mv
+        kind = self.battery_type if battery_type is None else battery_type
+        if kind not in ("lithium", "dry"):
+            raise ValueError("未知电池类型")
+        if battery_mv is None:
+            battery_mv = self.battery_mv if kind == self.battery_type else POWER_PRESETS[kind][0]
+        if external_mv is None:
+            external_mv = self.external_mv
+        if external_connected is None:
+            external_connected = self.external_connected
+        if type(external_connected) is not bool:
+            raise ValueError("外接状态无效")
+        for name, value in ((kind, battery_mv), ("external", external_mv)):
+            _, low, high = POWER_PRESETS[name]
+            if type(value) is not int or not low <= value <= high:
+                raise ValueError(f"电压范围为 {low}–{high} mV")
+        self.battery_type, self.battery_mv = kind, battery_mv
+        self.external_connected, self.external_mv = external_connected, external_mv
         if self._gpio is not None:
-            self._gpio.set_external_input(PORT4, 0, int(source == "dry"))
+            self._gpio.set_external_input(PORT4, 0, int(kind == "dry"))
         if notify:
             self.queue_status_frame()
 
     def _power_samples(self) -> tuple[int, int, int]:
-        # Approximate ADC scales. DC-IN retains the original 128 counts at 12 V
-        # after the firmware shifts the 10-bit sample right by two.
-        dc = round(self.power_mv * 512 / 12000) if self.power_source == "external" else 0
-        battery_mv = 7400 if self.power_source == "external" else self.power_mv
-        battery = round(battery_mv / 11.13)
-        sense = 0 if self.power_source == "dry" else round(battery_mv / 9.61)
+        # Invert the firmware's decivolt conversions at FFEC883F and FFEC8865.
+        # DC-IN drops two low bits before conversion.
+        dc = 4 * round(self.external_mv * 0x43BC / (10 * 0x2010C)) if self.external_connected else 0
+        battery = round(self.battery_mv * 0x8BDD0 / (10 * 0x7DAF0))
+        sense = round(self.battery_mv * 0x8BDD0 / (10 * 0x78D98)) if self.battery_type == "lithium" else 0
         return dc, sense, battery
 
     def build_status_payload(self) -> bytes:

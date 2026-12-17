@@ -47,6 +47,9 @@ class SnapshotTests(unittest.TestCase):
         for source, mv in (("dry", -1), ("lithium", 9000), ("unknown", 1), ("dry", 7.6)):
             with self.assertRaises(ValueError):
                 session.handle_action({"type": "power", "source": source, "mv": mv})
+        session.handle_action({"type": "power", "external_mv": 13800})
+        self.assertFalse(session.subcpu.external_connected)
+        self.assertEqual(session.subcpu.build_status_payload()[36:38], bytes(2))
         payload = session.subcpu.build_status_payload()
         snapshot = session.save_snapshot()
         session.handle_action({"type": "reset"})
@@ -55,6 +58,7 @@ class SnapshotTests(unittest.TestCase):
         session.load_snapshot(snapshot)
         self.assertEqual(session.state_dict()["power_source"], "dry")
         self.assertEqual(session.state_dict()["power_mv"], 7600)
+        self.assertEqual(session.state_dict()["external_mv"], 13800)
         self.assertEqual(session.subcpu.build_status_payload(), payload)
 
     def test_ptt_roundtrip(self):

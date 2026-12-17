@@ -284,6 +284,8 @@ class KeypadAndAdcTests(unittest.TestCase):
         session.mem.write_u16(0x0600FFFE, 0x2C)  # RAMWR
         session.mem.write_u16(0x0601FFFE, 0xF800)
 
+        session.gpio.pdr[PORTG] = 1 << 7
+        session.gpio.podr[PORTG] = 1 << 7
         session.gpio.pdr[PORTF] = 1 << 5
         session.gpio.podr[PORTF] = 1 << 5
         self.assertTrue(session.backlight_on())
@@ -291,8 +293,11 @@ class KeypadAndAdcTests(unittest.TestCase):
         png_on = session.frame_png()
         self.assertNotEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
-        # Turn off backlight via PORTF.5 = 0 -> frame_raw becomes black and frame_png updates
         session.gpio.podr[PORTF] = 0
+        self.assertTrue(session.panel_powered())
+        self.assertTrue(session.backlight_on())
+        self.assertEqual(session.frame_png(), png_on)
+        session.gpio.podr[PORTG] = 0
         self.assertFalse(session.backlight_on())
         self.assertFalse(session.state_dict()["backlight_on"])
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
@@ -341,6 +346,24 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         diag = session.device_diagnostics()
         self.assertEqual(diag["dsp"]["version"], "3.41-000")
 
+    def test_voltage_samples_refresh_without_source_change(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        session._advance_ticks(6500)
+        self.assertGreater(session.icu.delivered[146], 0)
+        self.assertEqual(session.mem.read_u8(0x403DE), 158)
+        session.handle_action({"type": "power", "external_mv": 13800})
+        session._advance_ticks(3200)
+        dc = session.mem.read_u8(0x403DE)
+        self.assertEqual((dc * 0x2010C // 0x43BC + 5) // 10, 138)
+        session.handle_action({"type": "power", "external_connected": False})
+        for mv in (7400, 7800):
+            session.handle_action({"type": "power", "battery_mv": mv})
+            session._advance_ticks(3200)
+            raw = session.mem.read_u16(0x403DC)
+            self.assertEqual((raw * 0x7DAF0 // 0x8BDD0 + 5) // 10, mv // 100)
+            self.assertEqual(session.mem.read_u8(0x403DE), 0)
+            self.assertEqual(session.subcpu.external_mv, 13800)
+
     def test_power_action_drives_firmware_and_dc_backlight(self) -> None:
         session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
         session._advance_ticks(6500)
@@ -356,7 +379,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
             self.assertTrue(session.backlight_on())
         session.handle_action({"type": "power", "source": "lithium", "mv": 7800})
         session._advance_ticks(4500)
-        self.assertEqual(session.mem.read_bytes(0x4B242, 2), bytes(divmod(701, 128)))
+        self.assertEqual(session.mem.read_bytes(0x4B242, 2), bytes(divmod(868, 128)))
         self.assertFalse(session.backlight_on())
         self.assertTrue(session.panel_powered())
         session.handle_action({"type": "power", "source": "external"})
@@ -387,6 +410,19 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertTrue(session.backlight_on())
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
+    def test_build_127_ptt_keeps_display_visible(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        session._advance_ticks(6500)
+        session.begin_hold({"key": "PTT"})
+        for ticks, pressed in ((300, True), (900, True), (600, False)):
+            if not pressed:
+                session.end_hold()
+            session._advance_ticks(ticks)
+            self.assertEqual(bool(session.mem.read_u8(0x47665) & 0x80), pressed)
+            self.assertTrue(session.panel_powered())
+            self.assertTrue(session.backlight_on())
+            self.assertTrue(any(session.frame_raw()))
+
     def test_build_127_power_off_and_wake(self) -> None:
         session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
         session._advance_ticks(6500)
@@ -397,12 +433,14 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         session.keypad.press("POWER")
         session._advance_ticks(1500)
         session.keypad.release("POWER")
-        self.assertFalse(session.backlight_on())
-        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
-
-        # Wait for shutdown sequence to enter CPU WAIT
+        # POWER OFF... stays visible while firmware finishes shutdown.
+        self.assertTrue(session.backlight_on())
+        self.assertTrue(any(session.frame_raw()))
         session._advance_ticks(12000)
         self.assertTrue(session.cpu.waiting)
+        self.assertFalse(session.panel_powered())
+        self.assertFalse(session.backlight_on())
+        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
         # Press POWER again -> IRQ1 wakes CPU and boots back to standby
         session.keypad.press("POWER")

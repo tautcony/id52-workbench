@@ -72,6 +72,10 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 
 ---
 
+## 控制台与运行时钟
+
+[仿真控制台与 MCP](emu-console.md) 通过 `EmulatorStream` 共用一个运行时钟和输入队列。`emu/monitor.py` 汇集外设状态与 RAM 读取，`emu/mcp_server.py` 通过本机 HTTP 连接同一会话。前端 `emu/web/src/components` 按子系统拆分 Vue 面板，`composables` 分别管理连接、输入、显示、音频和快照。Vite 将 `pcm.worklet.js` 单独打包。
+
 ## 二、硬件抽象与内部逻辑
 
 ### 1. CPU 核心、总线、时钟与中断仲裁
@@ -82,7 +86,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 | **MemoryBus** | [memory.py](../emu/memory.py) | 全地址空间 | 统一路由 ROM（`0xFFE00000..`）、擦除态低 Bank（`0xFFC00000..0xFFDFFFFF` 返回 `0xFF`）、ExtFlash（`0x05000000..`）、RAM 与设备回调。按大端字节序拆分/合并 `read_u8/16/32` 与 `write_u8/16/32`（一次访问一次副作用）；记录当前指令 `pc`，维护未实现 MMIO 统计与 `[MMIO-POLL]` 高频轮询滑动窗口告警。 |
 | **SystemController** | [system.py](../emu/system.py) | `0x00080000..0x000803FF` | 建模 `PRCR`（`0xA5` 密钥保护）、`MOSCCR`/`PLLCR2` 写入后动态置位 `OSCOVFSR` 稳定标志（`MOOVF`/`PLOVF`）、`SYSCR0`/`SYSCR1`、`MSTPCRA..D` 及 `SWRR` 软件复位（写 `0xA501` 触发）。 |
 | **Icu** | [icu.py](../emu/icu.py) | `0x00087000..0x000875FF` | 管理 `IR[n]`（写 0 清除、写 1 无效，读前触发 `before_ir_read` 同步定时器）、`IER`、`IPR`（向量 `28..31` 映射到 `IPR[4..7]`，其余直接下标）与 `DMRSR0..7`。投递时优先将匹配向量转交已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁最高优先级中断交付 CPU。 |
-| **TimerUnit** | [timers.py](../emu/timers.py) | `CMT`/`TPU`: `0x88000..`, `CMTW0`: `0x94280..` | 基于 `cpu.steps` 与 `PCLKB=60 MHz` 换算各通道分频计数。`TPU` 区分自由运行与 `TGRA` 比较清零模式，保护 `TGRA = TCNT + 1` 边界防止 65,536 回绕；匹配时置位对应 `ICU.IR` 并通过 `next_event_steps()` 为主循环提供精确唤醒期限。 |
+| **TimerUnit** | [timers.py](../emu/timers.py) | `CMT`/`TPU`: `0x88000..`, `CMTW0`: `0x94280..`, [TMR0/1](hardware/onchip-peripherals.md#tmr01-与电源采样): `0x88200` | 基于 `cpu.steps` 与 `PCLKB=60 MHz` 换算各通道分频计数。`TPU` 区分自由运行与 `TGRA` 比较清零模式，保护 `TGRA = TCNT + 1` 边界防止 65,536 回绕；匹配时置位对应 `ICU.IR` 并通过 `next_event_steps()` 为主循环提供精确唤醒期限。 |
 | **GpioController** | [gpio.py](../emu/gpio.py) | `0x0008C000..0x0008C0FF` | 维护 `PDR`（方向）、`PODR`（输出锁存）、`ODR`（开漏）、`default_pull`（上拉）与外部设备驱动 `ext_mask`/`ext_drive`，实时合成 `PIDR` 实际线电平（开漏输出 1 时释放为高阻，由上拉或外部设备拉低）。外部设备通过 `watch(port, pin, cb)` 监听引脚边沿与方向变化。 |
 
 ### 2. 显示控制器

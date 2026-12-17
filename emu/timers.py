@@ -324,6 +324,42 @@ class CmtwChannel:
             self.cmwcnt = (self.cmwcnt + ticks) & 0xFFFFFFFF
 
 
+class TmrPair:
+    """TMR0/1 in the cascaded compare-A mode used by the power monitor."""
+
+    BASE = 0x88200
+    VECTOR = 146
+    DIVISOR = 1024
+
+    def __init__(self) -> None:
+        self.regs = bytearray(12)
+        self.rem = 0
+
+    def running(self) -> bool:
+        return (self.regs[10] == 0x18 and self.regs[11] == 0x0D
+                and self.regs[0] & 0x18 == 0x08)
+
+    def distance(self) -> int:
+        compare = self.regs[4] << 8 | self.regs[5]
+        count = self.regs[8] << 8 | self.regs[9]
+        return ((compare - count) & 0xFFFF) + 1
+
+    def advance(self, cycles: int, icu) -> None:
+        if not self.running():
+            return
+        ticks, self.rem = divmod(self.rem + cycles, self.DIVISOR)
+        if not ticks:
+            return
+        distance = self.distance()
+        if ticks >= distance:
+            count = (ticks - distance) % ((self.regs[4] << 8 | self.regs[5]) + 1)
+            if self.regs[0] & 0x40:
+                icu.raise_irq(self.VECTOR)
+        else:
+            count = ((self.regs[8] << 8 | self.regs[9]) + ticks) & 0xFFFF
+        self.regs[8], self.regs[9] = divmod(count, 256)
+
+
 class TimerUnit:
     """Lazy-synced Renesas RX timer peripheral unit (CMT0..3, TPU0..5, CMTW0)."""
 
@@ -343,6 +379,7 @@ class TimerUnit:
         self._tpu = tuple(TpuChannel(i) for i in range(6))
         self._tstr = 0
         self._tsyr = 0
+        self._tmr = TmrPair()
         self._cmtw = CmtwChannel()
         self._cmt_start_cbs: dict[int, list[Callable[[bool], None]]] = {
             i: [] for i in range(4)
@@ -366,6 +403,7 @@ class TimerUnit:
             ch.reset()
         self._tstr = 0
         self._tsyr = 0
+        self._tmr = TmrPair()
         self._cmtw.reset()
 
     def sync(self, current_steps: int | None = None) -> None:
@@ -376,6 +414,7 @@ class TimerUnit:
         self._last_steps = now
         delta_cycles = delta_steps * CYCLES_PER_STEP
         icu = self._icu
+        self._tmr.advance(delta_cycles, icu)
         for ch in self._cmt:
             if ch.running:
                 ch.advance(delta_cycles, icu)
@@ -417,6 +456,11 @@ class TimerUnit:
                 if earliest is None or cand < earliest:
                     earliest = cand
 
+        if self._tmr.running() and self._tmr.regs[0] & 0x40:
+            cycles = self._tmr.distance() * self._tmr.DIVISOR - self._tmr.rem
+            deadline = now + (cycles + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
+            if earliest is None or deadline < earliest:
+                earliest = deadline
         return earliest
 
     # -- Register installation -----------------------------------------------
@@ -425,6 +469,19 @@ class TimerUnit:
         self._install_cmt(mem)
         self._install_tpu(mem)
         self._install_cmtw(mem)
+
+        def read_tmr(addr: int, size: int) -> int:
+            self.sync()
+            offset = addr - TmrPair.BASE
+            return int.from_bytes(self._tmr.regs[offset:offset + size], "big")
+
+        def write_tmr(addr: int, size: int, value: int) -> None:
+            self.sync()
+            offset = addr - TmrPair.BASE
+            self._tmr.regs[offset:offset + size] = value.to_bytes(size, "big")
+            self._notify_deadline()
+
+        mem.bind_region(TmrPair.BASE, 12, read=read_tmr, write=write_tmr, name="TMR0/1")
 
     def _install_cmt(self, mem: MemoryBus) -> None:
         def _bind_cmstr(addr: int, base_ch: int, name: str) -> None:

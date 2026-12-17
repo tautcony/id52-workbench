@@ -203,6 +203,23 @@ class TimerUnitTests(unittest.TestCase):
         timers.install(mem)
         return mem, icu, timers, steps
 
+    def test_power_monitor_cascaded_compare(self) -> None:
+        mem, icu, timers, steps = self._make_timers()
+        mem.write_u8(0x88200, 0x48)
+        mem.write_u16(0x88204, 0x16E2)
+        mem.write_u8(0x8820A, 0x18)
+        self.assertIsNone(timers.next_event_steps())
+        mem.write_u8(0x8820B, 0x0D)
+        period = 5859 * 1024 // 6
+        self.assertEqual(timers.next_event_steps(), period)
+        steps[0] = period - 1
+        self.assertEqual(mem.read_u16(0x88208), 5858)
+        self.assertFalse(icu.is_pending(146))
+        steps[0] += 1
+        self.assertEqual(mem.read_u16(0x88208), 0)
+        self.assertTrue(icu.is_pending(146))
+        self.assertEqual(timers.next_event_steps(), 2 * period)
+
     def test_cmt_compare_match_prescaler_and_cycle_remainders(self) -> None:
         mem, icu, timers, steps = self._make_timers()
 
