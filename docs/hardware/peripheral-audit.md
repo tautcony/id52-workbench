@@ -8,7 +8,7 @@
 
 ### 主控、存储与音频
 
-从 RX 主控沿总线查找设备。片内代码 Flash 和 component4 走存储器映射，component3 经 SCIFA10 读取。TF 卡的 SD 主机命令路径已由专项探针验证，运行时尚未接入。
+从 RX 主控沿总线查找设备。片内代码 Flash 和 component4 走存储器映射，component3 经 SCIFA10 读取，TF 卡经片内 SD 主机控制器（`0x0008AC00`）与 DMAC2（`0x00082080`）接入。
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
     AUDIO --- BEEP["CMT1 → DMAC0 → DAC"] --> OUT
     AUDIO --- RXDMA["SSI / DMAC5 接收寄存器"]
     MIC["麦克风 / 外接耳麦"] -.-> RXDMA
-    BUS -.-> SD["SD 主机 · 0x8AC00"] -.-> CARD["TF 卡"]
+    BUS --- SD["SD 主机 · 0x8AC00 / DMAC2"] --- CARD["TF 卡"]
     CPU -.-> GPS["GPS · 接口待定"]
     CPU -.-> USB["USB"]
     CPU -.-> BT["蓝牙 / 无线耳机"]
@@ -35,8 +35,8 @@ flowchart LR
 
     classDef partial fill:#fff2d6,stroke:#b26700,color:#522e00
     classDef missing fill:#eef0f3,stroke:#687384,color:#263341
-    class MEM,SYS,ADC,GPIO,SPI,SCI,DSP,AUDIO,RXDMA partial
-    class RF,MIC,SD,CARD,GPS,USB,BT,CIV missing
+    class MEM,SYS,ADC,GPIO,SPI,SCI,DSP,AUDIO,RXDMA,SD,CARD partial
+    class RF,MIC,GPS,USB,BT,CIV missing
 ```
 
 ### GPIO、面板与 Sub-CPU
@@ -76,19 +76,19 @@ flowchart LR
 | SSI、DAC、DMA | [音频模型](../../emu/hardware/board/audio.py) 有提示音及 PCM 输出，绑定 DMAC0/4/5 | 未见持续填充 DMAC5 的麦克风输入或通用 DMA 引擎 |
 | SYSTEM、GPIO、ICU、定时器 | [片内外设](onchip-peripherals.md) 覆盖启动和部分调度路径 | 引脚复用、时钟门控、其他通道及中断源需按访问核实 |
 | 片内代码 Flash | [内存映射](rx-cpu.md) 有 ROM 和擦除态低 Bank | 未见完整编程控制器 |
+| [TF 卡（SDHI + DMAC2）](sd-card.md) | [SDHI 模型](../../emu/hardware/onchip/sdhi.py) 覆盖插卡检测、SDHC 初始化、块读写、设备内 `Format` 与镜像落盘 | 尚未验证热插拔、真实总线超时及卡写入保护切换 |
 
 以下功能未找到对应的独立设备或完整链路。1.27 文本地址仅用于反查入口，不能证明芯片型号、物理连接或协议归属。
 
 | 待建模功能 | 入口或下一项证据 |
 | --- | --- |
-| [TF 卡](sd-card.md) | 已验证插卡检测、CMD0 和 CMD8 回显分支，待补 CMD5 应答与块传输 |
 | GPS | GPS Select `0xFFE57522`，对照开关前后的串口接收和中断 |
 | 蓝牙及耳机 | Bluetooth Device Information `0xFFE55479`，查模块复位和握手 |
 | USB、CI-V | USB Connect `0xFFE5706F`、CI-V USB/Bluetooth `0xFFE57394`，分开验证传输和控制协议 |
 | 外接耳麦、附件 | 查插拔检测和音频路由，尚未确认引脚 |
 | RF 收发、数字语音 | 跟踪 PTT、SQL 及 DV 模式下的 DSP 交互，尚未确认编解码归属 |
 
-建议先验证 TF 卡和 GPS，再补音频输入、CI-V 和 DSP 运行期通信。USB、蓝牙、射频与数字语音需要先确定设备边界。
+建议先验证 GPS，再补音频输入、CI-V 和 DSP 运行期通信。USB、蓝牙、射频与数字语音需要先确定设备边界。
 
 ## 复现
 
@@ -119,7 +119,7 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 | PTT | 75 | 7 | 25 |
 | SQL | 53 | 3 | 3 |
 
-空闲时 `0x00087673` 读写各 132 次（首末 PC `0xFFE8DAE5 / 0xFFE8DAED`），`0x0008AC38` 读 66 次（`0xFFF68DAE`），`0x00089080` 写 44 次（`0xFFECB513`）。
+空闲时 `0x00087673` 读写各 132 次（首末 PC `0xFFE8DAE5 / 0xFFE8DAED`），`0x0008AC38` 读 66 次（`0xFFF68DAE`，现已由 [sdhi.py](../../emu/hardware/onchip/sdhi.py) 绑定），`0x00089080` 写 44 次（`0xFFECB513`）。
 
 PTT 在 tick 6543–6564 另有四个未处理地址。`0x0008C11F` 读写各 16 次，`0x0008C156..158` 各写 4 次，末值均为 `0x0A`。SQL 未新增未处理地址。反汇编确认，固件先清除 R14 所指字节的 bit7、设置 bit6，再将 R15 低字节写入偏移 55、56、57，随后清除 bit6、设置 bit7。下一步比较松键和其他菜单操作，区分通用引脚配置与 PTT 专用路径。
 
