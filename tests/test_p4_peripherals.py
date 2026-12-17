@@ -19,7 +19,7 @@ from emu.keypad import (
     COL1_BIT,
     COL2_BIT,
     KeypadMatrix,
-    PIN_PTT,
+    PIN_POWER,
     PIN_SQL,
     PIN_SR_CLK,
     PIN_SR_DATA,
@@ -161,19 +161,28 @@ class KeypadAndAdcTests(unittest.TestCase):
         keypad.install(gpio, subcpu)
 
         # Idle: PORT3 side keys HIGH, Sub-CPU key_columns 0xFF
-        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 1)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
         self.assertEqual(subcpu.key_columns, 0xFF)
         self.assertEqual(subcpu.build_status_payload()[50], 0xFF)
 
-        # Press PTT (PORT3.bit1) and SQL (PORT3.bit5)
         keypad.press("PTT")
-        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 0)
+        self.assertEqual(subcpu.build_status_payload()[51], 0)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
+        keypad.release("PTT")
+        self.assertEqual(subcpu.build_status_payload()[51], 1)
+        keypad.press("K0_8")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 0)
+        keypad.release("K0_8")
+
+        # Press POWER (PORT3.bit1) and SQL (PORT3.bit5)
+        keypad.press("POWER")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 0)
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
         keypad.press("SQL")
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 0)
-        keypad.release("PTT")
-        self.assertEqual(gpio.read_pin(PORT3, PIN_PTT), 1)
+        keypad.release("POWER")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
         keypad.release("SQL")
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
 

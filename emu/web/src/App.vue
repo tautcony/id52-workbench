@@ -167,9 +167,10 @@ const details = computed(() => {
             </div>
           </div>
 
-          <div class="row c2 mb-10">
-            <n-button secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_1')">侧键 SQL / MONI</n-button>
-            <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_8')">侧键 PTT</n-button>
+          <div class="row c3 mb-10">
+            <n-button secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_1')">SQL / MONI</n-button>
+            <n-button type="warning" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('PTT')">PTT</n-button>
+            <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('POWER')">电源 POWER</n-button>
           </div>
 
           <div class="bezel">
@@ -607,6 +608,7 @@ dd { margin: 0; overflow-wrap: anywhere }
   display: grid;
   gap: 8px;
 }
+.row.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .row.c2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }

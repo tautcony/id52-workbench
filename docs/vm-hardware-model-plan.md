@@ -92,7 +92,7 @@ for version in (122, 123, 125, 126, 127):
 | Sub-CPU 通讯 | `ui_server.py`: `0xFFE97353`, `0xFFE96F28` | `PORT6.PODR` (`0x8C026` bit4/6/7) + `PORTG.PIDR` (`0x8C050` bit1) GPIO Bit-Bang 同步串行 + `TPU2`/`ICU.IR[138]` 超时；4 档时钟延时由 RAM 标志选择 | 建模 GPIO 端口状态机 + Sub-CPU 从设备（应答 53B 状态帧、频段字、编码器计数）+ TPU2/ICU 超时 |
 | EEPROM (I2C) | `ui_server.py`: `0xFFF01A80`, `0xFFF019ED` | 24xx 系列 I2C EEPROM（器件地址 `0xA0`/`0xA1`，64B 页边界 `TST #0x3F`），经 `PORT1.PODR`/`PDR` (`0x8C021`/`0x8C001`) GPIO Bit-Bang I2C 驱动 | 建模 GPIO 方向/开漏状态 + 24xx I2C EEPROM 从设备，后端接入 `self.eeprom` 及文件写回 |
 | 外部 RTC | `rtc.py`: `0xFFF062ED`, `0xFFF06318`, `0xFFF0660A`, `0xFFF06685` | 经 GPIO Bit-Bang 串行访问外部 RTC 芯片 + `ICU.IR[64]` (`0x87040`, IRQ0) 1 Hz 秒中断 | 建模外部 RTC 串行从设备，保留 `ICU.IR[64]` 1 Hz 触发，删除 4 个 Hook 及 `CACHE = 0x4F1DA` |
-| 按键矩阵与侧键 | `ui_server.py`: `0xFFEBB695`, `0xFFEBB2D9` | `0xFFEBB2D9` 读 `PORT3.PIDR` (`0x8C043` bit5=SQL/MONI, bit1=PTT，低有效)；`0xFFEBB695` 扫描按键矩阵行/列 GPIO 及门控信号 | 建模按键矩阵 GPIO 行/列与 `PORT3.PIDR`；开机 200..350 ms 自动电源键脉冲改为注入 `K1_4` 物理按键状态 |
+| 按键矩阵与侧键 | `ui_server.py`: `0xFFEBB695`, `0xFFEBB2D9` | `0xFFEBB2D9` 读 `PORT3.PIDR` (`0x8C043` bit5=SQL/MONI, bit1=POWER，低有效)；`0xFFEBB695` 扫描按键矩阵行/列 GPIO 及门控信号 | 建模按键矩阵 GPIO 行/列与 `PORT3.PIDR`；PTT 走 Sub-CPU 状态帧第 51 字节（从 0 计）bit0 |
 | ADC / 门控状态 | `ui_server.py`: `0xFFE97095`, `0xFFE9755C`, `0xFFE975CA` | 读写 `0x44E82..0x44E85` 同一套 ADC 与门控状态结构体 | 溯源写入 `0x44E82..0x44E85` 的底层硬件寄存器（ADC / GPIO / Sub-CPU）并建模对应外设 |
 | DSP 版本与状态 | `ui_server.py`: `0xFFEAD7C2` | 在 8 字节精确 `memcmp` 前写入版本串（`1.22`/`1.23`: `3.41-000`；`1.25`: `3.51-000`；`1.26`/`1.27`: `3.61-000`） | 追踪 DSP 通讯总线，由虚拟 DSP 从设备应答从 `component3.bin` 解析的版本串 |
 | 软件延时 / 超时辅助 | `ui_server.py`: `0xFFEB6CF4`, `0xFFEB6D94` | `0xFFEB6CF4` 为基于 1 ms tick 计数器 `[0x44F5A]` 的软件延时循环；`0xFFEB6D94` 为超时比较辅助函数 | CMT/TPU/RTOS tick 正常推进后直接移除 |
@@ -212,7 +212,7 @@ RX CPU Core ──► MemoryBus（区间路由、大端子字访问、访问 PC 
 
 ### Phase 4：按键矩阵、ADC、DSP 与音频
 
-- **按键与侧键**：建模 `PORT3.PIDR`（`0x8C043`）及按键矩阵扫描引脚，`KEY_MATRIX` 改为物理引脚映射，开机自动 `K1_4` 脉冲通过按键设备注入；删除 `0xFFEBB695`、`0xFFEBB2D9`、`0xFFE6D40A` 及 `_set_key` 对 `MESSAGE_ID`/`0x4BE0C` 的直写；
+- **按键与侧键**：建模 `PORT3.PIDR`（`0x8C043`）及按键矩阵扫描引脚，`KEY_MATRIX` 改为物理引脚映射，冷启动不注入按键；删除 `0xFFEBB695`、`0xFFEBB2D9`、`0xFFE6D40A` 及 `_set_key` 对 `MESSAGE_ID`/`0x4BE0C` 的直写；
 - **ADC 与门控**：反汇编并建模底层寄存器，删除 `0xFFE97095`、`0xFFE9755C`、`0xFFE975CA`；
 - **DSP 与剩余桩**：确认 `0xFFEAD7C2`、`0x0007D348`、`0xFFE8F346`、`0xFFEB6DF7` 的底层寄存器交互；接入 `--dsp component3.bin` 版本解析，补齐对应外设模型后删除 Hook；
 - **音频**：改造 `emu/audio.py`，基于 CMT1 / DMAC0 / DAC 寄存器状态控制蜂鸣器，移除 `TONE_STATE = 0x0004F13C`。

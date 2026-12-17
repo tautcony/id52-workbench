@@ -60,6 +60,7 @@ RX64M / RX71M ICU 采用如下寻址规则：
   - **不应答分支**：`TPU2` 匹配 `TGRA` 后置位 `ICU.IR[138]=1`，固件退出轮询循环 `0xFFE96E41..0xFFE96E4B`，拉高 `REQ`/`DATA` 并返回 `R1=1`。
   - **按时应答分支**：`PORTG.PIDR.bit1` 在超时前拉低，固件在 `ICU.IR[138]==0` 状态下退出等待循环，立即经 `PORT6.bit4/bit6` 输出同步串行时钟与数据位流。
 - **电源键与 `PORT3` 扫描顺序**：`1.27` 冷启动在 step `34,128`（`0xFFEB7189`）读取 `PORT3.PIDR.bit1`，早于首次 Sub-CPU 握手（step `64,008`）；`GpioController` 默认将 `PORT3` 与 `PORTG` 上拉为 `0xFF`。
+- **VFO 主循环 GPIO / IRQ 轮询（`1.27`）**：主循环仅轮询 `PORT3`（`0xFFEBB2D9` 读 bit5=`SQL/MONI` 与 bit1=`POWER` 写入 `0x4BE1E`；`0xFFEAF724` 读 bit1 写入 `0x4BD59`；`0xFFED98D8` 读 bit4=`DSP REQ`）、`PORT4`（`0xFFEC7BD1` / `0xFFEC822B`）与 `PORTG`（Sub-CPU）；`ICU.IER[8]` 使能了 `IRQ3`（向量 `67`，`0xFFECAC27`，`IPR=3`）。
 - **延迟函数移除**：`0xFFEB6CF4`（`delay_ms`，冷启动调用 17 次共 ~340 ms）与 `0xFFEB6D94`（`CMTW0.CMWCNT` 比较）均已移除函数 Hook，由真实 `TPU1` 与 `CMTW0` 原生推进。
 
 ## 4. 模拟器内部实现与验证
