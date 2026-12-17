@@ -20,12 +20,15 @@ import {
   Pause,
   Play,
   Refresh,
+  DownloadOutline,
+  FolderOpenOutline,
   VolumeHighOutline,
 } from '@vicons/ionicons5'
 import { useEmulator } from './composables/useEmulator'
 
 const osTheme = useOsTheme()
 const canvasRef = ref<HTMLCanvasElement | null>(null)
+const snapshotInputRef = ref<HTMLInputElement | null>(null)
 const {
   state,
   running,
@@ -47,7 +50,22 @@ const {
   keyBindings,
   sendEncoder,
   doReset,
+  downloadSnapshot,
+  uploadSnapshot,
 } = useEmulator(canvasRef)
+
+function triggerLoadSnapshot() {
+  snapshotInputRef.value?.click()
+}
+
+function onSnapshotFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file) {
+    void uploadSnapshot(file)
+  }
+}
 
 function onEncoderWheel(encoder: 'DIAL' | 'VOL', e: WheelEvent) {
   if (busy.value && !keyQueueActive.value) return
@@ -235,6 +253,23 @@ const details = computed(() => {
                 <template #icon><n-icon><Refresh /></n-icon></template>
                 复位
               </n-button>
+            </div>
+            <div class="snapshot-actions">
+              <n-button :disabled="busy" @click="downloadSnapshot">
+                <template #icon><n-icon><DownloadOutline /></n-icon></template>
+                保存快照
+              </n-button>
+              <n-button :disabled="busy" @click="triggerLoadSnapshot">
+                <template #icon><n-icon><FolderOpenOutline /></n-icon></template>
+                恢复快照
+              </n-button>
+              <input
+                ref="snapshotInputRef"
+                type="file"
+                accept=".id52snap,.zip"
+                style="display: none"
+                @change="onSnapshotFileChange"
+              />
             </div>
             <div class="settings">
               <div class="setting">
@@ -636,15 +671,21 @@ kbd {
   border-bottom-width: 2px;
   border-radius: 4px;
 }
-.actions, .settings {
+.actions, .snapshot-actions, .settings {
   display: grid;
 }
 .actions {
   grid-template-columns: 1.5fr 1fr 1fr 1fr;
   gap: 8px;
-  margin: 16px 0 20px;
+  margin: 16px 0 8px;
 }
-.actions :deep(.n-button) {
+.snapshot-actions {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0 0 20px;
+}
+.actions :deep(.n-button),
+.snapshot-actions :deep(.n-button) {
   height: 38px;
   border-radius: 6px;
 }

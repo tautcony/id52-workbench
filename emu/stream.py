@@ -144,6 +144,7 @@ class EmulatorStream:
         pacer = RealtimePacer()
         frames = FrameCommitter()
         last_running = None
+        last_snapshot_epoch = getattr(session, "snapshot_epoch", 0)
         next_check = next_state = 0
         # Send the initial snapshot before waiting for the first command.
         for message in chain([None], self.messages(sock, ws, pacer)):
@@ -218,9 +219,20 @@ class EmulatorStream:
                     self.driver = None
                     if self.key_owner is not None:
                         self._cancel_key(self.key_owner)
+                snapshot_restored = False
+                current_snapshot_epoch = getattr(session, "snapshot_epoch", 0)
+                if current_snapshot_epoch != last_snapshot_epoch:
+                    last_snapshot_epoch = current_snapshot_epoch
+                    self.driver = None
+                    self.run_ratio = None
+                    self.run_start = None
+                    if self.key_owner is not None:
+                        self._cancel_key(self.key_owner)
+                    audio_flush = True
+                    snapshot_restored = True
                 running = self.driver is not None
                 now = time.monotonic()
-                force = message is not None or running != last_running
+                force = message is not None or running != last_running or snapshot_restored
                 frame = None
                 if force or (auto and now >= next_check) or frames.pending is not None:
                     next_check = now + interval
