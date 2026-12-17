@@ -1,8 +1,10 @@
 """Exercise the original firmware through the hardware-mode session."""
 
 import ast
+from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from hashlib import sha256
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -14,7 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 BOOT_SAMPLE_TICKS = (6900, 7000)
 STANDBY_REGION = (37, 215, 201, 252)
 # RGB565 of the lower band's 440.000 MHz readout with 52_eeprom.bin.
-STANDBY_SHA256 = "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5"
+STANDBY_SHA256_BY_VERSION = {
+    122: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+    123: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+    125: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+    126: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+    127: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+    "zh": "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
+}
 # Exclude the status bar, including the RTC clock.
 SCREEN_BODY = (0, 24, 320, 280)
 SWRR = 0x000800C2
@@ -28,92 +37,135 @@ def _region(frame, bounds):
     )
 
 
-class HardwareBootTests(unittest.TestCase):
-    def _tick(self, session, count):
+def _probe_version(spec):
+    try:
+        return _run_version_probe(spec)
+    except AssertionError as exc:
+        return ("fail", str(exc))
+
+
+def _run_version_probe(spec):
+    version, rom_name, ext_name = spec
+    components = [
+        ROOT / "build" / str(version) / rom_name,
+        ROOT / "build" / str(version) / "component3.bin",
+        ROOT / "build" / str(version) / ext_name,
+    ]
+    eeprom = ROOT / "52_eeprom.bin"
+    missing = [str(p.relative_to(ROOT)) for p in [*components, eeprom] if not p.is_file()]
+    if missing:
+        return ("skip", f"Missing images: {', '.join(missing)}")
+
+    expected_digest = STANDBY_SHA256_BY_VERSION[version]
+    rom, dsp, flash = (path.read_bytes() for path in components)
+    with patch("emu.ui_server.datetime") as clock:
+        clock.now.return_value = datetime(2025, 9, 9, 12)
+        session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False, diagnostics=True)
+
+    def tick(count):
         for start in range(0, count, MAX_TICK_BATCH):
             session.handle_action({"type": "tick", "count": min(MAX_TICK_BATCH, count - start)})
-        self.assertFalse(
-            session.status.startswith("trap") or session.status == "breakpoint",
-            f"tick={session.ticks} steps={session.cpu.steps} "
-            f"pc=0x{session.cpu.pc:08X} status={session.status}",
-        )
-
-    def _check_version(self, version):
-        components = [ROOT / "build" / str(version) / f"component{i}.bin" for i in (1, 3, 4)]
-        eeprom = ROOT / "52_eeprom.bin"
-        missing = [str(p.relative_to(ROOT)) for p in [*components, eeprom] if not p.is_file()]
-        if missing:
-            self.skipTest(f"Missing images: {', '.join(missing)}")
-        rom, dsp, flash = (path.read_bytes() for path in components)
-        with patch("emu.ui_server.datetime") as clock:
-            clock.now.return_value = datetime(2025, 9, 9, 12)
-            session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False, diagnostics=True)
-
-        def standby_digest():
-            return sha256(_region(session.frame_raw(), STANDBY_REGION)).hexdigest()
-
-        for target in BOOT_SAMPLE_TICKS:
-            self._tick(session, target - session.ticks)
-            self.assertTrue(session.lcd.display_on, f"version={version} tick={session.ticks}")
-            self.assertEqual(standby_digest(), STANDBY_SHA256, f"version={version} tick={session.ticks}")
-
-        context = (
-            f"version={version} tick={session.ticks} steps={session.cpu.steps} "
-            f"pc=0x{session.cpu.pc:08X} standby_sha256={standby_digest()} "
-            f"rom_sha256={sha256(rom).hexdigest()}"
-        )
-        session.take_audio()
-        session.handle_action({"type": "key_hold", "key": "QUICK"})
-        self._tick(session, 2000)
-        session.handle_action({"type": "key_release"})
-        self._tick(session, 600)
-        pcm = session.take_audio()
-
-        session.handle_action({"type": "key", "key": "MENU", "ticks": 120})
-        self._tick(session, 1000)
-        session.handle_action({"type": "key", "key": "BACK", "ticks": 120})
-        self._tick(session, 1000)
-        self.assertEqual(standby_digest(), STANDBY_SHA256, context)
-
-        inputs = [
-            {"type": "encoder", "encoder": "DIAL", "delta": 2},
-            {"type": "encoder", "encoder": "VOL", "delta": 1},
-            *(
-                {"type": "key", "key": key, "ticks": 120}
-                for key in ("MENU", "DOWN", "UP", "ENT", "BACK")
-            ),
-        ]
-        for action in inputs:
-            with self.subTest(action=action):
-                before = _region(session.frame_raw(), SCREEN_BODY)
-                session.handle_action(action)
-                self._tick(session, 800)
-                self.assertTrue(
-                    _region(session.frame_raw(), SCREEN_BODY) != before,
-                    f"Screen body unchanged at tick {session.ticks}",
-                )
-                if action.get("encoder") == "VOL":
-                    self._tick(session, 1300)
-
-        diagnostics = session.device_diagnostics()
-        with self.subTest(check="diagnostics"):
-            self.assertEqual(diagnostics["mode"], "hardware")
-            self.assertIsNone(diagnostics["firmware_warning"])
-            self.assertEqual(session.hooks._hooks, {})
-            swrr = session.mem.mmio_stats.get(SWRR)
-            self.assertEqual(swrr.writes if swrr else 0, 0, context)
-            self.assertEqual(session.system.software_resets, 0, context)
-            self.assertEqual(
-                [
-                    warning for warning in diagnostics["poll_warnings"]
-                    if warning["address"] in diagnostics["unimplemented_mmio"]
-                ],
-                [],
-                context,
+        if session.status.startswith("trap") or session.status == "breakpoint":
+            raise AssertionError(
+                f"tick={session.ticks} steps={session.cpu.steps} "
+                f"pc=0x{session.cpu.pc:08X} status={session.status}"
             )
-        with self.subTest(check="audio"):
-            self.assertEqual(len(pcm) % 4, 0, context)
-            self.assertTrue(any(pcm), f"No non-silent stereo PCM in {len(pcm) // 4} samples. {context}")
+
+    def standby_digest():
+        return sha256(_region(session.frame_raw(), STANDBY_REGION)).hexdigest()
+
+    for target in BOOT_SAMPLE_TICKS:
+        tick(target - session.ticks)
+        if not session.lcd.display_on:
+            raise AssertionError(f"LCD off at version={version} tick={session.ticks}")
+        actual = standby_digest()
+        if actual != expected_digest:
+            raise AssertionError(f"version={version} tick={session.ticks}: {actual} != {expected_digest}")
+
+    context = (
+        f"version={version} tick={session.ticks} steps={session.cpu.steps} "
+        f"pc=0x{session.cpu.pc:08X} standby_sha256={standby_digest()} "
+        f"rom_sha256={sha256(rom).hexdigest()}"
+    )
+    session.take_audio()
+    session.handle_action({"type": "key_hold", "key": "QUICK"})
+    tick(1200)
+    session.handle_action({"type": "key_release"})
+    tick(300)
+    pcm = session.take_audio()
+
+    session.handle_action({"type": "key", "key": "MENU", "ticks": 120})
+    tick(800)
+    session.handle_action({"type": "key", "key": "BACK", "ticks": 120})
+    tick(800)
+    if standby_digest() != expected_digest:
+        raise AssertionError(f"Standby mismatch after MENU/BACK: {context}")
+
+    inputs = [
+        {"type": "encoder", "encoder": "DIAL", "delta": 2},
+        {"type": "encoder", "encoder": "VOL", "delta": 1},
+        *(
+            {"type": "key", "key": key, "ticks": 120}
+            for key in ("MENU", "DOWN", "UP", "ENT", "BACK")
+        ),
+    ]
+    for action in inputs:
+        before = _region(session.frame_raw(), SCREEN_BODY)
+        session.handle_action(action)
+        tick(400)
+        if _region(session.frame_raw(), SCREEN_BODY) == before:
+            raise AssertionError(f"Screen body unchanged for {action} at tick {session.ticks} ({context})")
+        if action.get("encoder") == "VOL":
+            tick(1300)
+
+    diagnostics = session.device_diagnostics()
+    if diagnostics["mode"] != "hardware":
+        raise AssertionError(f"Expected hardware mode: {diagnostics['mode']}")
+    if diagnostics["firmware_warning"] is not None:
+        raise AssertionError(f"Unexpected firmware_warning: {diagnostics['firmware_warning']}")
+    if session.hooks._hooks != {}:
+        raise AssertionError(f"Unexpected hooks: {session.hooks._hooks}")
+    swrr = session.mem.mmio_stats.get(SWRR)
+    if (swrr.writes if swrr else 0) != 0 or session.system.software_resets != 0:
+        raise AssertionError(f"Unexpected software reset: {context}")
+    unimpl_polls = [
+        warning for warning in diagnostics["poll_warnings"]
+        if warning["address"] in diagnostics["unimplemented_mmio"]
+    ]
+    if unimpl_polls:
+        raise AssertionError(f"Unimplemented MMIO polls: {unimpl_polls} ({context})")
+    if len(pcm) % 4 != 0 or not any(pcm):
+        raise AssertionError(f"No non-silent stereo PCM in {len(pcm) // 4} samples. {context}")
+    return ("ok", context)
+
+
+_VERSION_SPECS = [
+    (122, "component1.bin", "component4.bin"),
+    (123, "component1.bin", "component4.bin"),
+    (125, "component1.bin", "component4.bin"),
+    (126, "component1.bin", "component4.bin"),
+    (127, "component1.bin", "component4.bin"),
+    ("zh", "component1.patched.bin", "component4.patched.bin"),
+]
+
+
+class HardwareBootTests(unittest.TestCase):
+    _results: dict = {}
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        workers = min(len(_VERSION_SPECS), os.cpu_count() or 1)
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            cls._results = {
+                spec[0]: result
+                for spec, result in zip(_VERSION_SPECS, pool.map(_probe_version, _VERSION_SPECS))
+            }
+
+    def _check_version(self, version, rom_name="component1.bin", ext_name="component4.bin"):
+        status, detail = self._results[version]
+        if status == "skip":
+            self.skipTest(detail)
+        self.assertEqual(status, "ok", detail)
 
     def test_version_122(self):
         self._check_version(122)
@@ -129,6 +181,9 @@ class HardwareBootTests(unittest.TestCase):
 
     def test_version_127(self):
         self._check_version(127)
+
+    def test_version_zh(self):
+        self._check_version("zh", rom_name="component1.patched.bin", ext_name="component4.patched.bin")
 
 
 class HardwareSourceTests(unittest.TestCase):

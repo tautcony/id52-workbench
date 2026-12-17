@@ -641,9 +641,10 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
-    parser.add_argument("--rom", type=Path, required=True, help="主控 ROM 镜像（component1.bin）")
-    parser.add_argument("--dsp", type=Path, required=True, help="DSP SPI Flash 镜像（component3.bin）")
-    parser.add_argument("--ext", type=Path, required=True, help="外部 SPI Flash 镜像（component4.bin）")
+    parser.add_argument("--dir", type=Path, help="固件镜像目录（自动读取 component1/3/4.bin）")
+    parser.add_argument("--rom", type=Path, help="主控 ROM 镜像（component1.bin）")
+    parser.add_argument("--dsp", type=Path, help="DSP SPI Flash 镜像（component3.bin）")
+    parser.add_argument("--ext", type=Path, help="外部 SPI Flash 镜像（component4.bin）")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
@@ -677,7 +678,27 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("EEPROM 镜像超过 256 KiB")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
-    rom, ext, dsp_rom = args.rom.read_bytes(), args.ext.read_bytes(), args.dsp.read_bytes()
+    if args.dir is not None:
+        if any(p is not None for p in (args.rom, args.dsp, args.ext)):
+            parser.error("--dir 不能与 --rom/--dsp/--ext 同时指定")
+        if not args.dir.is_dir():
+            parser.error(f"固件目录不存在：{args.dir}")
+
+        def _pick(names: tuple[str, ...]) -> Path:
+            for name in names:
+                candidate = args.dir / name
+                if candidate.is_file():
+                    return candidate
+            parser.error(f"目录 {args.dir} 中缺少 {' / '.join(names)}")
+
+        rom_path = _pick(("component1.patched.bin", "component1.bin"))
+        dsp_path = _pick(("component3.bin",))
+        ext_path = _pick(("component4.patched.bin", "component4.bin"))
+    else:
+        if not (args.rom and args.dsp and args.ext):
+            parser.error("必须指定 --dir，或同时指定 --rom、--dsp 和 --ext")
+        rom_path, dsp_path, ext_path = args.rom, args.dsp, args.ext
+    rom, ext, dsp_rom = rom_path.read_bytes(), ext_path.read_bytes(), dsp_path.read_bytes()
     if use_jit:
         started = time.perf_counter()
         # Only compiled traces survive. The live session starts with fresh RAM,
