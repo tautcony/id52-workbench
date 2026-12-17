@@ -37,41 +37,18 @@ uv run --locked id52 build --verify
 | `menu/glyphs.json` | 复用的原厂汉字（`stock_mapping`）与新增光栅化字形（`mapping`）映射 |
 | `menu/52E127-zh-full-verify-only.dat` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
 
-### 2. 在虚拟机中运行汉化界面
+### 2. 生成运行目录并启动
 
-指定日文 EEPROM 镜像，并将 ROM 与外部资源同时指向 `build/zh/menu/` 下的补丁产物：
-
-```sh
-./emu.sh --icf 52_JPN_250909.icf \
-  --rom build/zh/menu/component1.patched.bin \
-  --dsp build/zh/menu/component3.bin \
-  --ext build/zh/menu/component4.patched.bin
-```
-
-如果只想体验或调试**原厂固件**，可先解包固件镜像再显式指定 `--rom`、`--dsp`、`--ext` 启动模拟器：
+原厂固件只需要两条命令。首次从 DAT 创建独立的设备目录，之后直接启动即可。
 
 ```sh
-uv run --locked id52 unpack 52E127.dat build/127
-./emu.sh --icf 52_JPN_250909.icf \
-  --rom build/127/component1.bin \
-  --dsp build/127/component3.bin \
-  --ext build/127/component4.bin
+uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
+./emu.sh --dir build/radio
 ```
 
-虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/hardware/hardware-boot.md)。
+汉化版可将第一条命令中的 DAT 换为 `build/zh/menu/52E127-zh-full-verify-only.dat`，并为该设备选择另一个新目录。
 
-`--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件。
-
-```sh
-uv run --locked id52 icf 52_JPN_250909.icf build/eeprom.bin
-./emu.sh --eeprom build/eeprom.bin \
-  --rom build/127/component1.bin \
-  --dsp build/127/component3.bin \
-  --ext build/127/component4.bin
-uv run --locked id52 icf build/eeprom.bin build/export.icf
-```
-
-转换命令按扩展名判断方向，拒绝覆盖已有文件。BIN 为 256 KiB，空缺处填充 `0xFF`。导出使重新计算 `#CD`，不保留自定义注释。
+转换时 `--icf` 会生成 `eeprom.bin`，也可使用 `--eeprom 文件.bin` 复制已有设置，省略则初始化空白 EEPROM。可追加 `--sd 文件.img` 复制 SD 卡。启动时 `--eeprom` 和 `--sd` 可分别指定外部文件，直接写回。详见[运行目录与物理存储](docs/hardware/storage.md)。
 
 > **运行环境说明**：`./emu.sh` 默认调用 **PyPy 3.11** 运行 `id52-emu`。可通过 `--python 3.12` 切换为 CPython，更多参数见 `./emu.sh --help`。
 
@@ -139,6 +116,7 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 | 文字测宽、字形与行绘制验证 | `id52 text measure-width` / `render-glyphs` / `render-lines` |
 | RX 固件反汇编 | `id52 disasm` |
 | 模拟 Bank 1 更新选择与回滚 | `id52 update check` |
+| 从 DAT 创建模拟器运行目录 | `id52 runtime` |
 | 启动交互式固件虚拟机 | `id52-emu`（或 `./emu.sh`） |
 
 ### 进阶验证与测试

@@ -2,6 +2,7 @@
 
 from datetime import datetime
 
+from emu.core.storage import PARTS
 from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.onchip.adc import NUM_CHANNELS
 
@@ -52,7 +53,7 @@ def read_memory(session, address, length):
     if not 1 <= length <= 4096:
         raise ValueError("读取长度应为 1–4096 字节")
     mem = session.mem
-    for base, data in ((0, mem.ram_low), (mem.EXT_RAM_BASE, mem.ext_ram)):
+    for base, data in ((0, mem.ram_low), (mem.RAM_HIGH_BASE, mem.ram_high), (mem.EXT_RAM_BASE, mem.ext_ram)):
         start = address - base
         if 0 <= start and start + length <= len(data):
             return {"address": hex(address), "length": length,
@@ -85,11 +86,11 @@ def telemetry(session):
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),
         "nor": None if nor is None else {
-            "size_bytes": len(nor.flash),
-            "file": nor.path.name if nor.path else None,
+            "size_bytes": 0x1000000,
+            "file": nor.path.name if nor.path else (nor.chip.path.name if nor.chip.path else None),
             "programmed": nor.programmed,
             "erases": nor.erases,
-            "marker": nor.flash[-16:] == b"ICOM INC 2020.07",
+            "marker": nor.flash[0xFFFFF0:0x1000000] == b"ICOM INC 2020.07",
             "banks": [nor.flash[end-16:end].decode("ascii", "replace").strip()
                       for end in (0x20000, 0xF00000, 0xFA0000, 0xFC0000)],
         },
@@ -102,3 +103,50 @@ def telemetry(session):
         },
         "gps": session.gps.diagnostics(),
     }
+
+
+def storage_bytes(session, key):
+    if key in ("ic31", "ic32"):
+        start = 64 if key == "ic32" else 0
+        return b"".join(session.eeprom[i:i+64] for i in range(start, len(session.eeprom), 128))
+    if key in session.chips:
+        return session.chips[key].data
+    mem = session.mem
+    return {"rx-ram":mem.ram_low, "rx-high":mem.ram_high, "sram":mem.ext_ram,
+            "eeprom":session.eeprom, "lcd":session.lcd._gram}[key]
+
+
+def storage_map(session):
+    rows = []
+    for key, part in PARTS.items():
+        chip = session.chips.get(key)
+        src = session.mounts.sources.get(key)
+        output = chip.path.name if chip and chip.path else None
+        if key in session.eeprom_dev.split_paths:
+            output = session.eeprom_dev.split_paths[key].name
+        if key in ("ic31","ic32") and session.eeprom_path:
+            output = session.eeprom_path.name + " · 交织"
+        mapping = part.mapping
+        override = None
+        if key in session.mounts.overrides:
+            path, length = session.mounts.overrides[key]
+            override = {"file": path.name, "start": part.offset, "end": part.offset + length - 1}
+        if key == "parallel" and chip:
+            mapping += f" = {session.mem.nor_page}"
+            if session.nor_path:
+                output = session.nor_path.name + " · 仅图片区"
+        rows.append(dict(id=key, owner=part.owner, name=part.name, size=part.size, mapping=mapping,
+                         payload=part.payload, offset=part.offset, override=override,
+                         access=part.access, source=src, output=output, written=chip.written if chip else 0,
+                         present=chip is not None or part.access in ("RAM","I²C")))
+    rows.extend([
+        dict(id="eeprom",owner="IC31 + IC32 · GT24C1024",name="合并逻辑视图",size=len(session.eeprom),
+             mapping="RX P14/P15 · 两片各 128 KiB，按 64 B 交织",access="I²C",source=session.mounts.sources.get("eeprom"),
+             output=session.eeprom_path.name if session.eeprom_path else None,written=session.eeprom_writes,present=True),
+        dict(id="lcd",owner="DS12 · ST7796S",name="LCD GRAM",size=len(session.lcd._gram),
+             mapping="RX 06000000 · 320 × 280 RGB565 显示区",access="RAM",present=True),
+        dict(id="sd",owner="microSD",name="可移除存储",size=len(session.sd_image or b""),
+             mapping="RX SDHI ↔ DMAC2 · 512 B 扇区",access="SDHI",present=session.sd_image is not None,
+             output=session.sd_path.name if session.sd_path else None),
+    ])
+    return rows

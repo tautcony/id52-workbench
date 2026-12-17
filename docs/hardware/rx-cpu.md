@@ -15,10 +15,10 @@
 - **`WAIT` 指令**：执行 `WAIT` 时置位 `cpu.waiting = True`，`run()` 立即返回 `"waiting"`；外设调度器（`EmuSession._run_steps`）将 `cpu.steps` 直接快进至最近定时器事件，待中断或事件到达时唤醒。
 - **中断进入与返回**：`Icu.deliver_to(cpu)` 调用 `cpu.trigger_interrupt(vector, ipl)`，保存 `PC`/`PSW` 至 `ISP` 栈帧、清除 `PSW.I` 并更新 `PSW.IPL`、从 `INTB + 4 * vector` 读取入口跳转；`RTE` 恢复现场。
 - **主动让出预算**：`request_reschedule()` 在运行期中断或定时器期限变更时置位 `reschedule_requested`，使 `run()` 提前结束当前步数预算并交还主循环重新计算最近事件。
-- **序列匹配快路径**：在无断点/Hook 干扰且目标位于可写普通 RAM（排除设备/MMIO）时，对固定指令序列执行批处理加速：
+- **序列匹配快路径**：按指令字节识别循环入口，遇到循环内断点或 Hook 时回退到逐条执行。
   - `_batch_startup_wait`：加速启动期纯 RAM 计数等待循环；
   - `_batch_byte_compare`：加速纯 RAM 字节比较循环（逐字节对齐标志位与剩余步数）。
-  可通过 `disabled_fast_paths` 禁用以便逐条对照。
+  - `_batch_display_blit` 和 `_batch_poll` 见下文。可通过 `disabled_fast_paths` 禁用以便逐条对照。
 - **`HookManager` 职责边界**：仅用于调试断点与单元测试，生产硬件模式零外设 Hook。
 
 ---
@@ -31,12 +31,15 @@
 | --- | ---: | --- | --- |
 | `0x00000000..0x0007FFFF` | 512 KiB | 片内低地址 RAM (`ram_low`) | 读写（大端） |
 | `0x00080000..0x000FFFFF` | 512 KiB | 片内外设 MMIO | 寄存器/区间设备回调 |
-| `0x00FF0000..0x00FFFFFF` | 64 KiB | 片内高地址 RAM (`ram_high`) | 读写（大端） |
-| `0x05000000..` | 最大 16 MiB | 外部 NOR Flash（`IC27: ISSI IS29GL256`，实机 32 MiB，挂载 `component4.bin`） | 基础资源只读，[尾部 256 KiB 支持擦写](sd-card.md#opening-picture) |
-| `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口（`DISPLAY_IO`，`DS12: LCD MODULE` / ST7796S） | 16-bit 写回调（`LcdController`） |
-| `0x07000000..0x077FFFFF` | 8 MiB | 外部 RAM（`ext_ram`，实机 `IC28: ISSI IS64WV51216EDBLL` 1 MiB SRAM） | 读写（大端） |
-| `0xFFC00000..0xFFDFFFFF` | 2 MiB | 代码 Flash 下半区（擦除态） | 只读恒返回 `0xFF` |
-| `0xFFE00000..0xFFFFFFFF` | 2 MiB | 主控程序 ROM (`component1.bin`) | 只读（`code` 预翻转用于取指） |
+| `0x00100000..0x0010FFFF` | 64 KiB | IC1 Data Flash | FACI 擦写 |
+| `0x007E0000`、`0x007FE000` | 命令口及寄存器 | IC1 FACI | 同步命令子集 |
+| `0x00FF0000..0x00FFFFFF` | 64 KiB | 模拟高地址 RAM 窗口 | 物理归属待确认 |
+| `0x05000000..0x05FFFFFF` | 16 MiB 窗口 | IC27 IS29GL256 32 MiB | PG4 选页、缓冲编程、扇区擦除 |
+| `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口（DS12 / ST7796S） | 16-bit 写回调 |
+| `0x07000000..0x071FFFFF` | 2 MiB | IC28 IS66WVE1M16EBLL | 读写（大端） |
+| `0xFFC00000..0xFFFFFFFF` | 4 MiB | IC1 Code Flash，component1 在高 2 MiB | FACI 擦写 |
+
+器件接线、升级组件偏移和未覆盖行为见[运行目录与物理存储](storage.md)。
 
 ### 2.2 寄存器绑定与副作用语义
 - **统一注册接口**：外设通过 `bind_region()` 或大端寄存器绑定接口注册地址区间，写入时按大端字节掩码提交并保证**一次总线访问只触发一次设备副作用**，禁止为合并部分写而隐式触发有清除副作用的读回调。
@@ -93,10 +96,10 @@ done
 两种解释器在 6500 和 11500 ticks 的 PC、步数、片内 RAM 摘要均与原实现一致。
 目前只能确认连续 NOP 微基准的收益，不能确认两个解释器的整机收益。
 
-### 固件 PC 和循环统计（1.27，NOP 缓存启用）
+### 固件 PC 和循环统计（1.27，启用 NOP 缓存，关闭显示和轮询批处理）
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m tools.analysis.profile_emu --guest \
+ID52_EMU_DISABLED_FAST_PATHS=display_blit,poll uv run --locked --isolated --python pypy3.11 python -m tools.analysis.profile_emu --guest \
   --watch-reg 0xffe97461:8 --watch-reg 0xffeb823a:13 --watch-reg 0xfff14238:15
 ```
 
@@ -116,3 +119,29 @@ PC 统计每次 step 的入口，边记录该步执行前后的 PC。短距离�
 优先评估 LCD 行内批处理，保留每次半字写、事件预算和半行截断，参见
 [硬件模型约束](../vm-hardware-model-plan.md)。IR 轮询必须受下次定时器事件约束。
 空闲时 404080 次测试中 53434 次退出，平均每次退出约 6.56 次回跳，须衡量批处理开销。
+
+### LCD 行内批处理与忙等待（默认启用）
+
+- `display_blit` 匹配 12 条指令的像素循环。只处理源区间完整落在普通 RAM、目标为
+  `0x0601FFFE` 的完整迭代，受剩余步数和行尾限制。每个像素的第 11 步仍调用
+  `read_u16` 和 `write_u16`，第 12 步回跳。行尾判断和不足 12 步的尾部逐条执行。
+- `poll` 识别两种指令序列，不绑定固件 PC。对 `MOVU.B [Rs], Rd / CMP #0, Rd / BNE`
+  仅在源和目标寄存器不同且普通 RAM 字节非零时，按三步一轮消耗本次调度预算。
+  对 `BTST #bit, [Rn] / BEQ` 保留每次读取，确保计时器同步和读取副作用发生在原步数。
+  请求重新调度时在访存指令后立即归还控制权。两类路径均不跨越调用方提供的步数预算。
+
+用上节命令删除环境变量后复测，启动 LCD、IR 轮询、RAM 轮询分别批处理
+8,375,388、741,356、349,095 步，空闲 IR 轮询批处理 805,496 步。
+固定 RTC 的开关对照在两个阶段末的 PC、步数、片内 RAM 和 LCD 帧 SHA-256、LCD generation 均相同。
+这些计数不能直接换算成墙钟收益。
+
+```sh
+for py in 3.12 pypy3.11; do
+  uv run --locked --isolated --python "$py" python -m tools.analysis.profile_emu --batches
+done
+uv run --locked python -m unittest tests.test_emu_rx.TestRxHotLoopFastPaths tests.test_emu_rx.ExecutionFastPathSwitchTests
+```
+
+微基准交替开关，预热一对后取五对进程 CPU 时间的中位数。LCD 每次一行 320 像素，
+RAM 每次 3000 步，位轮询每次 14 步，使用固定返回零的模拟寄存器。整机对照用
+`--benchmark`，关闭组加 `ID52_EMU_DISABLED_FAST_PATHS=display_blit,poll`。

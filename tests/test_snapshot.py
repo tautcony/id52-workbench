@@ -339,9 +339,9 @@ class SnapshotTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rom_path = root / "rom.bin"
-            dsp_path = root / "dsp.bin"
-            ext_path = root / "ext.bin"
+            rom_path = root / "component1.bin"
+            dsp_path = root / "component3.bin"
+            ext_path = root / "component4.bin"
             snap_path = root / "booted.id52snap"
             rom_bytes = _make_rom()
             rom_path.write_bytes(rom_bytes)
@@ -361,9 +361,7 @@ class SnapshotTests(unittest.TestCase):
             ):
                 runtime.implementation.name = "cpython"
                 ui_server.main([
-                    "--rom", str(rom_path),
-                    "--dsp", str(dsp_path),
-                    "--ext", str(ext_path),
+                    "--dir", str(root),
                     "--snapshot", str(snap_path),
                 ])
                 loaded = handler.call_args.args[0]

@@ -13,7 +13,7 @@
 ```mermaid
 flowchart LR
     CPU["IC1 · R5F571MLDDBG (RX71M)"] --- BUS["MemoryBus"]
-    BUS --- MEM["片内 Flash / RAM<br/>IC27 IS29GL256 · IC28 IS64WV51216EDBLL"]
+    BUS --- MEM["片内 Flash / RAM<br/>IC27 IS29GL256 · IC28 IS66WVE1M16EBLL"]
     BUS --- SYS["SYSTEM / ICU / 定时器"]
     BUS --- ADC["S12AD0 / 1"]
     BUS --- LCD["DS12 并行 LCD · ST7796S"]

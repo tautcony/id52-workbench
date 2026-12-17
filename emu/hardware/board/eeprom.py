@@ -46,6 +46,7 @@ class Eeprom24xxDevice:
         self.data = data
         self.eeprom_path = eeprom_path
         self.writes = 0
+        self.split_paths: dict[str, Path] = {}
 
         self._gpio: GpioController | None = None
         self._state = _I2cState.IDLE
@@ -108,6 +109,14 @@ class Eeprom24xxDevice:
         self._set_sda(0 if bit == 0 else None)
 
     def _persist_write_buf(self) -> None:
+        if self.split_paths:
+            key = "ic32" if self._write_buf[0][0] & 0x20000 else "ic31"
+            if key in self.split_paths:
+                with self.split_paths[key].open("r+b") as f:
+                    for address, byte in self._write_buf:
+                        f.seek(address & 0x1FFFF)
+                        f.write(bytes([byte]))
+            return
         if self.eeprom_path is None or not self._write_buf:
             return
 

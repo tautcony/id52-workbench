@@ -10,6 +10,7 @@
 - [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
 
 ### 2. 硬件与外设分析结论（`docs/hardware/`）
+- [运行目录与物理存储](hardware/storage.md) — DAT 转换、固定文件名、芯片映射与写回
 - [rx-cpu.md](hardware/rx-cpu.md) — RX 主控 CPU 核心（`IC1: R5F571MLDDBG`，`RxCpu`/`rxops`/`HookManager`）与内存总线（`MemoryBus`）
 - [hardware-boot.md](hardware/hardware-boot.md) — 原生冷启动、早启动代码 Flash 空白检查、双接收链路与五版本实测校验
 - [onchip-peripherals.md](hardware/onchip-peripherals.md) — 片内基础外设（`SYSTEM`、`ICU`、定时器、`GPIO`）与五版本中断向量表

@@ -3,8 +3,11 @@
 从仓库根目录启动原厂 1.27 并打开 [控制台](http://127.0.0.1:8520)。默认暂停，点击「连续运行」开始。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 id52-emu --dir build/127 --icf 52_JPN_250909.icf --port 8520
+uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
+./emu.sh --dir build/radio
 ```
+
+仅首次需要转换。文件命名、外部 EEPROM 和 SD 卡覆盖规则见[运行目录与物理存储](hardware/storage.md)。
 
 总览显示仿真时间、实际经过时间和本轮倍率。电源可分别设置电池类型、电池电压、外部连接及外部电压，固件有[周期采样延迟](hardware/subcpu.md#5-运行中切换电源固件-127)。显示、音频、CPU、中断定时、GPIO、ADC、副控、时钟、内存和存储分别有独立面板。RAM 读取限 1–4096 字节，跳过 MMIO。模拟输入可调，固件输出用于观察。
 
@@ -33,7 +36,7 @@ MCP SDK 随项目安装。将 MCP 客户端的工作目录设为仓库根目录�
 也可让客户端直接启动模拟器和 Web 控制台，选择空闲端口。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 id52-emu --mcp --dir build/127 --icf 52_JPN_250909.icf --port 8520
+./emu.sh --mcp --dir build/radio --port 8520
 ```
 
 用 `inspect_device("overview")` 检查运行状态，`set_realtime(true)` 开启限速，`control("run")` 运行。用 `inspect_device("subcpu")` 查询按键名，`press_key("MENU")` 和 `turn_encoder("DIAL", 1)` 排队输入。暂停时可用 `control("tick", 300)` 推进 300 ms 后用 `screen()` 取 PNG。用 `read_memory("0x403DC", 3)` 读取电池与 DC 采样。可写入的外设工具还有 `set_power`、`set_gpio`、`set_adc`、`set_rtc`。

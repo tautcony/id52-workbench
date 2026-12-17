@@ -14,7 +14,7 @@ from emu.runtime.session import FB_STRIDE, MAX_TICK_BATCH, EmuSession
 ROOT = Path(__file__).resolve().parents[1]
 BOOT_SAMPLE_TICKS = (6900, 7000)
 STANDBY_REGION = (37, 215, 201, 252)
-# RGB565 of the lower band's 440.000 MHz readout with 52_eeprom.bin.
+# RGB565 of the lower band's 440.000 MHz readout after factory initialization of blank EEPROM.
 STANDBY_SHA256_BY_VERSION = {
     122: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
     123: "e4978b985b3f5f7be2bb2123e539c81437d0fa9d9c7e2ada26a54a7c1da2c2e5",
@@ -50,8 +50,7 @@ def _run_version_probe(spec):
         ROOT / "build" / str(version) / "component3.bin",
         ROOT / "build" / str(version) / ext_name,
     ]
-    eeprom = ROOT / "52_eeprom.bin"
-    missing = [str(p.relative_to(ROOT)) for p in [*components, eeprom] if not p.is_file()]
+    missing = [str(p.relative_to(ROOT)) for p in components if not p.is_file()]
     if missing:
         return ("skip", f"Missing images: {', '.join(missing)}")
 
@@ -59,7 +58,7 @@ def _run_version_probe(spec):
     rom, dsp, flash = (path.read_bytes() for path in components)
     with patch("emu.runtime.session.datetime") as clock:
         clock.now.return_value = datetime(2025, 9, 9, 12)
-        session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False, diagnostics=True)
+        session = EmuSession(rom, flash, dsp_rom=dsp, legacy_hle=False, diagnostics=True)
 
     def tick(count):
         for start in range(0, count, MAX_TICK_BATCH):

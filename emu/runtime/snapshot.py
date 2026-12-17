@@ -13,6 +13,7 @@ from typing import Any
 
 import emu.runtime.session as _session_mod
 from emu.core import nor
+from emu.core.storage import PARTS
 from emu.hardware.board import eeprom as eeprom_mod
 from emu.hardware.board import rtc as rtc_mod
 from emu.hardware.board.eeprom import EEPROM_SIZE
@@ -250,7 +251,13 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "default_pull": _bytes_to_hex(gpio.default_pull),
             "od_mask": _bytes_to_hex(gpio._od_mask),
         },
+        "writeback": sorted(session.mounts.outputs),
+        "chips": {key: chip.written for key, chip in session.chips.items()},
+        "faci": {key: getattr(session.mem.faci, key) for key in
+                 ("mode", "protect", "start", "end", "pending", "blank", "error")},
         "spiflash": {
+            "page": spiflash.page.hex(),
+            "page_index": spiflash.page_index,
             "smr": int(spiflash._smr),
             "brr": int(spiflash._brr),
             "scr": int(spiflash._scr),
@@ -274,7 +281,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
         },
         "sdhi": session.sdhi.snapshot(),
         "nor": None if session.mem.nor is None else {
-            "data": session.mem.ext_flash[nor.START:].hex(),
+            "data": session.mem.ext_flash[nor.START:nor.END].hex(),
             "pending": session.mem.nor.pending,
             "programmed": session.mem.nor.programmed,
             "erases": session.mem.nor.erases,
@@ -414,6 +421,8 @@ def save_snapshot_bytes(session: _session_mod.EmuSession) -> bytes:
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as zf:
             zf.writestr("manifest.json", json.dumps(manifest, indent=2, ensure_ascii=False).encode("utf-8"))
+            for key, chip in session.chips.items():
+                zf.writestr(f"chips/{key}.bin", chip.snapshot_data())
             zf.writestr("ram_low.bin", session.mem.ram_low)
             zf.writestr("ram_high.bin", session.mem.ram_high)
             zf.writestr("ext_ram.bin", session.mem.ext_ram)
@@ -435,13 +444,15 @@ def save_snapshot_file(session: _session_mod.EmuSession, path: Path | str) -> Pa
     return target
 
 
-def _verify_images(session: _session_mod.EmuSession, images: dict[str, Any]) -> None:
+def _verify_images(session: _session_mod.EmuSession, images: dict[str, Any], mutable: set[str]) -> None:
     checks = (
         ("主控 ROM", session.rom, images.get("rom_size"), images.get("rom_sha256")),
         ("外部并行 NOR", session.ext_flash, images.get("ext_flash_size"), images.get("ext_flash_sha256")),
         ("DSP ROM", session.dsp_rom, images.get("dsp_rom_size"), images.get("dsp_rom_sha256")),
     )
-    for label, blob, exp_size, exp_sha in checks:
+    for key, (label, blob, exp_size, exp_sha) in zip(("rx-code","parallel","spi"), checks):
+        if key in mutable and len(blob) == exp_size:
+            continue
         if exp_size != len(blob) or exp_sha != _sha256_hex(blob):
             raise SnapshotError(
                 f"快照{label}与当前固件镜像不匹配 "
@@ -463,7 +474,8 @@ def apply_snapshot(
     if manifest.get("version") != SNAPSHOT_VERSION:
         raise SnapshotError(f"不支持的快照版本: {manifest.get('version')!r}")
     if verify_rom:
-        _verify_images(session, manifest.get("images", {}))
+        mutable = set(manifest.get("writeback", ())) & session.mounts.outputs.keys() & manifest.get("chips", {}).keys()
+        _verify_images(session, manifest.get("images", {}), mutable)
 
     sess_d = manifest["session"]
     mem_d = manifest["memory"]
@@ -494,6 +506,8 @@ def apply_snapshot(
         raise SnapshotError("ram_low.bin 大小不匹配")
     if len(ram_high) != len(session.mem.ram_high):
         raise SnapshotError("ram_high.bin 大小不匹配")
+    if len(ext_ram) == 0x800000 and not any(ext_ram[len(session.mem.ext_ram):]):
+        ext_ram = ext_ram[:len(session.mem.ext_ram)]
     if len(ext_ram) != len(session.mem.ext_ram):
         raise SnapshotError("ext_ram.bin 大小不匹配")
     if len(eeprom_bin) != EEPROM_SIZE:
@@ -503,15 +517,28 @@ def apply_snapshot(
     if len(cpu_d["r"]) != 16:
         raise SnapshotError("CPU 寄存器数量无效")
 
+    if "chips" in manifest:
+        if set(manifest["chips"]) != session.chips.keys():
+            raise SnapshotError("快照与当前挂载的芯片集合不同")
+        for key in manifest["chips"]:
+            if key not in session.chips or len(blobs[f"chips/{key}.bin"]) != len(session.chips[key].data):
+                raise SnapshotError(f"快照芯片与当前挂载不匹配：{key}")
+        for key, written in manifest["chips"].items():
+            chip = session.chips[key]
+            chip.restore(blobs[f"chips/{key}.bin"])
+            chip.written = int(written)
+        session.mem.refresh_code(0x200000, 0x200000)
+        for key in ("mode", "protect", "start", "end", "pending", "blank", "error"):
+            setattr(session.mem.faci, key, manifest["faci"][key])
     if session.mem.nor is not None:
         state = manifest.get("nor")
-        data = session.ext_flash[nor.START:] if state is None else bytes.fromhex(state["data"])
+        data = session.ext_flash[nor.START:nor.END] if state is None else bytes.fromhex(state["data"])
         if len(data) != nor.END - nor.START:
             raise SnapshotError("NOR 图片区大小不匹配")
         session.mem.nor.programmed = int((state or {}).get("programmed", 0))
         session.mem.nor.erases = int((state or {}).get("erases", 0))
         session.mem.nor.pending = [] if state is None else [(int(a), int(v)) for a, v in state["pending"]]
-        session.mem.ext_flash[nor.START:] = data
+        session.mem.ext_flash[nor.START:nor.END] = data
 
     # Apply memory & EEPROM.
     _copy_into_bytearray(session.mem.ram_low, ram_low, "ram_low.bin")
@@ -639,8 +666,11 @@ def apply_snapshot(
         buf = getattr(gpio, attr)
         _copy_into_bytearray(buf, _hex_to_bytes(gpio_d[key], expected_len=len(buf), name=f"gpio.{key}"), f"gpio.{key}")
 
+    session.mem.nor_page = (gpio.read_port(16) >> 4) & 1
     # Apply ScifaSpiFlash.
     spiflash = session.spiflash
+    spiflash.page[:] = bytes.fromhex(spi_d.get("page", ""))
+    spiflash.page_index = int(spi_d.get("page_index", 0))
     spiflash._smr = int(spi_d["smr"])
     spiflash._brr = int(spi_d["brr"])
     spiflash._scr = int(spi_d["scr"])
@@ -833,6 +863,11 @@ def load_snapshot_bytes(
             raise SnapshotError("快照 manifest.json 必须是 JSON 对象")
 
         blobs = {name: zf.read(name) for name in _REQUIRED_BLOBS if name != "manifest.json"}
+        for key in manifest.get("chips", {}):
+            name = f"chips/{key}.bin"
+            if key not in PARTS or name not in names or zf.getinfo(name).file_size != PARTS[key].size:
+                raise SnapshotError(f"快照芯片数据无效：{key}")
+            blobs[name] = zf.read(name)
         if "audio_pending.bin" in names:
             blobs["audio_pending.bin"] = zf.read("audio_pending.bin")
 

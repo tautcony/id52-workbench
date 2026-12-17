@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections import deque
 
 from emu.core.memory import MemoryBus
+from emu.core.storage import Chip
 from emu.hardware.onchip.gpio import PORT1, GpioController
 
 SPI_FLASH_SIZE = 0x40000  # 256 KiB
@@ -129,9 +130,12 @@ class ScifaSpiFlash:
         *,
         gpio: GpioController | None = None,
     ) -> None:
-        self.data = bytearray([0xFF] * SPI_FLASH_SIZE)
+        self.chip = Chip(bytearray(b"\xff") * 0x80000)
+        self.data = self.chip.data
+        self.page = bytearray()
+        self.page_index = 0
         if data:
-            n = min(len(data), SPI_FLASH_SIZE)
+            n = min(len(data), len(self.data))
             self.data[:n] = data[:n]
 
         self._gpio: GpioController | None = gpio
@@ -261,6 +265,8 @@ class ScifaSpiFlash:
             self._end_command()
 
     def _start_command(self) -> None:
+        self.page.clear()
+        self.page_index = 0
         self._cs_active = True
         self._cmd = None
         self._addr_bytes.clear()
@@ -268,6 +274,19 @@ class ScifaSpiFlash:
         self._rdid_index = 0
 
     def _end_command(self) -> None:
+        if self._status_reg & _SR_WEL and len(self._addr_bytes) == 3 and self._cmd in (2, 0x20, 0xD8):
+            addr = self._read_addr
+            if self._cmd == 2 and self.page:
+                start = addr & ~255
+                data = self.data[start:start+256]
+                for i, value in enumerate(self.page):
+                    data[(addr+i) & 255] &= value
+                self.chip.commit(start, bytes(data))
+            elif self._cmd != 2:
+                size = 4096 if self._cmd == 0x20 else 65536
+                self.chip.commit(addr & -size, b"\xff"*size)
+            self._status_reg &= ~_SR_WEL
+        self.page.clear()
         self._cs_active = False
         self._cmd = None
         self._addr_bytes.clear()
@@ -303,7 +322,7 @@ class ScifaSpiFlash:
                     self._rdid_index = 0
             return 0xFF
 
-        if self._cmd == _CMD_READ:
+        if self._cmd in (_CMD_READ, 2, 0x20, 0xD8):
             if len(self._addr_bytes) < 3:
                 self._addr_bytes.append(byte)
                 if len(self._addr_bytes) == 3:
@@ -312,6 +331,13 @@ class ScifaSpiFlash:
                         | (self._addr_bytes[1] << 8)
                         | self._addr_bytes[2]
                     ) % len(self.data)
+                return 0xFF
+            if self._cmd == 2:
+                if len(self.page) < 256:
+                    self.page.append(byte)
+                else:
+                    self.page[self.page_index] = byte
+                    self.page_index = (self.page_index + 1) & 255
                 return 0xFF
             return self._clock_rx_byte()
 

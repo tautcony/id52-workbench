@@ -3,12 +3,13 @@
 import argparse
 import sys
 
-from . import build, catalog, dat, icf, pack, preview, rxdis, unpack, update
+from . import build, catalog, dat, icf, pack, preview, runtime, rxdis, unpack, update
 from .research import pcode, screenshots
 
 COMMAND_GROUPS = {
     "主流程": {
         "build": (build.main, "构建全量中文固件"),
+        "runtime": (runtime.main, "从 DAT、ICF 或 EEPROM BIN 创建模拟器运行目录"),
         "unpack": (unpack.main, "从 DAT 提取裸组件和可载入分析环境的 ELF"),
         "catalog": (catalog.main, "从原厂 DAT 提取文案和固件地址"),
         "pack": (pack.main, "把 ELF 或裸组件装回 DAT 并校验"),

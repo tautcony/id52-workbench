@@ -17,6 +17,7 @@ from emu.core import nor
 from emu.core.cpu import RxCpu, RxTrap
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus, MemoryErrorTrap
+from emu.core.storage import PARTS, Mounts
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
 from emu.hardware.board.dsp import DspSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
@@ -94,6 +95,7 @@ class EmuSession:
         verify_rom: bool = True,
         sd_image: bytearray | None = None,
         nor_path: Path | None = None,
+        mounts: Mounts | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
@@ -111,6 +113,29 @@ class EmuSession:
         if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
+        self.mounts = mounts or Mounts()
+        self.chips = self.mounts.flash_chips(rom, ext_flash, self.dsp_rom)
+        if "rx-code" in self.mounts.inputs or "rx-code" in self.mounts.outputs:
+            self.rom = bytes(self.chips["rx-code"].data)
+        if "parallel" in self.mounts.inputs or "parallel" in self.mounts.outputs:
+            self.ext_flash = bytes(self.chips["parallel"].data)
+        if "spi" in self.mounts.inputs or "spi" in self.mounts.outputs:
+            self.dsp_rom = bytes(self.chips["spi"].data)
+        if nor_path is not None and "parallel" in self.chips and nor_path.exists():
+            with nor_path.open("r+b") as f:
+                tail = f.read(nor.END - nor.START + 1)
+            if len(tail) != nor.END - nor.START:
+                raise ValueError(f"NOR 可写区必须为 256 KiB：{nor_path}")
+            self.chips["parallel"].data[nor.START:nor.END] = tail
+        split = {}
+        for i, key in enumerate(("ic31", "ic32")):
+            if key in self.mounts.inputs or key in self.mounts.outputs:
+                split[key] = self.mounts.load(key)
+                for offset in range(0, 0x20000, 64):
+                    pos = offset * 2 + i * 64
+                    self.eeprom[pos:pos+64] = split[key].data[offset:offset+64]
+        self.ram_seeds = {k:self.mounts.load(k).data for k in self.mounts.inputs if PARTS[k].access=="RAM"}
+        self.mounts.initialize({**self.chips, **split})
         self.seq = 0
         self.ticks = 0
         self.exec_wall_ms = 0.0
@@ -162,18 +187,18 @@ class EmuSession:
             cpu.request_reschedule()
 
     def _reset(self, *, boot_steps: int = 60_000) -> None:
-        previous = getattr(self, "mem", None)
-        self.mem = MemoryBus(self.rom, self.ext_flash, diagnostics=self.diagnostics)
-        if self.mem.nor is not None:
+        parallel = self.chips.get("parallel")
+        self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics)
+        self.mem.attach_flash(self.chips["rx-code"], self.chips["rx-data"])
+        if parallel:
+            self.mem.ext_flash = parallel.data
+            self.mem.ext_flash_end = self.mem.EXT_FLASH_BASE + nor.END
+            self.mem.nor = nor.ParallelNor(parallel.data)
+            self.mem.nor.chip = parallel
             self.mem.nor.path = self.nor_path
-            if previous is not None:
-                self.mem.ext_flash[nor.START:] = previous.ext_flash[nor.START:]
-            elif self.nor_path is not None and self.nor_path.exists():
-                with self.nor_path.open("r+b") as file:
-                    data = file.read(nor.END - nor.START + 1)
-                if len(data) != nor.END - nor.START:
-                    raise ValueError(f"NOR 可写区必须为 256 KiB：{self.nor_path}")
-                self.mem.ext_flash[nor.START:] = data
+        for key, buf in (("rx-ram", self.mem.ram_low), ("rx-high", self.mem.ram_high), ("sram", self.mem.ext_ram)):
+            if key in self.ram_seeds:
+                buf[:] = self.ram_seeds[key]
         self.mem.current_tick = self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
@@ -192,12 +217,15 @@ class EmuSession:
         self.gpio = GpioController()
         self.gpio.install(self.mem)
         self.gpio.set_default_pull(PORT3, 0xFF, True)
-        self.gpio.set_default_pull(PORTG, 0xFF, True)
+        self.gpio.set_default_pull(PORTG, 0xEF, True)
+        self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
         self.icu.install_gpio(self.gpio)
 
-        self.spiflash = ScifaSpiFlash(self.dsp_rom)
+        self.spiflash = ScifaSpiFlash()
+        self.spiflash.chip = self.chips["spi"]
+        self.spiflash.data = self.spiflash.chip.data
         self.spiflash.install(self.mem, self.gpio)
-        self.dsp = DspSerial(self.dsp_rom)
+        self.dsp = DspSerial(bytes(self.spiflash.data[:0x40000]))
         self.dsp.install(self.mem, self.gpio, self.icu)
         self.gps = GpsSerial(time_source=lambda: self.rtc.now(self.ticks))
         self.gps.install(self.mem, self.icu)
@@ -216,6 +244,7 @@ class EmuSession:
         self.keypad = KeypadMatrix()
         self.keypad.install(self.gpio, self.subcpu)
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
+        self.eeprom_dev.split_paths = {k:p for k,p in self.mounts.outputs.items() if k in ("ic31","ic32")}
         self.eeprom_dev.install(self.gpio)
 
         self.lcd = LcdController()
@@ -561,7 +590,7 @@ class EmuSession:
         with self.lock:
             snapshot = self.mem.diagnostics_snapshot()
             snapshot["mode"] = "hardware"
-            snapshot["image"] = image_diagnostics(self.rom)
+            snapshot["image"] = image_diagnostics(bytes(self.mem.rom))
             snapshot["firmware_warning"] = self.firmware_warning
             snapshot["lcd"] = self.lcd.diagnostics()
             snapshot["subcpu"] = {
@@ -573,7 +602,7 @@ class EmuSession:
             snapshot["eeprom"] = {
                 "writes": self.eeprom_dev.writes,
             }
-            snapshot["dsp"] = extract_dsp_version(self.dsp_rom)
+            snapshot["dsp"] = extract_dsp_version(bytes(self.spiflash.data[:0x40000]))
             snapshot["gps"] = self.gps.diagnostics()
             return snapshot
 
