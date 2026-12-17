@@ -382,12 +382,15 @@ class TimerUnit:
         if self._cmtw.running:
             self._cmtw.advance(delta_cycles)
 
-    def next_event_steps(self, current_steps: int | None = None) -> int | None:
+    def next_event_steps(self, current_steps: int | None = None, *, sync_first: bool = True) -> int | None:
         now = self._get_steps() if current_steps is None else current_steps
-        self.sync(now)
+        if sync_first:
+            self.sync(now)
         earliest: int | None = None
 
         for ch in self._cmt:
+            if not ch.running or not (ch.cmcr & 0x40):
+                continue
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
                 cycles_needed = ticks * ch.prescaler - ch.rem
@@ -399,6 +402,8 @@ class TimerUnit:
                     earliest = cand
 
         for ch in self._tpu:
+            if not ch.running:
+                continue
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
                 cycles_needed = ticks * ch.prescaler - ch.rem

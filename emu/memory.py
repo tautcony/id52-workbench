@@ -200,6 +200,7 @@ class MemoryBus:
         for lane in range(4):
             code[lane::4] = self.rom[3 - lane : len(code) : 4]
         self.code = bytes(code)
+        self.code_len = len(code)
         self.code_end = self.ROM_BASE + len(code)
         self.rom_end = self.ROM_BASE + len(self.rom)
         self.ext_flash = bytearray(ext_flash)
@@ -392,10 +393,12 @@ class MemoryBus:
     def _track_poll_read(self, pc: int | None, addr: int, size: int, value: int, now: int) -> None:
         key = (pc, addr, size)
         window = now // self.POLL_WINDOW_MS
-        state = self._poll_state.get(key)
-        if state is None or state.epoch != self._progress_epoch:
-            state = _PollState(self._progress_epoch, window, value)
-            self._poll_state[key] = state
+        poll_state = self._poll_state
+        state = poll_state.get(key)
+        epoch = self._progress_epoch
+        if state is None or state.epoch != epoch:
+            state = _PollState(epoch, window, value)
+            poll_state[key] = state
         elif window != state.window:
             previous_qualified = (
                 state.window == window - 1
@@ -612,9 +615,8 @@ class MemoryBus:
     # -- Bus accesses --------------------------------------------------------
 
     def _resolve(self, addr: int, size: int, write: bool = False) -> tuple[bytes | bytearray | None, int]:
-        addr &= 0xFFFFFFFF
-        if self.RAM_LOW_BASE <= addr and addr + size <= self.RAM_LOW_SIZE:
-            return self.ram_low, addr - self.RAM_LOW_BASE
+        if addr < self.RAM_LOW_SIZE and addr + size <= self.RAM_LOW_SIZE:
+            return self.ram_low, addr
         if self.RAM_HIGH_BASE <= addr and addr + size <= self.RAM_HIGH_BASE + self.RAM_HIGH_SIZE:
             return self.ram_high, addr - self.RAM_HIGH_BASE
         if self.EXT_RAM_BASE <= addr and addr + size <= self.EXT_RAM_BASE + self.EXT_RAM_SIZE:
