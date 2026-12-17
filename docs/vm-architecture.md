@@ -74,10 +74,11 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 
 ## 二、硬件抽象与内部逻辑
 
-### 1. 总线、时钟与中断仲裁
+### 1. CPU 核心、总线、时钟与中断仲裁
 
 | 模块 | 实现文件 | 核心寄存器 / 地址 | 内部逻辑说明 |
 |---|---|---|---|
+| **RxCpu / rxops / HookManager** | [cpu.py](../emu/cpu.py), [rxops.py](../emu/rxops.py), [hooks.py](../emu/hooks.py) | `R0(SP)..R15`, `PC`, `PSW`, `INTB`, `ISP`, `USP`, `FPSW` | 实现 **RXv1/v2/v3 大端（`MDE=0`）**指令解码与执行：取指令按 32 位字内翻转（`addr ^ 3`），数据读写走大端总线；`WAIT` 置位 `waiting` 并由调度器快进至下一事件，中断到达时经 `trigger_interrupt()` 压栈切 `ISP` 唤醒；支持序列匹配的纯 RAM 等待/字节比较快路径（`_batch_startup_wait`、`_batch_byte_compare`），并在事件/中断变更时通过 `request_reschedule()` 提前交还调度权。`HookManager` 仅用于调试断点与单元测试，生产路径零外设 Hook。 |
 | **MemoryBus** | [memory.py](../emu/memory.py) | 全地址空间 | 统一路由 ROM（`0xFFE00000..`）、擦除态低 Bank（`0xFFC00000..0xFFDFFFFF` 返回 `0xFF`）、ExtFlash（`0x05000000..`）、RAM 与设备回调。按大端字节序拆分/合并 `read_u8/16/32` 与 `write_u8/16/32`（一次访问一次副作用）；记录当前指令 `pc`，维护未实现 MMIO 统计与 `[MMIO-POLL]` 高频轮询滑动窗口告警。 |
 | **SystemController** | [system.py](../emu/system.py) | `0x00080000..0x000803FF` | 建模 `PRCR`（`0xA5` 密钥保护）、`MOSCCR`/`PLLCR2` 写入后动态置位 `OSCOVFSR` 稳定标志（`MOOVF`/`PLOVF`）、`SYSCR0`/`SYSCR1`、`MSTPCRA..D` 及 `SWRR` 软件复位（写 `0xA501` 触发）。 |
 | **Icu** | [icu.py](../emu/icu.py) | `0x00087000..0x000875FF` | 管理 `IR[n]`（写 0 清除、写 1 无效，读前触发 `before_ir_read` 同步定时器）、`IER`、`IPR`（向量 `28..31` 映射到 `IPR[4..7]`，其余直接下标）与 `DMRSR0..7`。投递时优先将匹配向量转交已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁最高优先级中断交付 CPU。 |
@@ -109,6 +110,14 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 | **S12AdController** | [adc.py](../emu/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |
 | **AudioSink** | [audio.py](../emu/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | 两条独立路径：**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
 
+### 5. 会话、配置与推流辅助
+
+| 模块 | 实现文件 | 职责与内部逻辑 |
+|---|---|---|
+| **EmuSession** | [ui_server.py](../emu/ui_server.py) | 线程安全会话封装：管理冷启动接线、按键/编码器异步事件队列、虚拟时间推进、停滞检测（`_check_stall`）与 HTTP/Web 控制台接口。 |
+| **FrameCommitter / WebSocket** | [stream.py](../emu/stream.py) | `FrameCommitter` 以客户机时间 `15 ticks` 稳定窗口（最长等待 `150 ticks`）防撕裂提交帧，通过 WebSocket 二进制帧（`0x01` 画面、`0x02` PCM 音频、`0x03` Flush）实时推流至前端。 |
+| **ICF 编解码** | [icf.py](../emu/icf.py) | 在 `.icf` 配置文件与 256 KiB EEPROM 线性镜像间双向转换，空缺字节以 `0xFF` 填充并在导出时重算 `#CD` 校验字段。 |
+
 ---
 
 ## 三、多版本固件基线与取证索引
@@ -126,10 +135,12 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 ### 2. 分模块硬件分析与取证索引
 
 - **硬件与外设分析结论（`docs/hardware/`）**：
+  - [RX 主控 CPU 与内存总线](hardware/rx-cpu.md)（`RxCpu` 执行模型、快路径与 `MemoryBus` 地址映射/诊断）
   - [原生冷启动与外设接线](hardware/hardware-boot.md)（含早启动代码 Flash 空白检查、双接收链路与全版本验收）
   - [片内基础外设与中断源](hardware/onchip-peripherals.md)（`SYSTEM`、`ICU`、定时器配置与五版本向量表）
   - [并行 LCD 控制器（ST7796S）](hardware/lcd-controller.md)
-  - [外部外设与板级总线协议](hardware/external-peripherals.md)（`Sub-CPU`、`I2C EEPROM`、`RTC`、`SCIFA10`、按键、`ADC`、音频）
+  - [Sub-CPU 协处理器与同步串行总线](hardware/subcpu.md)
+  - [外部外设与板级总线协议](hardware/external-peripherals.md)（`I2C EEPROM`、`RTC`、`SCIFA10`、`SCI1`、按键、`ADC`、音频）
 - **逆向取证与校验审计（`docs/evidence/`）**：
   - [RX 解码器对照校验](evidence/rx-decode-audit.md)
   - [1.27 固件 RTOS 任务模型](evidence/rtos-task-model.md)

@@ -1,10 +1,6 @@
 # 片内基础外设与中断源（SYSTEM / ICU / 定时器 / GPIO）
 
-对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
-`component1.bin`，以及冷启动与运行期对 `SYSTEM/CLOCK`（`0x00080000..0x000803FF`）、
-`ICU`（`0x00087000..0x000875FF`）、`CMT/TPU/CMTW0`（`0x00088000..0x0008816F`、
-`0x00094280..0x000942A7`）、`GPIO`（`0x0008C000..0x0008C0FF`）和外部 SPI Flash 状态口
-（`0x000D0040..0x000D0054`）的 MMIO 读写轨迹。
+对象：`emu/system.py`（`SystemController`）、`emu/icu.py`（`Icu`）、`emu/timers.py`（`TimerUnit`）、`emu/gpio.py`（`GpioController`），对应 `build/122`–`build/127` 的 MMIO 读写轨迹。
 
 ## 1. MCU 家族与 SYSTEM / CLOCK 寄存器归属
 
@@ -66,14 +62,15 @@ RX64M / RX71M ICU 采用如下寻址规则：
 - **电源键与 `PORT3` 扫描顺序**：`1.27` 冷启动在 step `34,128`（`0xFFEB7189`）读取 `PORT3.PIDR.bit1`，早于首次 Sub-CPU 握手（step `64,008`）；`GpioController` 默认将 `PORT3` 与 `PORTG` 上拉为 `0xFF`。
 - **延迟函数移除**：`0xFFEB6CF4`（`delay_ms`，冷启动调用 17 次共 ~340 ms）与 `0xFFEB6D94`（`CMTW0.CMWCNT` 比较）均已移除函数 Hook，由真实 `TPU1` 与 `CMTW0` 原生推进。
 
-## 4. 复现与固化验证
+## 4. 模拟器内部实现与验证
 
-上述结论已全部固化在以下测试中：
+- **`SystemController`（`emu/system.py`）**：维护 `PRCR` 写保护密钥、`OSCOVFSR` 动态稳定标志（随 `MOSCCR`/`PLLCR2` 实时更新）、`SYSCR0`/`SYSCR1`、`MSTPCR*` 及 `SWRR` 软件复位（`0xA501`）。
+- **`Icu`（`emu/icu.py`）**：读 `IR[n]` 前触发 `before_ir_read` 同步定时器；`deliver_to(cpu)` 优先将匹配向量交给已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁交付 CPU。
+- **`TimerUnit`（`emu/timers.py`）**：基于 `cpu.steps` 与 `PCLKB = 60 MHz` 推进 `CMT`/`TPU`/`CMTW0`，保护 `TPU.TGRA = TCNT + 1` 防回绕，并通过 `next_event_steps()` 为调度循环提供精确唤醒期限。
+- **`GpioController`（`emu/gpio.py`）**：由 `PDR`/`PODR`/`ODR`/`default_pull` 与外部设备驱动 `ext_mask`/`ext_drive` 合成 `PIDR` 线电平，并通过 `watch(port, pin, cb)` 驱动全部 Bit-Bang 外设。
 
-- `tests/test_p1_peripherals.py`：`IcuTests`、`TimerUnitTests`、`GpioTests`、`SystemControllerTests`、`SubCpuHandshakeExitTests`（在 `build/122` 上实测不应答超时与按时应答串行传输双分支）及 `MultiVersionHardwareBootTests`（五版硬件模式冷启动通过 `OSCOVFSR` 与 GPIO）。
-- `tests/test_emu_rx.py`：全量回归（178 项测试中 175 passed, 3 skipped, 0 failed）。
+关联测试：`tests/test_p1_peripherals.py`、`tests/test_emu_rx.py`：
 
-```bash
-.venv/bin/python -m unittest tests/test_p1_peripherals.py -v
-.venv/bin/python -m unittest discover -s tests
+```sh
+uv run --locked python -m unittest tests/test_p1_peripherals.py -v
 ```

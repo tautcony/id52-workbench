@@ -1,7 +1,6 @@
 # 并行 LCD 控制器（ST7796S）与五版本总线协议
 
-对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
-`component1.bin`，以及运行期对并行 `DISPLAY_IO`（`0x06000000..0x0601FFFF`）的全部访问轨迹。
+对象：`emu/lcd.py`（`LcdController`），对应 `build/122`–`build/127` 对并行 `DISPLAY_IO`（`0x06000000..0x0601FFFF`）的访问协议。
 
 ## 1. 总线映射与控制器协议
 
@@ -37,12 +36,10 @@
 - **局部窗口更新**：在实机待机 GRAM 上写入 `10×10` 局部窗口（`x=10..19, y=20..29`），窗口内全部 100 像素精确更新，窗口外全部像素零改动。
 - **同代快照**：`frame_raw()`、`render_png()`、`frame_png()`（按 `lcd.generation` 缓存）、`state_dict()`（暴露 `lcd_generation`）及 `emu/stream.py` 统一读取 `LcdController.snapshot()`。
 
-## 4. 复现与固化验证
+## 4. 模拟器内部实现与验证
 
-```bash
-.venv/bin/python -m unittest tests/test_p2_lcd.py -v
-.venv/bin/python -m unittest discover -s tests
+- **`LcdController`（`emu/lcd.py`）**：挂载于 `MemoryBus.bind_display_io()`，强制校验 16-bit 写宽；内部维护命令状态机（`CASET` `0x2A`、`RASET` `0x2B`、`RAMWR` `0x2C`、`RAMWRC` `0x3C`、`SWRESET` 等）、当前写入坐标指针及 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）。每次 GRAM 写入递增 `generation`，确保 `frame_bytes()`、`render_png()` 与 WebSocket 推流读取同一代快照。
+
+```sh
+uv run --locked python -m unittest tests/test_p2_lcd.py -v
 ```
-
-- `tests/test_p2_lcd.py`（8/8 通过）：覆盖四角异色、单像素、行列回绕、窗口重设与 `RAMWRC`、不完整传输、`SWRESET`/`reset()`、非法写宽、快照代数一致性，以及 `build/127` 整帧逐像素对照与局部窗口更新。
-- 全量测试 186 项全部通过（183 passed, 3 skipped, 0 failed）。
