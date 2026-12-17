@@ -15,6 +15,14 @@ class RxTrap(Exception):
     """Raised when CPU hits an unimplemented instruction, BRK, or step limit."""
 
 
+_F32_STRUCT = struct.Struct(">f")
+_U32_STRUCT = struct.Struct(">I")
+_F32_PACK = _F32_STRUCT.pack
+_F32_UNPACK = _F32_STRUCT.unpack
+_U32_PACK = _U32_STRUCT.pack
+_U32_UNPACK = _U32_STRUCT.unpack
+
+
 def _s8(v: int) -> int:
     v &= 0xFF
     return v - 0x100 if v & 0x80 else v
@@ -214,23 +222,30 @@ class RxCpu:
         return res
 
     def _shift32(self, kind: int, value: int, count: int) -> int:
-        self.psw &= ~PSW_C
+        psw = self.psw & ~PSW_C
         if kind == 2:  # SHLL
-            wide = _s32(value) << count
+            sval = value - 0x100000000 if (value & 0x80000000) else value
+            wide = sval << count
             res = wide & 0xFFFFFFFF
-            self.psw &= ~PSW_O
-            if wide != _s32(res):
-                self.psw |= PSW_O
-            if (wide >> 32) & 1 and count:
-                self.psw |= PSW_C
+            sres = res - 0x100000000 if (res & 0x80000000) else res
+            psw &= ~PSW_O
+            if wide != sres:
+                psw |= PSW_O
+            if count and ((wide >> 32) & 1):
+                psw |= PSW_C
         else:
             if kind == 1:  # SHAR clears O, SHLR preserves it.
-                value = _s32(value)
-                self.psw &= ~PSW_O
+                value = value - 0x100000000 if (value & 0x80000000) else value
+                psw &= ~PSW_O
             res = (value >> count) & 0xFFFFFFFF
-            if count and (value >> (count - 1)) & 1:
-                self.psw |= PSW_C
-        self._set_zs(res)
+            if count and ((value >> (count - 1)) & 1):
+                psw |= PSW_C
+        psw &= ~(PSW_Z | PSW_S)
+        if res == 0:
+            psw |= PSW_Z
+        elif res & 0x80000000:
+            psw |= PSW_S
+        self.psw = psw
         return res
 
     # -- Fetch helpers --------------------------------------------------------
@@ -1324,99 +1339,102 @@ class RxCpu:
         self.pc = (pc + 2) & 0xFFFFFFFF
 
     def _exec_c0_ef(self, pc: int, op: int) -> None:
-        # 0xC0..0xCF: MOV.B/W/L mem<->mem or reg<->mem
-        # 0xC0..0xCF: 1100 sz[1:0] lds[1:0] | ... ? Wait:
-        # 11 sz[1:0] ld[1:0] ...
-        # Actually in RX:
-        # 0xC0..0xCF: 1100 lds[1:0] ldd[1:0]? No:
-        # 0xC0..0xCF = sz=0 (.B), 0xD0..0xDF = sz=1 (.W), 0xE0..0xEF = sz=2 (.L)!
-        # `6e 6a` (PUSHM R6-R10)
-        # `ed 0a 08` -> `0xED` is `1110 1101` (`sz=2 (.L)`, `op[3:0]=0xD` -> `1101`)!
-        # That's `MOV.L 0x20[R0], R10` (`ed 0a 08` -> `b1=0x0a` (`rs=0, rd=10`), `dsp8=0x08` -> `8*4=0x20`)!
-        # YES! Look at `0xC0..0xEF`:
-        # `sz = (op >> 4) - 0xC` (0=.B, 1=.W, 2=.L)
-        # `sub = op & 0xF`:
-        # - `0x0..0x2`: `MOV Rs, [Rd]` / `dsp8[Rd]` / `dsp16[Rd]` (`ldd = op & 3`)
-        # - `0x3`: `MOV Rs, Rd`? No, `0xEF` is `MOV.L Rs, Rd`! (`ef 16` = `MOV.L R1, R6`!)
-        #   Wait: `0xCF` = `MOV.B Rs, Rd`? No, `0xCF`/`0xDF`? Actually `0xCF`/`0xDF`/`0xEF` have `ld=3`!
-        #   Let's check: `0xC0..0xCF` = `.B`:
-        #   - `0xC0..0xC2`: `MOV.B Rs, [Rd]/dsp8[Rd]/dsp16[Rd]` (`ldd = op & 3`)
-        #   - `0xC3`: `MOV.B Rs, Rd` (sign-extend byte to 32-bit? Wait: `MOV.B Rs, Rd` is `0xCF`! `0xC3` is `MOV.B Rs, [Rd]`? No!)
-        #   Let's check `0xED` (`1101`) and `0xEF` (`1111`):
-        #   In `0xED 0x0A 0x08`: `op = 0xE0 | (ldd << 2) | lds`!!
-        #   CHECK THIS:
-        #   `0xED` = `0xE0 | (3 << 2) | 1` -> `ldd = 3` (Rd is register!), `lds = 1` (Rs is `dsp8[Rs]`)!
-        #   `0xEF` = `0xE0 | (3 << 2) | 3` -> `ldd = 3` (Rd is register!), `lds = 3` (Rs is register!) -> `MOV.L Rs, Rd`!
-        #   `0xE3` = `0xE0 | (0 << 2) | 3` -> `ldd = 0` (`[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, [Rd]`!
-        #   `0xE7` = `0xE0 | (1 << 2) | 3` -> `ldd = 1` (`dsp8[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, dsp8[Rd]`!
-        #   `0xEB` = `0xE0 | (2 << 2) | 3` -> `ldd = 2` (`dsp16[Rd]`), `lds = 3` (Rs is register) -> `MOV.L Rs, dsp16[Rd]`!
-        #   `0xCC` = `0xC0 | (3 << 2) | 0` -> `MOV.B [Rs], Rd`!
-        #   `0xC0` = `0xC0 | (0 << 2) | 0` -> `MOV.B [Rs], [Rd]`!
-        #   THAT'S THE ENTIRE `0xC0..0xEF` MATRIX IN ONE FORMULA!!
-        #   `sz = (op >> 4) - 0xC`, `ldd = (op >> 2) & 3`, `lds = op & 3`!
         sz = (op >> 4) - 0xC
         scale = 1 << sz
         ldd = (op >> 2) & 3
         lds = op & 3
         b1 = self._f8(pc + 1)
         if lds == 3 and ldd != 3:
-            # MOV.sz Rs, [Rd]/dsp[Rd]: high nibble is Rd, low nibble is Rs
             rd = (b1 >> 4) & 0xF
             rs = b1 & 0xF
         else:
             rs = (b1 >> 4) & 0xF
             rd = b1 & 0xF
         pos = pc + 2
+        mem = self.mem
+        r = self.r
         if lds == 3:
-            val = self.r[rs]
+            val = r[rs]
             if sz == 0:
-                val = _s8(val) & 0xFFFFFFFF
+                val = (val & 0xFF) - 256 if (val & 0x80) else (val & 0xFF)
+                val &= 0xFFFFFFFF
             elif sz == 1:
-                val = _s16(val) & 0xFFFFFFFF
+                val = (val & 0xFFFF) - 65536 if (val & 0x8000) else (val & 0xFFFF)
+                val &= 0xFFFFFFFF
         else:
-            ea_s, len_s = self._ea_ld(pos, lds, rs, scale)
-            pos += len_s
-            val = self._read_sz(ea_s, sz, signed=True)
+            if lds == 0:
+                ea_s = r[rs]
+            elif lds == 1:
+                ea_s = (r[rs] + self._f8(pos) * scale) & 0xFFFFFFFF
+                pos += 1
+            else:
+                ea_s = (r[rs] + self._f_le16(pos) * scale) & 0xFFFFFFFF
+                pos += 2
+            if sz == 2:
+                val = mem.read_u32(ea_s)
+            elif sz == 0:
+                v = mem.read_u8(ea_s)
+                val = (v - 256) & 0xFFFFFFFF if (v & 0x80) else v
+            else:
+                v = mem.read_u16(ea_s)
+                val = (v - 65536) & 0xFFFFFFFF if (v & 0x8000) else v
         if ldd == 3:
-            self.r[rd] = val & 0xFFFFFFFF
+            r[rd] = val & 0xFFFFFFFF
         else:
-            ea_d, len_d = self._ea_ld(pos, ldd, rd, scale)
-            pos += len_d
-            self._write_sz(ea_d, sz, val)
+            if ldd == 0:
+                ea_d = r[rd]
+            elif ldd == 1:
+                ea_d = (r[rd] + self._f8(pos) * scale) & 0xFFFFFFFF
+                pos += 1
+            else:
+                ea_d = (r[rd] + self._f_le16(pos) * scale) & 0xFFFFFFFF
+                pos += 2
+            if sz == 2:
+                mem.write_u32(ea_d, val)
+            elif sz == 0:
+                mem.write_u8(ea_d, val)
+            else:
+                mem.write_u16(ea_d, val)
         self.pc = pos & 0xFFFFFFFF
 
     def _float_op(self, op: int, rd: int, src: int) -> None:
         """Finite single-precision operations used during clock setup, without FPSW."""
-        a = struct.unpack(">f", self.r[rd].to_bytes(4, "big"))[0]
-        b = struct.unpack(">f", src.to_bytes(4, "big"))[0]
         if op in (0x11, 0x15):  # ITOF / UTOF
             result = float(_s32(src) if op == 0x11 else src)
-        elif op == 0x21:  # FCMP
-            self.psw &= ~(PSW_S | PSW_Z | PSW_O)
-            if math.isnan(a) or math.isnan(b):
-                self.psw |= PSW_O
-            elif a == b:
-                self.psw |= PSW_Z
-            elif a < b:
-                self.psw |= PSW_S
-            return
-        elif op == 0x22:
-            result = a + b
-        elif op == 0x23:
-            result = a * b
-        elif op == 0x24 and b != 0:
-            result = a / b
-        elif op in (0x25, 0x29) and math.isfinite(b):  # FTOI / FTOU
-            self.r[rd] = int(b) & 0xFFFFFFFF
-            self._set_zs(self.r[rd])
+        elif op in (0x25, 0x29):  # FTOI / FTOU
+            b = _F32_UNPACK(_U32_PACK(src & 0xFFFFFFFF))[0]
+            if not math.isfinite(b):
+                raise RxTrap(f"Unsupported float operation 0x{op:X} at 0x{self.pc:08X}")
+            res = int(b) & 0xFFFFFFFF
+            self.r[rd] = res
+            self._set_zs(res)
             return
         else:
-            raise RxTrap(f"Unsupported float operation 0x{op:X} at 0x{self.pc:08X}")
+            a = _F32_UNPACK(_U32_PACK(self.r[rd] & 0xFFFFFFFF))[0]
+            b = _F32_UNPACK(_U32_PACK(src & 0xFFFFFFFF))[0]
+            if op == 0x21:  # FCMP
+                self.psw &= ~(PSW_S | PSW_Z | PSW_O)
+                if math.isnan(a) or math.isnan(b):
+                    self.psw |= PSW_O
+                elif a == b:
+                    self.psw |= PSW_Z
+                elif a < b:
+                    self.psw |= PSW_S
+                return
+            if op == 0x22:
+                result = a + b
+            elif op == 0x23:
+                result = a * b
+            elif op == 0x24 and b != 0:
+                result = a / b
+            else:
+                raise RxTrap(f"Unsupported float operation 0x{op:X} at 0x{self.pc:08X}")
         try:
-            self.r[rd] = int.from_bytes(struct.pack(">f", result), "big")
+            res = _U32_UNPACK(_F32_PACK(result))[0]
         except OverflowError as exc:
             raise RxTrap(f"Float overflow at 0x{self.pc:08X}") from exc
-        self._set_zs(self.r[rd])
+        self.r[rd] = res
+        self._set_zs(res)
 
     def _div32(self, rd: int, val: int) -> None:
         dividend, divisor = _s32(self.r[rd]), _s32(val)
@@ -1574,6 +1592,25 @@ class RxCpu:
     def _exec_fd(self, pc: int) -> None:
         b1 = self._f8(pc + 1)
         b2 = self._f8(pc + 2)
+        if 0x80 <= b1 <= 0xDF:  # 3-op shifts with #imm5: SHLR / SHAR / SHLL
+            cnt = b1 & 0x1F
+            rs = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            self.r[rd] = self._shift32((b1 - 0x80) >> 5, self.r[rs], cnt)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if 0xE0 <= b1 <= 0xFF:  # BMCnd #bit, Rd (cc=0xF -> BNOT #bit, Rd)
+            bit = b1 & 0x1F
+            rd = b2 & 0xF
+            cc = (b2 >> 4) & 0xF
+            if cc == 0xF:
+                self.r[rd] = (self.r[rd] ^ (1 << bit)) & 0xFFFFFFFF
+            elif self._cond_rx(cc):
+                self.r[rd] = (self.r[rd] | (1 << bit)) & 0xFFFFFFFF
+            else:
+                self.r[rd] = (self.r[rd] & ~(1 << bit)) & 0xFFFFFFFF
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
         if b1 == 0x72 and (b2 >> 4) in (1, 2, 3):
             self._float_op(0x20 + (b2 >> 4), b2 & 15, self._f_le32(pc + 3))
             self.pc = (pc + 7) & 0xFFFFFFFF
@@ -1797,31 +1834,6 @@ class RxCpu:
             return
         # SCCnd 在 0xFC 上（见 _exec_fc）；`0xFD 0xD0..0xDF` 不是 SCCnd，而是
         # `SHLL #imm5, Rs, Rd`（imm = 16..31），由下面的 0x80..0xDF 分支处理。
-
-        # 0xFD 0x80..0xDF: 3-op shifts with #imm5:
-        # 0x80..0x9F: SHLR #imm5, Rs, Rd
-        # 0xA0..0xBF: SHAR #imm5, Rs, Rd
-        # 0xC0..0xDF: SHLL #imm5, Rs, Rd
-        if 0x80 <= b1 <= 0xDF:
-            cnt = b1 & 0x1F
-            rs = (b2 >> 4) & 0xF
-            rd = b2 & 0xF
-            self.r[rd] = self._shift32((b1 - 0x80) >> 5, self.r[rs], cnt)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-
-        if 0xE0 <= b1 <= 0xFF:  # BMCnd #bit, Rd（cc=0xF 时为 BNOT #bit, Rd）
-            bit = b1 & 0x1F
-            rd = b2 & 0xF
-            cc = (b2 >> 4) & 0xF
-            if cc == 0xF:
-                self.r[rd] = (self.r[rd] ^ (1 << bit)) & 0xFFFFFFFF
-            elif self._cond_rx(cc):
-                self.r[rd] = (self.r[rd] | (1 << bit)) & 0xFFFFFFFF
-            else:
-                self.r[rd] = (self.r[rd] & ~(1 << bit)) & 0xFFFFFFFF
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
 
         raise RxTrap(f"Unhandled 0xFD b1=0x{b1:02X} b2=0x{b2:02X} at 0x{pc:08X}")
 
