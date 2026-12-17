@@ -1,4 +1,5 @@
-"""Trace 1.27 SD cache writers and isolate the first controller command."""
+"""Trace 1.27 SD cache writers and verify CMD8 response handling."""
+import argparse
 from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
@@ -44,7 +45,7 @@ class TraceBus(MemoryBus):
 
     def write_u32(self, addr, val):
         super().write_u32(addr, val)
-        if 0x8AC00 <= addr < 0x8AE00:
+        if 0x8AC00 <= addr < 0x8AE00 or self.current_pc == 0xFFF79CF1:
             self.record("write32", addr, val)
         self.written(addr, 4)
 
@@ -56,7 +57,7 @@ class TraceBus(MemoryBus):
 
     def read_u32(self, addr):
         value = super().read_u32(addr)
-        if 0x8AC00 <= addr < 0x8AE00:
+        if 0x8AC00 <= addr < 0x8AE00 or self.current_pc == 0xFFF789B1:
             self.record("read32", addr, value)
         return value
 
@@ -95,37 +96,82 @@ def baseline():
     mem.report()
 
 
-def controller(cd, ready, complete_first=False):
+class CommandProbe:
+    """Complete CMD0 and optionally CMD8, leaving later commands pending."""
+
+    def __init__(self, mem, cd, response):
+        self.cd = cd
+        self.response = response
+        self.status = cd
+        self.argument = 0
+        self.reply = 0
+        self.commands = []
+        mem.bind_register(0x8AC00, 4, lambda: 0, self.command)
+        mem.bind_register(0x8AC08, 4, lambda: self.argument, self.set_argument)
+        mem.bind_register(0x8AC18, 4, lambda: self.reply)
+        mem.bind_register(0x8AC38, 4, lambda: self.status, self.clear)
+
+    def set_argument(self, value):
+        self.argument = value
+
+    def command(self, value):
+        self.commands.append((value, self.argument))
+        self.status = self.cd
+        self.reply = 0
+        if value == 0x300:
+            self.status |= 1
+        elif value == 0x408 and self.response is not None:
+            self.reply = self.response
+            self.status |= 1
+
+    def clear(self, value):
+        self.status &= self.cd | (value & 1)
+
+
+def controller(cd, ready, complete_first=False, response=None):
     s = create_session("127", "52_eeprom.bin", 0)
     mem = s.mem
     mem.phase = f"cd={cd:#x},ready={ready:#x}"
     if complete_first:
-        mem.phase += ",complete-first"
-        first = True
-        status = cd
-
-        def command(value):
-            nonlocal status, first
-            status = cd | int(first)
-            first = False
-
-        def clear(value):
-            nonlocal status
-            status &= cd | (value & 1)
-
-        mem.bind_register(0x8AC00, 4, lambda: 0, command)
-        mem.bind_register(0x8AC38, 4, lambda: status, clear)
+        mem.phase += ",complete-first" if response is None else f",cmd8={response:#x}"
+        probe = CommandProbe(mem, cd, response)
     else:
         mem.bind_register(0x8AC38, 4, lambda: cd)
     mem.bind_register(0x8AC3C, 4, lambda: ready)
     s._advance_ticks(1500)
     mem.report()
+    if complete_first:
+        print(mem.phase, "commands", " ".join(f"{cmd:#x}({arg:#x})" for cmd, arg in probe.commands))
+        return probe.commands, mem.events
+
+
+def verify_cmd8():
+    for response, next_command in [(None, None), (0, 0x437), (0x1AB, 0x437), (0x101AA, 0x437), (0x1AA, 0x705)]:
+        commands, events = controller(0x20, 0x2000, complete_first=True, response=response)
+        expected = [(0x300, 0), (0x408, 0x1AA)]
+        if next_command is not None:
+            expected.append((next_command, 0))
+        if commands != expected:
+            raise AssertionError(f"CMD8 response {response}: {commands} != {expected}")
+        for pc, op, addr in [(0xFFF79CF1, "read32", 0x8AC18), (0xFFF79CF1, "write32", 0x70881D8),
+                             (0xFFF789B1, "read32", 0x70881D8)]:
+            observed = Counter({value: count for (_, site, kind, target, value), count in events.items()
+                                if (site, kind, target) == (pc, op, addr)})
+            expected_values = Counter() if response is None else Counter([response])
+            if observed != expected_values:
+                raise AssertionError(f"{pc:#x} {op} {addr:#x}: {observed} != {expected_values}")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--cmd8", action="store_true", help="Only run CMD8 controls through tick 1500")
+    args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with patch("emu.runtime.session.MemoryBus", TraceBus):
-        for cd, ready in [(0, 0x2000), (0x20, 0), (0x20, 0x2000)]:
-            controller(cd, ready)
-        controller(0x20, 0x2000, complete_first=True)
-        baseline()
+        if args.cmd8:
+            verify_cmd8()
+        else:
+            for cd, ready in [(0, 0x2000), (0x20, 0), (0x20, 0x2000)]:
+                controller(cd, ready)
+            controller(0x20, 0x2000, complete_first=True)
+            baseline()

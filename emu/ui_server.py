@@ -18,6 +18,7 @@ from emu.runtime import monitor
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SnapshotError
 from emu.server.stream import EmulatorStream
+from emu.utils.fatfs import FatError, FatVolume
 from emu.utils.icf import EEPROM_SIZE, is_icf, parse_icf
 
 _DIST_DIR = Path(__file__).with_name("dist").resolve()
@@ -80,6 +81,41 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 self._send(HTTPStatus.OK, "application/octet-stream", session.frame_raw())
             elif path == "/api/frame.png":
                 self._send(HTTPStatus.OK, "image/png", session.frame_png())
+            elif path == "/api/sd/files":
+                try:
+                    query = parse_qs(urlparse(self.path).query)
+                    dir_path = query.get("path", ["/"])[0]
+                    with session.lock:
+                        card = session.sdhi.card
+                        if card is None:
+                            raise FatError("未插入 SD 卡")
+                        vol = FatVolume(card.image)
+                        data = {"fs": vol.fs_type, "path": dir_path or "/", "entries": vol.list_dir(dir_path)}
+                except FatError as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                    return
+                self._send(HTTPStatus.OK, "application/json", json.dumps(data, ensure_ascii=False).encode("utf-8"))
+            elif path == "/api/sd/file":
+                try:
+                    query = parse_qs(urlparse(self.path).query)
+                    file_path = query["path"][0]
+                    with session.lock:
+                        card = session.sdhi.card
+                        if card is None:
+                            raise FatError("未插入 SD 卡")
+                        raw = FatVolume(card.image).read_file(file_path)
+                except (KeyError, FatError) as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                    return
+                filename = Path(file_path).name.replace('"', "_") or "file.bin"
+                self._send(
+                    HTTPStatus.OK,
+                    "application/octet-stream",
+                    raw,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+                )
             elif path == "/api/snapshot":
                 with session.lock:
                     ticks = session.ticks
@@ -125,6 +161,28 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                     return
                 self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
                 return
+            if path == "/api/sd/file":
+                length = int(self.headers.get("Content-Length", "0"))
+                if length < 0 or length > 16 * 1024 * 1024:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": "上传文件过大（上限 16 MiB）"}, ensure_ascii=False).encode("utf-8"))
+                    return
+                raw = self.rfile.read(length) if length else b""
+                try:
+                    file_path = parse_qs(urlparse(self.path).query)["path"][0]
+                    with session.lock:
+                        card = session.sdhi.card
+                        if card is None:
+                            raise FatError("未插入 SD 卡")
+                        FatVolume(card.image).write_file(file_path, raw)
+                        if card.path is not None:
+                            card.path.write_bytes(card.image)
+                except (KeyError, FatError) as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                    return
+                self._send(HTTPStatus.OK, "application/json", json.dumps({"ok": True}).encode("utf-8"))
+                return
             if path != "/api/action":
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
                 return
@@ -141,6 +199,26 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                            json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return
             self._send(HTTPStatus.OK, "application/json", json.dumps(state).encode("utf-8"))
+
+        def do_DELETE(self) -> None:
+            path = urlparse(self.path).path
+            if path != "/api/sd/file":
+                self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
+                return
+            try:
+                file_path = parse_qs(urlparse(self.path).query)["path"][0]
+                with session.lock:
+                    card = session.sdhi.card
+                    if card is None:
+                        raise FatError("未插入 SD 卡")
+                    FatVolume(card.image).delete_file(file_path)
+                    if card.path is not None:
+                        card.path.write_bytes(card.image)
+            except (KeyError, FatError) as exc:
+                self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                           json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                return
+            self._send(HTTPStatus.OK, "application/json", json.dumps({"ok": True}).encode("utf-8"))
 
     return Handler
 
@@ -164,6 +242,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--snapshot", type=Path, help="从指定快照文件恢复运行状态（暂停在快照时刻）")
+    parser.add_argument("--sd", type=Path, help="SD 卡镜像文件，固件与网页端写入会同步修改文件")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
 
@@ -172,7 +251,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.host not in ("localhost", "127.0.0.1"):
             parser.error("MCP 仅支持本机模拟器")
         if args.command:
-            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp)):
+            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp, args.sd)):
                 parser.error("连接已有实例请用 mcp --port，启动新实例请用 --mcp")
             serve(args.port)
             return 0
@@ -218,6 +297,14 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("必须指定 --dir，或同时指定 --rom、--dsp 和 --ext")
         rom_path, dsp_path, ext_path = args.rom, args.dsp, args.ext
     rom, ext, dsp_rom = rom_path.read_bytes(), ext_path.read_bytes(), dsp_path.read_bytes()
+    sd_image: bytearray | None = None
+    if args.sd is not None:
+        try:
+            sd_image = bytearray(args.sd.read_bytes())
+        except OSError as exc:
+            parser.error(str(exc))
+        if len(sd_image) < 512 * 1024 or len(sd_image) % 512:
+            parser.error("SD 卡镜像大小必须是 512 字节的整数倍且至少为 512 KiB")
     if use_jit:
         started = time.perf_counter()
         # Only compiled traces survive. The live session starts with fresh RAM,
@@ -225,16 +312,18 @@ def main(argv: list[str] | None = None) -> int:
         EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s", file=sys.stderr)
     try:
-        session = EmuSession(
-            rom,
-            ext,
-            eeprom=eeprom,
-            dsp_rom=dsp_rom,
-            snapshot=args.snapshot,
-        )
+        session_kwargs: dict = {
+            "eeprom": eeprom,
+            "dsp_rom": dsp_rom,
+            "snapshot": args.snapshot,
+        }
+        if sd_image is not None:
+            session_kwargs["sd_image"] = sd_image
+        session = EmuSession(rom, ext, **session_kwargs)
     except SnapshotError as exc:
         parser.error(str(exc))
     session.eeprom_path = args.eeprom
+    session.sd_path = args.sd
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     if args.mcp:

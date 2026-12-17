@@ -273,6 +273,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
             "registers": _bytes_to_hex(dsp._registers),
             "position": int(dsp._position),
         },
+        "sdhi": session.sdhi.snapshot(),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
@@ -652,6 +653,9 @@ def apply_snapshot(
         _copy_into_bytearray(adc._regs[idx], _hex_to_bytes(reg_hex, expected_len=len(adc._regs[idx]), name=f"adc.regs[{idx}]"), f"adc.regs[{idx}]")
     adc._channels = [[int(v) for v in unit] for unit in adc_d["channels"]]
     adc.conversions = int(adc_d["conversions"])
+
+    if manifest.get("sdhi") is not None:
+        session.sdhi.restore(manifest["sdhi"])
 
     # Apply SubCpuDevice.
     subcpu = session.subcpu
