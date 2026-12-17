@@ -1,4 +1,4 @@
-# Phase 1 片内基础外设与中断源取证（ICU / 定时器 / GPIO / SYSTEM）
+# 片内基础外设与中断源取证（SYSTEM / ICU / 定时器 / GPIO）
 
 对象：`build/122`、`build/123`、`build/125`、`build/126`、`build/127` 的
 `component1.bin`，以及冷启动与运行期对 `SYSTEM/CLOCK`（`0x00080000..0x000803FF`）、
@@ -23,7 +23,7 @@
 | `0x00080008` | 16-bit | `SYSCR1` | 写 `0x007F` 使能片内 RAM |
 | `0x00080010..1C` | 32-bit | `MSTPCRA..D` | 模块停止控制（`MSTPCRB.bit0` 解除 `CMTW0` 停止） |
 | `0x000800C0` / `0x000800C2` | 8 / 16-bit | `RSTSR0` / `SWRR` | 复位状态与软件复位寄存器（写 `0xA501` 触发软件复位） |
-| `0x000D0040..54` | 8 / 16-bit | 外部 SPI Flash 控制器 | 发送 `0x66`/`0x99`/`0x05`/`0x03` 命令；`0x000D0048` 为 16-bit 状态寄存器（`PC=0xFFE8F282` 等处轮询 bit1），Phase 1 保留状态就绪占位，Phase 4 完整建模 |
+| `0x000D0040..54` | 8 / 16-bit | 外部 SPI Flash 控制器 | 发送 `0x66`/`0x99`/`0x05`/`0x03` 命令；`0x000D0048` 为 16-bit 状态寄存器（`PC=0xFFE8F282` 等处轮询 bit1），完整建模见[外部外设协议](external-peripherals.md) |
 
 ## 2. ICU 寻址与定时器中断源映射
 
@@ -55,7 +55,7 @@ RX64M / RX71M ICU 采用如下寻址规则：
   - **不应答分支**：`TPU2` 匹配 `TGRA` 后置位 `ICU.IR[138]=1`，固件退出轮询循环 `0xFFE96E41..0xFFE96E4B`，拉高 `REQ`/`DATA` 并返回 `R1=1`。
   - **按时应答分支**：`PORTG.PIDR.bit1` 在超时前拉低，固件在 `ICU.IR[138]==0` 状态下退出等待循环，立即经 `PORT6.bit4/bit6` 输出同步串行时钟与数据位流。
 - **电源键与 `PORT3` 扫描顺序**：`1.27` 冷启动在 step `34,128`（`0xFFEB7189`）读取 `PORT3.PIDR.bit1`，早于首次 Sub-CPU 握手（step `64,008`）；`GpioController` 默认将 `PORT3` 与 `PORTG` 上拉为 `0xFF`。
-- **延迟函数移除**：`0xFFEB6CF4`（`delay_ms`，冷启动调用 17 次共 ~340 ms）与 `0xFFEB6D94`（`CMTW0.CMWCNT` 比较）均已从 `_install_legacy_hle()` 移除，由真实 `TPU1` 与 `CMTW0` 原生推进。
+- **延迟函数移除**：`0xFFEB6CF4`（`delay_ms`，冷启动调用 17 次共 ~340 ms）与 `0xFFEB6D94`（`CMTW0.CMWCNT` 比较）均已移除函数 Hook，由真实 `TPU1` 与 `CMTW0` 原生推进。
 
 ## 4. 复现与固化验证
 

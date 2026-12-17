@@ -58,7 +58,7 @@ uv run --locked id52 unpack 52E127.dat build/127
   --ext build/127/component4.bin
 ```
 
-虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/evidence/p5-hardware-boot.md)。
+虚拟机仅使用纯硬件模式，`--rom`、`--dsp`、`--ext` 均为必传参数，分别指向对应版本的 `component1.bin`、`component3.bin`、`component4.bin`。详见[启动及外设接线](docs/evidence/hardware-boot.md)。
 
 `--icf` 和 `--eeprom` 二选一。`--icf` 的修改在模拟器复位后保留，退出进程后丢弃。`--eeprom` 会把固件写入直接保存到指定的已有 BIN 文件。
 
@@ -149,6 +149,9 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 
 ## 相关文档
 
-- [汉化与虚拟机操作手册](docs/ID52-固件汉化与虚拟机-操作手册.md) — 完整操作流程与复现命令
-- [UI 虚拟机设计方案](docs/ui-emulator-plan.md) — 虚拟机架构与外设模拟说明
+- [汉化与虚拟机操作手册](docs/manual.md) — 完整操作流程与复现命令
+- [虚拟机硬件架构](docs/vm-architecture.md) — 虚拟机总线、时间模型与外设架构说明
+- [启动及外设接线](docs/evidence/hardware-boot.md) — 原生冷启动与五版本固件校验
+- [片内外设取证](docs/evidence/onchip-peripherals.md) — SYSTEM / ICU / 定时器 / GPIO 取证
+- [外部外设与协议](docs/evidence/external-peripherals.md) — Sub-CPU / EEPROM / RTC / SPI / 按键 / ADC / 音频
 - [RTOS 任务模型](docs/evidence/rtos-task-model.md) — 固件任务调度逆向分析记录

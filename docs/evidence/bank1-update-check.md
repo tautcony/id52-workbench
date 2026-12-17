@@ -1,4 +1,4 @@
-# P2：Bank 1 更新选择与回滚模拟
+# Bank 1 更新选择与回滚模拟
 
 ## 范围
 
@@ -54,4 +54,4 @@ uv run --locked id52 update check \
 
 以上是固件静态分析与 Python 内存状态模型，不代表设备更新、NOR 擦写时序、断电中断、实机启动或恢复已验证。当前 verify-only DAT 仍不可用于刷机。
 
-Bank 1 更新候选包已通过安装与原厂回滚模拟。命令见 [README](../../README.md)，结果见 [验证报告](../../REPORT.md)。
+Bank 1 更新候选包已通过安装与原厂回滚模拟，命令与产物说明见 [README](../../README.md)。

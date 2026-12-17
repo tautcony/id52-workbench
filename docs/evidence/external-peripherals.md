@@ -1,8 +1,8 @@
-# Phase 3 & 4 外设协议取证与实施记录（Bit-Bang / 按键 / ADC / SPI Flash / 音频）
+# 外部外设与板级总线协议取证（Bit-Bang / SPI Flash / 按键 / ADC / 音频）
 
 对象：`build/122`–`build/127` 的 `component1.bin` 与配套 `component3.bin`（256 KiB DSP 镜像）。
 
-## 1. Phase 3：GPIO Bit-Bang 从设备
+## 1. GPIO Bit-Bang 从设备
 
 ### 1.1 Sub-CPU 同步串行协议（`emu/subcpu.py`）
 - **5 线独立引脚**（`1.22` 与 `1.27` 寄存器与位掩码完全一致）：
@@ -35,7 +35,7 @@
 - `emu/cpu.py` 补齐 `ROTR` / `ROTL #imm, Rd`（`0xFD 0x6C..0x6F`，原生 Bit-Bang 代码 `0xFFF7DD2F` 命中）。
 - `emu/timers.py` 保护自由运行 `TPU.TGRA = TCNT + 1` 边界，避免 `0xFFE81E85(1)` 误回绕 65,536 计数。
 
-## 2. Phase 4：SCIFA10 SPI Flash（DSP）、按键/ADC 与纯硬件音频
+## 2. SCIFA10 SPI Flash（DSP）、按键/ADC 与纯硬件音频
 
 ### 2.1 SCIFA10 外部 SPI NOR Flash 与 DSP 版本（`emu/spiflash.py`）
 - `0x000D0040..0x000D0054` 为 **SCIFA10 时钟同步 SPI 模式**（`PORT1.bit6` 为低有效 `CS#`），连接 256 KiB JEDEC SPI NOR Flash（`component3.bin`）。
@@ -52,12 +52,8 @@
 ### 2.3 纯硬件蜂鸣器触发（`emu/audio.py`）
 - 移除 `TONE_STATE = 0x0004F13C` 固件 RAM 依赖，改为绑定 `DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），按纯硬件条件触发：`CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000`（停止时固件切为 `0x1101` 单次排空模式）。
 
-## 3. Phase 4 结束时的过渡 Hook（已在 [Phase 5](p5-hardware-boot.md) 移除）
-原始 20 个函数 Hook 中已移除 **12 个**（含全部延迟、EEPROM、Sub-CPU、RTC、DSP 与 SPI 延迟 Hook），当时保留以下 8 个过渡 Hook：
-- `0x0007D348`（早启动内部双 Bank 闪存检查 / `SWRR`）；
-- `0xFFE97095`、`0xFFE9755C`、`0xFFE975CA`、`0xFFEB6DF7`（Sub-CPU RX 门控与初始化就绪标志）；
-- `0xFFEBB695`、`0xFFEBB2D9`、`0xFFE6D40A`（前面板/侧键扫描与开机自动 `K1_4` 脉冲注入）。
+## 3. Hook 清理状态
+原始 20 个外设函数 Hook（含延迟、EEPROM、Sub-CPU、RTC、DSP、SPI、按键扫描与门控状态）已全部移除，详见[原生冷启动与外设接线](hardware-boot.md)。
 
-## 4. 验证状态
-- `tests/test_p1_peripherals.py`（15/15）、`tests/test_p2_lcd.py`（8/8）、`tests/test_p3_bitbang.py`（12/12）、`tests/test_p4_peripherals.py`（7/7）、`tests/test_emu_audio.py`（8/8）**全部通过（50/50）**。
-- `tests/test_emu_rx.py` 中 `test_firmware_boot_and_ui_timers`（`52_JPN_250909.icf` `DIAL` 断言）与 `test_quick_speech_stop_returns_to_ui_polling` 在还原 `0xFFE97095` 后已验证 `52_eeprom.bin` 可正常触发语音（`4D9D8=1`, `frames=12440`），待下阶段切入完整运行后 EEPROM 夹具回归。
+## 4. 关联单元测试
+- `tests/test_p1_peripherals.py`、`tests/test_p2_lcd.py`、`tests/test_p3_bitbang.py`、`tests/test_p4_peripherals.py`、`tests/test_emu_audio.py`、`tests/test_hardware_boot.py`。

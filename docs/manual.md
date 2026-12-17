@@ -1,7 +1,7 @@
 # ID-52A/E 固件汉化与虚拟机 · 可复现操作手册
 
 对象：ICOM **ID-52E** 官方固件 `52E127.dat`（v1.27）。
-本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。当前进展、分块归属、语言方案和验证顺序见 [验证报告](../REPORT.md)。现有修改包仅供离线回读，不用于实机安装。
+本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](vm-architecture.md)。现有修改包仅供离线回读，不用于实机安装。
 
 ## 1. 输入与基准数据
 
@@ -48,8 +48,11 @@ id-52-firmware/
 │   │   └── c1_rx.bin                   # component1 的 4 字节翻转线性镜像
 │   ├── ghidra_proj/        # 分析环境工程（不入库，可选）
 │   └── scratch/            # 一次性输出：fb.bin、rt.dat 等
+├── emu/                    # Python RX 固件虚拟机（CLI: id52-emu）
 └── docs/
-    └── ID52-固件汉化与虚拟机-操作手册.md   # 本文件
+    ├── manual.md           # 本文件
+    ├── vm-architecture.md  # 虚拟机硬件架构说明
+    └── evidence/           # 逆向分析与硬件外设取证文档
 ```
 
 **本地工具与临时产物一律放 `build/` 下，不要用 `/tmp`。** `build/` 已被 `.gitignore` 忽略，
@@ -337,7 +340,7 @@ GB2312 汉字 6763 个
 
 ### 6.5 补字验证
 
-运行 `uv run --locked python -m unittest discover -s tests` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [验证报告](../REPORT.md)。
+运行 `uv run --locked python -m unittest discover -s tests` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
 
 ## 7. 字符串表定位（汉化落点）
 
@@ -556,7 +559,7 @@ uv run --locked id52 text render-lines
 uv run id52 text render-glyphs --backend emu        # 纯 Python 虚拟机路径
 ```
 
-相关输入、输出和限制见 [菜单文字测宽](evidence/p1-measure-summary.txt)、[菜单字形绘制](evidence/p1-render.txt)与[更新模拟](evidence/p2-update-bank1.md)。
+相关输入、输出和限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](evidence/display-coordinates.md) 与 [Bank 1 更新模拟](evidence/bank1-update-check.md)。
 
 ## 附录 A：命令帮助
 
