@@ -13,7 +13,6 @@ from emu.runtime.session import EmuSession
 ROOT = Path(__file__).resolve().parents[1]
 COMP1 = ROOT / "build" / "127" / "component1.bin"
 COMP4 = ROOT / "build" / "127" / "component4.bin"
-EEPROM_PATH = ROOT / "52_eeprom.bin"
 
 LCD_CMD_ADDR = 0x0600FFFE
 LCD_DATA_ADDR = 0x0601FFFE
@@ -280,8 +279,8 @@ class LcdControllerUnitTests(unittest.TestCase):
 
 
 @unittest.skipUnless(
-    COMP1.exists() and COMP4.exists() and EEPROM_PATH.exists(),
-    "build/127/component1.bin, component4.bin, or 52_eeprom.bin not available",
+    COMP1.exists() and COMP4.exists(),
+    "build/127/component1.bin or component4.bin not available",
 )
 class LcdFirmwareVerificationTests(unittest.TestCase):
     """End-to-end firmware verification of ST7796S GRAM vs FB_BASE."""
@@ -291,11 +290,10 @@ class LcdFirmwareVerificationTests(unittest.TestCase):
         session = EmuSession(
             COMP1.read_bytes(),
             COMP4.read_bytes(),
-            eeprom=EEPROM_PATH.read_bytes(),
             dsp_rom=dsp_path.read_bytes() if dsp_path.exists() else None,
         )
 
-        # Boot to standby UI (7000 ticks for hardware EEPROM and Sub-CPU boot)
+        # Boot to standby UI (7000 ticks for factory EEPROM initialization and Sub-CPU boot)
         # and finish any in-flight frame transfer.
         session._advance_ticks(7000)
         for _ in range(300):

@@ -80,15 +80,15 @@ class CommandTests(unittest.TestCase):
 
             rom = root / "rom"
             rom.write_bytes(bytes(0x1ffffc) + bytes.fromhex("ffe00000"))
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                ui_server.main(["--eeprom", str(clone), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
-            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                ui_server.main(["--icf", str(clone), "--rom", str(rom), "--ext", str(rom)])
             fw_dir = root / "fw"
             fw_dir.mkdir()
             (fw_dir / "component1.bin").write_bytes(rom.read_bytes())
             (fw_dir / "component3.bin").write_bytes(bytes(0x40000))
             (fw_dir / "component4.bin").write_bytes(rom.read_bytes())
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--eeprom", str(clone), "--dir", str(fw_dir)])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--icf", str(clone)])
             with (
                 patch.object(ui_server, "ThreadingHTTPServer"),
                 patch.object(ui_server, "make_handler") as handler,
@@ -106,7 +106,7 @@ class CommandTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()),
                 ):
                     runtime.implementation.name = "cpython"
-                    ui_server.main([flag, str(path), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
+                    ui_server.main([flag, str(path), "--dir", str(fw_dir)])
                     session = handler.call_args.args[0]
                     # Write b"Z" to EEPROM physical address 0x00001 via real PORT1 I2C bit-bang.
                     from emu.hardware.board.eeprom import SCL_PIN, SDA_PIN

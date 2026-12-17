@@ -45,7 +45,7 @@ async function read() {
     <n-input-number v-model:value="length" size="small" :min="1" :max="4096" :precision="0" />
     <n-button attr-type="submit" type="primary" size="small" :loading="loading">读取 RAM</n-button>
   </form>
-  <p class="legend">片内 0x00000000–0x0007FFFF · 外部 0x07000000–0x077FFFFF</p>
+  <p class="legend">IC1 主 RAM 00000000–0007FFFF · 高地址窗口 00FF0000–00FFFFFF · IC28 外部 PSRAM 07000000–071FFFFF</p>
   <pre v-if="result" class="scroll mem-dump">{{ result }}</pre>
   <n-empty v-else size="small" description="输入地址并点击「读取 RAM」" style="margin: 18px 0" />
 </template>

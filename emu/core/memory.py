@@ -9,7 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, overload
 
-from . import nor
+from . import faci, nor
+from .storage import Chip
 
 _U32_STRUCT = struct.Struct(">I")
 _U32_UNPACK_FROM = _U32_STRUCT.unpack_from
@@ -177,7 +178,7 @@ class MemoryBus:
 
     EXT_FLASH_BASE = 0x05000000
     EXT_RAM_BASE = 0x07000000
-    EXT_RAM_SIZE = 0x00800000  # 8 MB external SRAM/SDRAM
+    EXT_RAM_SIZE = 0x00200000  # IC28: 1M x 16
     DISPLAY_IO_BASE = 0x06000000
     DISPLAY_IO_SIZE = 0x00020000  # output-only LCD data ports
     CODE_FLASH_BASE = 0xFFC00000
@@ -200,18 +201,21 @@ class MemoryBus:
         strict_devices: bool = False,
         diagnostics: bool = False,
     ) -> None:
-        self.rom = bytes(rom)
+        self.faci: faci.FlashController | None = None
+        self.invalidate_code: Callable[[], None] | None = None
+        self.nor_page = 0
+        self.rom = bytearray(rom)
         # Keep data reads in bus order and precompute instruction order for
         # complete RX words. Partial trailing words use the bus fallback.
         code = bytearray(len(rom) & ~3)
         for lane in range(4):
             code[lane::4] = self.rom[3 - lane : len(code) : 4]
-        self.code = bytes(code)
+        self.code = code
         self.code_len = len(code)
         self.code_end = self.ROM_BASE + len(code)
         self.rom_end = self.ROM_BASE + len(self.rom)
         self.ext_flash = bytearray(ext_flash)
-        self.nor = nor.PictureNor(self.ext_flash) if len(ext_flash) == nor.END else None
+        self.nor = nor.ParallelNor(self.ext_flash) if len(ext_flash) == nor.END else None
         self.ext_flash_end = self.EXT_FLASH_BASE + len(self.ext_flash)
         self.ram_low = bytearray(self.RAM_LOW_SIZE)
         self.ram_high = bytearray(self.RAM_HIGH_SIZE)
@@ -277,6 +281,25 @@ class MemoryBus:
             raise ValueError(
                 f"{what} 起始地址未按 {alignment} 字节对齐: 0x{start:08X}"
             )
+
+    def attach_flash(self, code: Chip, data: Chip) -> None:
+        self.rom = code.data[0x200000:]
+        self.code_len = len(self.rom)
+        self.code = bytearray(self.code_len)
+        self.code_end = self.rom_end = self.ROM_BASE + self.code_len
+        self.faci = faci.FlashController(self, code, data)
+        self.refresh_code(0x200000, self.code_len)
+
+    def refresh_code(self, offset: int, size: int) -> None:
+        if self.faci is None or offset < 0x200000:
+            return
+        start = offset - 0x200000
+        self.rom[start:start+size] = self.faci.code.data[offset:offset+size]
+        offset = start
+        for lane in range(4):
+            self.code[offset+lane:offset+size:4] = self.rom[offset+3-lane:offset+size:4]
+        if self.invalidate_code:
+            self.invalidate_code()
 
     def _region_at(self, addr: int) -> _DeviceRegion | None:
         if 0x00080000 <= addr < 0x00100000:
@@ -689,9 +712,11 @@ class MemoryBus:
             if self.ROM_BASE <= addr and addr + size <= self.rom_end:
                 return self.rom, addr - self.ROM_BASE
             if self.CODE_FLASH_BASE <= addr and addr + size <= self.ROM_BASE:
-                return self._ERASED_CODE_FLASH, addr - self.CODE_FLASH_BASE
+                return (self.faci.code.data if self.faci else self._ERASED_CODE_FLASH), addr - self.CODE_FLASH_BASE
             if self.EXT_FLASH_BASE <= addr and addr + size <= self.ext_flash_end:
-                return self.ext_flash, addr - self.EXT_FLASH_BASE
+                return self.ext_flash, addr - self.EXT_FLASH_BASE + self.nor_page * nor.END
+            if self.faci and faci.DATA <= addr and addr + size <= faci.DATA + 0x10000:
+                return self.faci.data.data, addr - faci.DATA
         return None, 0
 
     def read_u8(self, addr: int) -> int:
@@ -708,6 +733,8 @@ class MemoryBus:
             if region is not None and region.read is not None:
                 return region.read(addr, 1) & 0xFF
             return 0
+        if self.faci and faci.REG <= addr < faci.REG + 256:
+            return self.faci.read(addr)
         self.unmapped_accesses.append(("r8", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read8 at 0x{addr:08X}")
@@ -731,6 +758,8 @@ class MemoryBus:
                 if region.read is not None:
                     return region.read(addr, 2) & 0xFFFF
             return 0
+        if self.faci and faci.REG <= addr < faci.REG + 256:
+            return self.faci.read(addr)
         self.unmapped_accesses.append(("r16", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read16 at 0x{addr:08X}")
@@ -753,6 +782,8 @@ class MemoryBus:
                 if region.read is not None:
                     return region.read(addr, 4) & 0xFFFFFFFF
             return 0
+        if self.faci and faci.REG <= addr < faci.REG + 256:
+            return self.faci.read(addr)
         self.unmapped_accesses.append(("r32", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read32 at 0x{addr:08X}")
@@ -775,6 +806,9 @@ class MemoryBus:
             region = self._region_at(addr)
             if region is not None and region.write is not None:
                 region.write(addr, 1, val)
+            return
+        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
+            self.faci.write(addr, 1, val)
             return
         self.unmapped_accesses.append(("w8", addr, val))
         if self.strict:
@@ -805,10 +839,11 @@ class MemoryBus:
                 if region.write is not None:
                     region.write(addr, 2, val)
             return
-        if self.nor is not None and self.EXT_FLASH_BASE <= addr < self.ext_flash_end and (
-            addr - self.EXT_FLASH_BASE in (0, 0x554, 0xAAA) or addr >= self.EXT_FLASH_BASE + nor.START
-        ):
-            self.nor.write(addr - self.EXT_FLASH_BASE, val)
+        if self.nor is not None and self.EXT_FLASH_BASE <= addr < self.ext_flash_end:
+            self.nor.write(addr - self.EXT_FLASH_BASE + self.nor_page * nor.END, val)
+            return
+        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
+            self.faci.write(addr, 2, val)
             return
         self.unmapped_accesses.append(("w16", addr, val))
         if self.strict:
@@ -835,6 +870,9 @@ class MemoryBus:
                     return
                 if region.write is not None:
                     region.write(addr, 4, val)
+            return
+        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
+            self.faci.write(addr, 4, val)
             return
         self.unmapped_accesses.append(("w32", addr, val))
         if self.strict:

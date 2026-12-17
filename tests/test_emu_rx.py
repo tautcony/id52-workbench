@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stderr
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, call, mock_open, patch
+from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -17,6 +17,7 @@ from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from emu.core.memory import MemoryErrorTrap
 from emu.hardware.board.keypad import KS1_BIT
 from emu.hardware.board.rtc import CalendarClock
+from emu.runtime.images import DeviceImages
 from emu.runtime.session import EmuSession
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
@@ -64,37 +65,39 @@ class TestEmulatorCLI(unittest.TestCase):
     def test_cpython_starts_without_warmup(self):
         from emu import ui_server
 
+        device = DeviceImages(rom=b"rom", ext=b"flash", dsp=b"dsp")
         with (
             patch.object(ui_server, "sys") as runtime,
-            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash", b"dsp"]),
+            patch.object(ui_server, "open_directory", return_value=device),
             patch.object(ui_server, "EmuSession") as session,
             patch.object(ui_server, "ThreadingHTTPServer"),
             patch("builtins.print"),
         ):
             runtime.implementation.name = "cpython"
-            ui_server.main(["--no-browser", "--rom", "rom.bin", "--dsp", "dsp.bin", "--ext", "ext.bin"])
-        session.assert_called_once_with(b"rom", b"flash", eeprom=b"", dsp_rom=b"dsp", snapshot=None)
+            ui_server.main(["--no-browser", "--dir", "device"])
+        session.assert_called_once_with(b"rom", b"flash", eeprom=b"", dsp_rom=b"dsp", snapshot=None, sd_image=None, nor_path=None, mounts=device.mounts)
         session.return_value.handle_action.assert_not_called()
 
     def test_pypy_warmup_uses_disposable_session(self):
         from emu import ui_server
 
         warm, live = Mock(), Mock()
+        device = DeviceImages(rom=b"rom", ext=b"flash", dsp=b"dsp", eeprom=b"abc",
+                              eeprom_path=Path("test.bin"), nor_path=Path("test.bin.nor.bin"))
         with (
             patch.object(ui_server, "sys") as runtime,
             patch.dict(sys.modules, {"pypyjit": Mock()}),
-            patch.object(Path, "open", mock_open(read_data=b"abc")),
-            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash", b"dsp"]),
+            patch.object(ui_server, "open_directory", return_value=device),
             patch.object(ui_server, "EmuSession", side_effect=[warm, live]) as session,
             patch.object(ui_server, "make_handler") as handler,
             patch.object(ui_server, "ThreadingHTTPServer"),
             patch("builtins.print"),
         ):
             runtime.implementation.name = "pypy"
-            ui_server.main(["--no-browser", "--eeprom", "test.bin", "--rom", "rom.bin", "--dsp", "dsp.bin", "--ext", "ext.bin"])
+            ui_server.main(["--no-browser", "--eeprom", "test.bin", "--dir", "device"])
         self.assertEqual(session.call_args_list, [
             call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp"),
-            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None, nor_path=Path("test.bin.nor.bin")),
+            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None, sd_image=None, nor_path=Path("test.bin.nor.bin"), mounts=device.mounts),
         ])
         self.assertNotIn("eeprom_path", vars(warm))
         self.assertEqual(live.eeprom_path, Path("test.bin"))
@@ -257,6 +260,98 @@ class TestRxHotLoopFastPaths(unittest.TestCase):
         cpu.breakpoints.add(self.WAIT + 2)
         self.assertEqual(cpu.run(10), "breakpoint")
         self.assertEqual(cpu.steps, 1)
+
+    def test_display_real_gram_and_bus_trace(self):
+        from emu.hardware.board.lcd import LcdController
+
+        def replay(disabled):
+            cpu, mem = self._display_cpu(x=0, x_end=319, y=0)
+            cpu.disabled_fast_paths = disabled
+            lcd = LcdController()
+            lcd.install(mem)
+            mem.write_u16(0x06000000, 0x2C)
+            mem.write_bytes(cpu.r[14], bytes(i & 255 for i in range(640)))
+            trace = []
+            write = mem.write_u16
+
+            def record(addr, value):
+                trace.append((cpu.steps, cpu.pc, mem.current_pc, addr, value))
+                write(addr, value)
+
+            states = []
+            with patch.object(mem, "write_u16", record):
+                for budget in (25, 10, 1, 1200, 2604, 4):
+                    cpu.run(budget)
+                    states.append((self._state(cpu), mem.current_pc, bytes(lcd._gram), lcd.diagnostics()))
+            self.assertEqual(len(trace), 320)
+            self.assertEqual(lcd._gram[:640], mem.read_bytes(cpu.r[14], 640))
+            return trace, states
+
+        self.assertEqual(replay(set()), replay({"display_blit"}))
+
+    def test_ram_poll_remainders_exit_and_debug_stops(self):
+        def make():
+            mem = MemoryBus(_word_swap(bytes.fromhex("58de610e21fc")))
+            cpu = RxCpu(mem)
+            cpu.pc = mem.ROM_BASE
+            cpu.r[13] = 0x1234
+            mem.write_u8(0x1234, 9)
+            return cpu
+
+        fast, ref = make(), make()
+        for budget in (30, 31, 32, 3):
+            fast.run(budget)
+            for _ in range(budget):
+                ref.step()
+            self.assertEqual(self._state(fast), self._state(ref))
+            self.assertEqual(fast.mem.current_pc, ref.mem.current_pc)
+        fast.mem.write_u8(0x1234, 0)
+        fast.run(3)
+        self.assertEqual(fast.pc, MemoryBus.ROM_BASE + 6)
+        cpu = make()
+        cpu.breakpoints.add(cpu.pc + 4)
+        self.assertEqual(cpu.run(30), "breakpoint")
+        self.assertEqual(cpu.steps, 2)
+        cpu = make()
+        cpu.hooks.register(cpu.pc + 2, lambda c, m: False)
+        self.assertEqual(cpu._batch_poll(cpu.pc, 30), 0)
+
+    def test_poll_yields_before_branch_on_reschedule(self):
+        mem = MemoryBus(_word_swap(bytes.fromhex("f48020fe")))
+        cpu = RxCpu(mem)
+        cpu.pc = mem.ROM_BASE
+        cpu.r[8] = 0x8708A
+
+        def read():
+            cpu.request_reschedule()
+            return 0
+
+        mem.bind_register(cpu.r[8], 1, read)
+        self.assertEqual(cpu.run(50), "reschedule")
+        self.assertEqual((cpu.steps, cpu.pc, mem.current_pc), (1, mem.ROM_BASE + 2, mem.ROM_BASE))
+
+    def test_bit_poll_observes_each_device_read(self):
+        def replay(disabled):
+            mem = MemoryBus(_word_swap(bytes.fromhex("f48020fe")))
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = mem.ROM_BASE
+            cpu.r[8] = 0x8708A
+            cpu.psw = PSW_S | PSW_O
+            reads = []
+
+            def read():
+                reads.append((cpu.steps, cpu.pc, mem.current_pc))
+                return int(len(reads) == 5)
+
+            mem.bind_register(cpu.r[8], 1, read)
+            cpu.run(5)
+            middle = self._state(cpu)
+            cpu.run(5)
+            self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
+            self.assertEqual([r[0] for r in reads], [1, 3, 5, 7, 9])
+            return middle, self._state(cpu), reads, mem.current_pc
+
+        self.assertEqual(replay(set()), replay({"poll"}))
 
     def test_display_blit_partial_and_mid_frame(self):
         fast, _ = self._display_cpu()
@@ -571,14 +666,14 @@ class TestRxEmuCore(unittest.TestCase):
     def _boot_standby(self):
         build = ROOT / "build/127"
         paths = (build / "component1.bin", build / "component4.bin",
-                 build / "component3.bin", ROOT / "52_eeprom.bin")
+                 build / "component3.bin")
         if not all(path.is_file() for path in paths):
-            self.skipTest("Firmware 1.27 components and 52_eeprom.bin required")
+            self.skipTest("Firmware 1.27 components required")
 
-        rom, ext, dsp, eeprom = (path.read_bytes() for path in paths)
+        rom, ext, dsp = (path.read_bytes() for path in paths)
         with patch("emu.runtime.session.datetime") as clock:
             clock.now.return_value = datetime(2025, 9, 9, 12)
-            session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp)
+            session = EmuSession(rom, ext, dsp_rom=dsp)
         session._advance_ticks(7000)
         self.assertEqual(session.status, "max_steps")
         self.assertGreaterEqual(session.ticks, 7000)
@@ -1550,10 +1645,10 @@ class MemoryBusDeviceTests(unittest.TestCase):
 
 
 class ExecutionFastPathSwitchTests(unittest.TestCase):
-    def test_defaults_disable_poll_and_display_batching_only(self):
+    def test_defaults_enable_verified_batches(self):
         mem = MemoryBus(_rom_with_code_at(MemoryBus.ROM_BASE, b"\x03\x00"))
         cpu = RxCpu(mem)
-        self.assertEqual(cpu.disabled_fast_paths, {"poll", "display_blit"})
+        self.assertEqual(cpu.disabled_fast_paths, set())
         cpu.pc = mem.ROM_BASE
         cpu.step()
         self.assertEqual(mem.current_pc, mem.ROM_BASE)

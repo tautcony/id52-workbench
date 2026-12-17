@@ -15,12 +15,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from emu.core import nor
+from emu.core.storage import Mounts
 from emu.runtime import monitor
+from emu.runtime.images import open_directory
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SnapshotError
 from emu.server.stream import EmulatorStream
 from emu.utils.fatfs import FatError, FatVolume
-from emu.utils.icf import EEPROM_SIZE, is_icf, parse_icf
 
 _DIST_DIR = Path(__file__).with_name("dist").resolve()
 
@@ -117,12 +118,26 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                     raw,
                     headers={"Content-Disposition": f'attachment; filename="{filename}"'},
                 )
+            elif path == "/api/storage":
+                with session.lock:
+                    inventory = monitor.storage_map(session)
+                self._send(HTTPStatus.OK, "application/json", json.dumps(inventory).encode())
+            elif path.startswith("/api/storage/"):
+                key = path.removeprefix("/api/storage/")
+                try:
+                    with session.lock:
+                        image = bytes(monitor.storage_bytes(session, key))
+                except KeyError:
+                    self.send_error(HTTPStatus.NOT_FOUND)
+                    return
+                self._send(HTTPStatus.OK, "application/octet-stream", image,
+                           headers={"Content-Disposition": f'attachment; filename="{key}.bin"'})
             elif path == "/api/nor":
                 with session.lock:
                     if session.mem.nor is None:
                         self.send_error(HTTPStatus.NOT_FOUND)
                         return
-                    data = bytes(session.mem.ext_flash[nor.START:])
+                    data = bytes(session.mem.ext_flash[nor.START:nor.END])
                 self._send(HTTPStatus.OK, "application/octet-stream", data,
                            headers={"Content-Disposition": 'attachment; filename="id52.nor.bin"'})
             elif path == "/api/snapshot":
@@ -268,10 +283,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
     parser.add_argument("command", nargs="?", choices=["mcp"], help="通过 stdio MCP 连接已运行的本地模拟器")
     parser.add_argument("--mcp", action="store_true", help="同时启动仿真、Web UI 和 stdio MCP")
-    parser.add_argument("--dir", type=Path, help="固件镜像目录（自动读取 component1/3/4.bin）")
-    parser.add_argument("--rom", type=Path, help="主控 ROM 镜像（component1.bin）")
-    parser.add_argument("--dsp", type=Path, help="DSP SPI Flash 镜像（component3.bin）")
-    parser.add_argument("--ext", type=Path, help="并行 NOR 基础镜像（component4.bin，只读）")
+    parser.add_argument("--dir", type=Path, help="设备运行目录（由 id52 runtime 生成）")
     images = parser.add_mutually_exclusive_group()
     images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
@@ -283,7 +295,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
     parser.add_argument("--snapshot", type=Path, help="从指定快照文件恢复运行状态（暂停在快照时刻）")
-    parser.add_argument("--nor", type=Path, help="并行 NOR 可写尾区（256 KiB，首次擦写时创建，默认 <EEPROM>.nor.bin）")
+    parser.add_argument("--rom", type=Path, help="主控固件，只读覆盖 rx-code.bin 高 2 MiB")
+    parser.add_argument("--dsp", type=Path, help="DSP 固件，只读覆盖 spi.bin 低 256 KiB")
+    parser.add_argument("--ext", type=Path, help="界面资源与字库，载入 16 MiB 镜像并保留开机图区")
     parser.add_argument("--sd", type=Path, help="SD 卡镜像文件，固件与网页端写入会同步修改文件")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
@@ -293,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.host not in ("localhost", "127.0.0.1"):
             parser.error("MCP 仅支持本机模拟器")
         if args.command:
-            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp, args.sd, args.nor)):
+            if args.mcp or any((args.dir, args.eeprom, args.icf, args.snapshot, args.sd, args.rom, args.dsp, args.ext)):
                 parser.error("连接已有实例请用 mcp --port，启动新实例请用 --mcp")
             serve(args.port)
             return 0
@@ -305,80 +319,27 @@ def main(argv: list[str] | None = None) -> int:
         # Shorter traces reduce compilation cost in the branch-heavy RX decoder.
         pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
 
-    eeprom = b""
+    if args.dir is None:
+        parser.error("请用 --dir 指定设备目录，可先执行 id52 runtime <DAT> <目录>")
     try:
-        if args.icf:
-            eeprom = parse_icf(args.icf.read_text(encoding="ascii"))
-        elif args.eeprom:
-            with args.eeprom.open("r+b") as file:
-                eeprom = file.read(EEPROM_SIZE + 1)
-            if is_icf(args.eeprom, eeprom):
-                parser.error("ICF 文件请使用 --icf，--eeprom 会写回原始 BIN")
-            if len(eeprom) > EEPROM_SIZE:
-                parser.error("EEPROM 镜像超过 256 KiB")
-    except (OSError, ValueError) as exc:
-        parser.error(str(exc))
-    if args.dir is not None:
-        if any(p is not None for p in (args.rom, args.dsp, args.ext)):
-            parser.error("--dir 不能与 --rom/--dsp/--ext 同时指定")
-        if not args.dir.is_dir():
-            parser.error(f"固件目录不存在：{args.dir}")
-
-        def _pick(names: tuple[str, ...]) -> Path:
-            for name in names:
-                candidate = args.dir / name
-                if candidate.is_file():
-                    return candidate
-            parser.error(f"目录 {args.dir} 中缺少 {' / '.join(names)}")
-
-        rom_path = _pick(("component1.patched.bin", "component1.bin"))
-        dsp_path = _pick(("component3.bin",))
-        ext_path = _pick(("component4.patched.bin", "component4.bin"))
-    else:
-        if not (args.rom and args.dsp and args.ext):
-            parser.error("必须指定 --dir，或同时指定 --rom、--dsp 和 --ext")
-        rom_path, dsp_path, ext_path = args.rom, args.dsp, args.ext
-    rom, ext, dsp_rom = rom_path.read_bytes(), ext_path.read_bytes(), dsp_path.read_bytes()
-    sd_image: bytearray | None = None
-    if args.sd is not None:
-        try:
-            sd_image = bytearray(args.sd.read_bytes())
-        except OSError as exc:
-            parser.error(str(exc))
-        if len(sd_image) < 512 * 1024 or len(sd_image) % 512:
-            parser.error("SD 卡镜像大小必须是 512 字节的整数倍且至少为 512 KiB")
-    if use_jit:
-        started = time.perf_counter()
-        # Only compiled traces survive. The live session starts with fresh RAM,
-        # EEPROM, interrupt counters and the usual boot instruction budget.
-        EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
-        print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s", file=sys.stderr)
-    try:
-        session_kwargs: dict = {
-            "eeprom": eeprom,
-            "dsp_rom": dsp_rom,
-            "snapshot": args.snapshot,
-        }
-        nor_path = args.nor
-        if nor_path is not None and len(ext) != nor.END:
-            parser.error("--nor 需要 16 MiB 的 component4 基础镜像")
-        if nor_path is None and args.eeprom is not None:
-            nor_path = args.eeprom.with_name(args.eeprom.name + ".nor.bin")
-        if nor_path is not None:
-            if not nor_path.parent.is_dir():
-                parser.error(f"NOR 目录不存在：{nor_path.parent}")
-            if nor_path.exists():
-                for source in (rom_path, dsp_path, ext_path, args.eeprom, args.icf, args.sd, args.snapshot):
-                    if source and nor_path.samefile(source):
-                        parser.error("NOR 可写区不能与其他输入共用文件")
-            session_kwargs["nor_path"] = nor_path
-        if sd_image is not None:
-            session_kwargs["sd_image"] = sd_image
-        session = EmuSession(rom, ext, **session_kwargs)
+        device = open_directory(
+            args.dir, rom=args.rom, dsp=args.dsp, ext=args.ext,
+            eeprom=args.eeprom, icf=args.icf, sd=args.sd,
+        )
+        if use_jit and not args.snapshot:
+            started = time.perf_counter()
+            warm = Mounts(inputs={**device.mounts.inputs, **device.mounts.outputs},
+                          overrides=device.mounts.overrides)
+            EmuSession(b"", b"", eeprom=device.eeprom, mounts=warm).handle_action({"type": "tick", "count": 600})
+            print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s", file=sys.stderr)
+        session = EmuSession(
+            b"", b"", eeprom=device.eeprom, snapshot=args.snapshot,
+            sd_image=device.sd_image, mounts=device.mounts,
+        )
     except (SnapshotError, ValueError, OSError) as exc:
         parser.error(str(exc))
-    session.eeprom_path = args.eeprom
-    session.sd_path = args.sd
+    session.eeprom_path = device.eeprom_path
+    session.sd_path = device.sd_path
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
     if args.mcp:

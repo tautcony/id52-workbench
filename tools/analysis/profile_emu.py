@@ -1,12 +1,13 @@
 """Sample the main emulator thread during boot and idle on Unix."""
 import argparse
+import signal
+import time
 from collections import Counter
 from datetime import datetime
+from functools import partial
 from hashlib import sha256
 from html import escape
 from pathlib import Path
-import signal
-import time
 
 from tools.analysis.probe_hw import create_session
 
@@ -131,7 +132,7 @@ def guest(session, phase, ticks, watches):
     start_tick = session.ticks
     with ExitStack() as stack:
         stack.enter_context(patch.object(cpu, "step", counted_step))
-        for method in (cpu._batch_startup_wait, cpu._batch_byte_compare):
+        for method in (cpu._batch_startup_wait, cpu._batch_byte_compare, cpu._batch_display_blit, cpu._batch_poll):
             stack.enter_context(patch.object(cpu, method.__name__, counted_batch(method)))
         session._advance_ticks(ticks)
     if session.ticks != start_tick + ticks or session.status.startswith("trap"):
@@ -162,17 +163,61 @@ def guest(session, phase, ticks, watches):
         print(hex(src), hex(dst), n)
 
 
+def benchmark_batches():
+    """Compare equal step budgets in a synthetic LCD row and two polling loops."""
+    from statistics import median
+
+    from emu.core.cpu import RxCpu
+    from emu.core.memory import MemoryBus
+    from emu.hardware.board.lcd import LcdController
+    from tools.profile_cpu_insns import word_swap
+
+    cases = (
+        ("display_blit", "5f435f7247232414ef526c137612800262144be24b32d02f2ee8", 3840),
+        ("poll", "58de610e21fc", 3000),
+        ("poll", "f48020fe", 14),
+    )
+    for name, code, budget in cases:
+        mem = MemoryBus(word_swap(bytes.fromhex(code)))
+        cpu = RxCpu(mem, disabled_fast_paths=set())
+        lcd = LcdController()
+        lcd.install(mem)
+        mem.write_u16(0x06000000, 0x2C)
+        cpu.r[7], cpu.r[14], cpu.r[15] = 319, 0x2000, 0x0601FFFE
+        cpu.r[13] = 0x100
+        mem.write_u8(0x100, 1)
+        cpu.r[8] = 0x8708A
+        mem.bind_register(0x8708A, 1, lambda: 0)
+        runs = 120000 // budget
+        times = {False: [], True: []}
+        for pair in range(6):
+            for enabled in (bool(pair % 2), not pair % 2):
+                cpu.disabled_fast_paths = set() if enabled else {name}
+                start = time.process_time()
+                for _ in range(runs):
+                    cpu.pc = mem.ROM_BASE
+                    cpu.r[4] = 0
+                    cpu.run(budget)
+                elapsed = time.process_time() - start
+                if pair:
+                    times[enabled].append(elapsed)
+        print(name, code[:4], runs * budget, "off/on (ms)",
+              *(round(median(t) * 1000, 3) for t in times.values()))
+
+
 def benchmark(session, phase, ticks):
     start = time.perf_counter()
     session._advance_ticks(ticks)
     elapsed = time.perf_counter() - start
     digest = sha256(session.mem.ram_low + session.mem.ram_high).hexdigest()
-    print(phase, session.ticks, session.status, elapsed, session.cpu.steps, hex(session.cpu.pc), digest)
+    print(phase, session.ticks, session.status, elapsed, session.cpu.steps, hex(session.cpu.pc), digest,
+          sha256(session.lcd.frame_bytes()).hexdigest(), session.lcd.generation)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--batches", action="store_true", help="Time LCD and polling kernels without firmware")
     modes.add_argument("--guest", action="store_true", help="Count firmware PCs and control flow edges")
     modes.add_argument("--benchmark", action="store_true", help="Time fixed-RTC runs without sampling")
     parser.add_argument("--watch-reg", action="append", default=[], metavar="PC:REG",
@@ -180,6 +225,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.watch_reg and not args.guest:
         parser.error("--watch-reg requires --guest")
+    if args.batches:
+        benchmark_batches()
+        raise SystemExit
     watches = {}
     for spec in args.watch_reg:
         try:
@@ -193,7 +241,6 @@ if __name__ == "__main__":
     session = create_session("127", "52_eeprom.bin", 0)
     if args.benchmark or args.guest:
         session.rtc.start = datetime(2026, 12, 17, 12)
-    from functools import partial
     measure = partial(guest, watches=watches) if args.guest else benchmark if args.benchmark else sample
     measure(session, "boot", 6500)
     measure(session, "idle", 5000)

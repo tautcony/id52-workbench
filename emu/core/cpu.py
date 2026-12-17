@@ -59,9 +59,11 @@ _STARTUP_WAIT_OFFSETS = (0, 2, 6)
 _BYTE_COMPARE_CODE = bytes.fromhex("473e220efd382f621efd381547f520f2")
 _BYTE_COMPARE_OFFSETS = (0, 2, 4, 7, 9, 12, 14)
 
-# Keep the legacy switch names for callers with existing configurations.
+_DISPLAY_CODE = bytes.fromhex("5f435f7247232414ef526c137612800262144be24b32d02f2ee8")
+_DISPLAY_OFFSETS = (0, 2, 4, 6, 8, 10, 12, 16, 18, 20, 22, 24)
+
 FAST_PATH_NAMES = ("startup_wait", "display_blit", "byte_compare", "poll")
-DEFAULT_DISABLED_FAST_PATHS = frozenset(("poll", "display_blit"))
+DEFAULT_DISABLED_FAST_PATHS: frozenset[str] = frozenset()
 
 
 class RxCpu:
@@ -92,8 +94,12 @@ class RxCpu:
             raise ValueError(f"Unknown fast path names: {sorted(unknown)}")
         self.disabled_fast_paths = set(disabled_fast_paths)
         self._nop_ends: dict[int, int] = {}
+        self.mem.invalidate_code = self._invalidate_code
         self._wait_loop_pcs = self._find_rom_pattern(_STARTUP_WAIT_CODE)
         self._compare_loop_pcs = self._find_rom_pattern(_BYTE_COMPARE_CODE)
+        self._display_pcs = self._find_rom_pattern(_DISPLAY_CODE)
+        self._poll_pcs = self._find_poll_loops()
+        self._batch_pcs = self._wait_loop_pcs | self._compare_loop_pcs | self._display_pcs | self._poll_pcs
         self.r = [0] * 16  # r[0] is SP (ISP or USP)
         self.pc = 0
         self.psw = 0
@@ -334,6 +340,14 @@ class RxCpu:
 
     # -- Main execution loop --------------------------------------------------
 
+    def _invalidate_code(self) -> None:
+        self._nop_ends.clear()
+        self._wait_loop_pcs.clear()
+        self._compare_loop_pcs.clear()
+        self._display_pcs.clear()
+        self._poll_pcs.clear()
+        self._batch_pcs.clear()
+
     def _find_rom_pattern(self, pattern: bytes) -> set[int]:
         code = self.mem.code
         pcs = set()
@@ -351,6 +365,92 @@ class RxCpu:
             if addr in breakpoints or addr in hooks:
                 return False
         return True
+
+    def _find_poll_loops(self) -> set[int]:
+        code = self.mem.code
+        base = self.mem.ROM_BASE
+        pcs = set()
+        for branch, prefix in ((b"\x20\xfe", 2), (b"\x21\xfc", 4)):
+            for target in self._find_rom_pattern(branch):
+                i = target - base - prefix
+                if i < 0:
+                    continue
+                regs = code[i + 1]
+                if prefix == 2:
+                    if code[i] == 0xF4 and not regs & 8:
+                        pcs.add(base + i)
+                elif (code[i] == 0x58 and code[i + 2] == 0x61
+                      and code[i + 3] == (regs & 15) and regs >> 4 != (regs & 15)):
+                    pcs.add(base + i)
+        return pcs
+
+    def _batch_poll(self, pc: int, remaining: int) -> int:
+        mem = self.mem
+        i = pc - mem.ROM_BASE
+        regs = mem.code[i + 1]
+        address = self.r[regs >> 4]
+        if mem.code[i] == 0x58:
+            if remaining < 3 or not self._loop_is_clear(pc, (0, 2, 4)):
+                return 0
+            buf, offset = mem._resolve(address, 1, write=True)
+            if buf is None or not buf[offset]:
+                return 0
+            value = buf[offset]
+            self.r[regs & 15] = value
+            self._sub32(value, 0)
+            skipped = remaining - remaining % 3
+            self.steps += skipped
+            mem.current_pc = pc + 4
+            return skipped
+
+        if not self._loop_is_clear(pc, (0, 2)):
+            return 0
+        # BTST may synchronize timers. Preserve every read at its original step.
+        mask = 1 << (regs & 7)
+        start = self.steps
+        while remaining >= 2:
+            mem.current_pc = pc
+            self.steps += 1
+            ready = mem.read_u8(address) & mask
+            self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if ready else PSW_Z)
+            self.pc = pc + 2
+            if self.reschedule_requested:
+                break
+            mem.current_pc = pc + 2
+            self.steps += 1
+            self.pc = (pc + 4) & 0xFFFFFFFF if ready else pc
+            if ready:
+                break
+            remaining -= 2
+        return self.steps - start
+
+    def _batch_display_blit(self, pc: int, remaining: int) -> int:
+        r = self.r
+        mem = self.mem
+        x = r[4] & 0xFFFF
+        end = r[7] & 0xFFFF
+        count = min(remaining // 12, end - x + 1)
+        if count <= 0 or r[15] != 0x0601FFFE or not self._loop_is_clear(pc, _DISPLAY_OFFSETS):
+            return 0
+        row = (r[14] + r[5] * 640) & 0xFFFFFFFF
+        src = (row + 2 * x) & 0xFFFFFFFF
+        if mem._resolve(src, count * 2, write=True)[0] is None:
+            return 0
+        start = self.steps
+        for col in range(x, x + count):
+            r[3] = col * 2
+            r[4] = (r[4] + 1) & 0xFFFFFFFF
+            r[2] = self._add32(row, r[3])
+            self.pc = mem.current_pc = pc + 22
+            self.steps += 11
+            mem.write_u16(r[15], _s16(mem.read_u16(r[2])) & 0xFFFFFFFF)
+            self.pc = pc + 24
+            if self.reschedule_requested:
+                break
+            self.steps += 1
+            mem.current_pc = pc + 24
+            self.pc = pc
+        return self.steps - start
 
     def _batch_startup_wait(self, pc: int, remaining: int) -> int:
         mem = self.mem
@@ -441,8 +541,7 @@ class RxCpu:
         hook_map = self.hooks._hooks
         breakpoints = self.breakpoints
         disabled = self.disabled_fast_paths
-        wait_pcs = self._wait_loop_pcs if "startup_wait" not in disabled else ()
-        cmp_pcs = self._compare_loop_pcs if "byte_compare" not in disabled else ()
+        batch_pcs = self._batch_pcs
         while remaining > 0:
             if self.waiting:
                 return "waiting"
@@ -450,15 +549,20 @@ class RxCpu:
             if breakpoints and pc in breakpoints:
                 mem.current_pc = pc
                 return "breakpoint"
-            if wait_pcs and pc in wait_pcs and remaining >= 3:
+            if pc in batch_pcs:
                 mem.current_pc = pc
-                skipped = self._batch_startup_wait(pc, remaining)
-                if skipped:
-                    remaining -= skipped
-                    continue
-            if cmp_pcs and pc in cmp_pcs and remaining >= 7:
-                mem.current_pc = pc
-                skipped = self._batch_byte_compare(pc, remaining)
+                skipped = 0
+                if pc in self._display_pcs and remaining >= 12 and "display_blit" not in disabled:
+                    skipped = self._batch_display_blit(pc, remaining)
+                elif pc in self._poll_pcs and remaining >= 2 and "poll" not in disabled:
+                    skipped = self._batch_poll(pc, remaining)
+                elif pc in self._wait_loop_pcs and remaining >= 3 and "startup_wait" not in disabled:
+                    skipped = self._batch_startup_wait(pc, remaining)
+                elif pc in self._compare_loop_pcs and remaining >= 7 and "byte_compare" not in disabled:
+                    skipped = self._batch_byte_compare(pc, remaining)
+                if self.reschedule_requested:
+                    self.reschedule_requested = False
+                    return "reschedule"
                 if skipped:
                     remaining -= skipped
                     continue
