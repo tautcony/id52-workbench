@@ -159,7 +159,9 @@ class GpioController:
         val &= 0xFF
         if offset < 0x20:
             port = offset
-            if port in self._watched_ports:
+            if self.pdr[port] == val:
+                return
+            if self._watched_mask[port]:
                 old_val = self.read_port(port)
                 self.pdr[port] = val
                 self._notify_port_change(port, old_val)
@@ -167,7 +169,9 @@ class GpioController:
                 self.pdr[port] = val
         elif offset < 0x40:
             port = offset - 0x20
-            if port in self._watched_ports:
+            if self.podr[port] == val:
+                return
+            if self._watched_mask[port]:
                 old_val = self.read_port(port)
                 self.podr[port] = val
                 self._notify_port_change(port, old_val)
@@ -180,8 +184,10 @@ class GpioController:
             self.pmr[offset - 0x60] = val
         elif offset < 0xC0:
             idx = offset - 0x80
+            if self.odr[idx] == val:
+                return
             port = idx >> 1
-            watched = port in self._watched_ports
+            watched = bool(self._watched_mask[port])
             old_val = self.read_port(port) if watched else 0
             self.odr[idx] = val
             lo = self.odr[port * 2]
@@ -194,7 +200,9 @@ class GpioController:
                 self._notify_port_change(port, old_val)
         elif offset < 0xE0:
             port = offset - 0xC0
-            if port in self._watched_ports:
+            if self.pcr[port] == val:
+                return
+            if self._watched_mask[port]:
                 old_val = self.read_port(port)
                 self.pcr[port] = val
                 self._notify_port_change(port, old_val)
@@ -205,6 +213,8 @@ class GpioController:
 
     def _read(self, addr: int, size: int) -> int:
         offset = addr - GPIO_BASE
+        if size == 1:
+            return self._read_byte(offset)
         val = 0
         for i in range(size):
             val = (val << 8) | self._read_byte(offset + i)
@@ -212,6 +222,9 @@ class GpioController:
 
     def _write(self, addr: int, size: int, value: int) -> None:
         offset = addr - GPIO_BASE
+        if size == 1:
+            self._write_byte(offset, value)
+            return
         for i in range(size):
             shift = (size - 1 - i) * 8
             self._write_byte(offset + i, (value >> shift) & 0xFF)

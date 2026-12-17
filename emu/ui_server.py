@@ -284,7 +284,7 @@ class EmuSession:
                 self.timers.sync(self.cpu.steps)
                 if self.icu.deliver_to(self.cpu):
                     self._sync_keypad()
-                next_ev = self.timers.next_event_steps(self.cpu.steps)
+                next_ev = self.timers.next_event_steps(self.cpu.steps, sync_first=False)
                 limit = end_steps if next_ev is None else min(end_steps, next_ev)
                 budget = limit - self.cpu.steps
                 if budget <= 0:

@@ -183,17 +183,14 @@ class RxCpu:
         b &= 0xFFFFFFFF
         res_u = a + b + cin
         res = res_u & 0xFFFFFFFF
-        sa = (a >> 31) & 1
-        sb = (b >> 31) & 1
-        sr = (res >> 31) & 1
         psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
         if res_u > 0xFFFFFFFF:
             psw |= PSW_C
         if res == 0:
             psw |= PSW_Z
-        if sr:
+        if res & 0x80000000:
             psw |= PSW_S
-        if (sa == sb) and (sr != sa):
+        if ((a ^ res) & (b ^ res)) & 0x80000000:
             psw |= PSW_O
         self.psw = psw
         return res
@@ -204,17 +201,14 @@ class RxCpu:
         b &= 0xFFFFFFFF
         res_s = a - b - borrow
         res = res_s & 0xFFFFFFFF
-        sa = (a >> 31) & 1
-        sb = (b >> 31) & 1
-        sr = (res >> 31) & 1
         psw = self.psw & ~(PSW_C | PSW_Z | PSW_S | PSW_O)
         if res_s >= 0:
             psw |= PSW_C
         if res == 0:
             psw |= PSW_Z
-        if sr:
+        if res & 0x80000000:
             psw |= PSW_S
-        if (sa != sb) and (sr != sa):
+        if ((a ^ b) & (a ^ res)) & 0x80000000:
             psw |= PSW_O
         self.psw = psw
         return res
@@ -243,8 +237,9 @@ class RxCpu:
 
     def _f8(self, pc: int) -> int:
         mem = self.mem
-        if mem.ROM_BASE <= pc < mem.code_end:
-            return mem.code[pc - mem.ROM_BASE]
+        off = pc - mem.ROM_BASE
+        if 0 <= off < mem.code_len:
+            return mem.code[off]
         return mem.fetch_u8(pc)
 
     def _f_le16(self, pc: int) -> int:
@@ -426,34 +421,41 @@ class RxCpu:
         self.reschedule_requested = False
         remaining = max_steps
         mem = self.mem
+        mem.access_origin = "cpu"
         hook_map = self.hooks._hooks
         breakpoints = self.breakpoints
         disabled = self.disabled_fast_paths
+        wait_pcs = self._wait_loop_pcs if "startup_wait" not in disabled else ()
+        cmp_pcs = self._compare_loop_pcs if "byte_compare" not in disabled else ()
         while remaining > 0:
             if self.waiting:
                 return "waiting"
             pc = self.pc & 0xFFFFFFFF
-            mem.current_pc = pc
-            mem.access_origin = "cpu"
             if breakpoints and pc in breakpoints:
+                mem.current_pc = pc
                 return "breakpoint"
-            if pc in self._wait_loop_pcs and "startup_wait" not in disabled and remaining >= 3:
+            if wait_pcs and pc in wait_pcs and remaining >= 3:
+                mem.current_pc = pc
                 skipped = self._batch_startup_wait(pc, remaining)
                 if skipped:
                     remaining -= skipped
                     continue
-            if pc in self._compare_loop_pcs and "byte_compare" not in disabled and remaining >= 7:
+            if cmp_pcs and pc in cmp_pcs and remaining >= 7:
+                mem.current_pc = pc
                 skipped = self._batch_byte_compare(pc, remaining)
                 if skipped:
                     remaining -= skipped
                     continue
             remaining -= 1
-            if pc in hook_map and self.hooks.dispatch(pc, self, mem):
-                self.steps += 1
-                if self.reschedule_requested:
-                    self.reschedule_requested = False
-                    return "reschedule"
-                continue
+            if hook_map and pc in hook_map:
+                mem.current_pc = pc
+                if self.hooks.dispatch(pc, self, mem):
+                    mem.access_origin = "cpu"
+                    self.steps += 1
+                    if self.reschedule_requested:
+                        self.reschedule_requested = False
+                        return "reschedule"
+                    continue
             self.step()
             if self.reschedule_requested:
                 self.reschedule_requested = False
@@ -467,8 +469,9 @@ class RxCpu:
         mem = self.mem
         mem.current_pc = pc
         mem.access_origin = "cpu"
-        if mem.ROM_BASE <= pc < mem.code_end:
-            op = mem.code[pc - mem.ROM_BASE]
+        off = pc - mem.ROM_BASE
+        if 0 <= off < mem.code_len:
+            op = mem.code[off]
         else:
             op = mem.fetch_u8(pc)
         self.steps += 1
