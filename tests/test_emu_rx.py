@@ -587,8 +587,8 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.mem.read_bytes(0x4B23E, 6), bytes.fromhex("0478 0658 0637"))
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
         self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), b"\x00\x00\x00\x00\x00")
-        session.handle_action({"type": "key_hold", "key": "K3_1"})
-        self.assertEqual(session._active_key, "K3_1")
+        session.handle_action({"type": "key_hold", "key": "M_CALL"})
+        self.assertEqual(session._active_key, "M_CALL")
         session._advance_ticks(1200)
         self.assertEqual(session.mem.read_u8(0x4BE21), 1)
         session.handle_action({"type": "key_release"})
@@ -630,7 +630,7 @@ class TestRxEmuCore(unittest.TestCase):
         session.handle_action({"type": "key", "key": "MENU", "ticks": 100})
         session._advance_ticks(200)
         self.assertTrue(fb_before_menu != session.frame_raw(), "MENU should redraw the display")
-        session.handle_action({"type": "key", "key": "BACK", "ticks": 100})
+        session.handle_action({"type": "key", "key": "V_MHZ", "ticks": 100})
         session._advance_ticks(200)
         session.mem.write_u32(0x3F4BC, 122)
         session.mem.write_u16(0x3F4C2, 500)
@@ -1213,11 +1213,11 @@ class MessageTimerTests(unittest.TestCase):
         self.assertEqual(self.mem.read_u16(0x4BA11), 0)
 
     def test_back_reaches_keypad_while_guest_notice_is_active(self):
-        self.session.schedule_key({"key": "K3_4"})
+        self.session.schedule_key({"key": "V_MHZ"})
         self.session._advance_ticks(1)
         self.assertEqual(self.mem.read_u16(0x44FD8), 0)
         self.assertEqual(self.mem.read_u32(0x3F4BC), 122)
-        self.assertIn("K3_4", self.session.keypad.pressed_keys)
+        self.assertIn("V_MHZ", self.session.keypad.pressed_keys)
 
     def test_confirmation_and_untimed_prompts_keep_key_handling(self):
         for timeout, accept, cancel in [(500, 1, 0), (500, 0, 1), (0, 0, 0), (65535, 0, 0)]:
@@ -1225,8 +1225,8 @@ class MessageTimerTests(unittest.TestCase):
                 self.mem.write_u16(0x3F4C2, timeout)
                 self.mem.write_u32(0x3F4C8, accept)
                 self.mem.write_u32(0x3F4CC, cancel)
-                self.session.handle_action({"type": "key_hold", "key": "BACK"})
-                self.assertEqual(self.session._active_key, "BACK")
+                self.session.handle_action({"type": "key_hold", "key": "V_MHZ"})
+                self.assertEqual(self.session._active_key, "V_MHZ")
                 self.assertEqual(self.mem.read_u16(0x44FD8), 0)
 
 

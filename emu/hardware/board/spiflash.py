@@ -1,8 +1,8 @@
-"""SCIFA10 clock-synchronous SPI controller + 256 KiB JEDEC SPI NOR Flash (DSP firmware).
+"""SCIFA10 clock-synchronous SPI controller + SPI NOR Flash (IC20: Eon EN25Q40B, DSP firmware).
 
-Models Renesas RX64M/RX71M SCIFA10 (``0x000D0040..0x000D0054``) connected to
-the external 256 KiB SPI NOR Flash (``component3.bin``) with active-low ``CS#``
-on ``PORT1.bit6``.
+Models Renesas RX71M (IC1: R5F571MLDDBG) SCIFA10 (``0x000D0040..0x000D0054``) connected to
+the external SPI NOR Flash (``IC20: EN25Q40B``, loaded with 256 KiB ``component3.bin``) with
+active-low ``CS#`` on ``PORT1.bit6``.
 """
 
 from __future__ import annotations

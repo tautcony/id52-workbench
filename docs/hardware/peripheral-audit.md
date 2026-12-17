@@ -12,24 +12,24 @@
 
 ```mermaid
 flowchart LR
-    CPU["RX 主控"] --- BUS["MemoryBus"]
-    BUS --- MEM["片内代码 Flash / RAM<br/>外部 Flash · component4"]
+    CPU["IC1 · R5F571MLDDBG (RX71M)"] --- BUS["MemoryBus"]
+    BUS --- MEM["片内 Flash / RAM<br/>IC27 IS29GL256 · IC28 IS64WV51216EDBLL"]
     BUS --- SYS["SYSTEM / ICU / 定时器"]
     BUS --- ADC["S12AD0 / 1"]
-    BUS --- LCD["并行 LCD · ST7796S"]
+    BUS --- LCD["DS12 并行 LCD · ST7796S"]
     BUS --- GPIO["GPIO · 见下图"]
-    BUS --- SPI["SCIFA10"] --- NOR["SPI NOR · component3"]
-    BUS --- SCI["SCI1"] --- DSP["DSP 启动端点"]
+    BUS --- SPI["SCIFA10"] --- NOR["IC20 EN25Q40B · component3"]
+    BUS --- SCI["SCI1"] --- DSP["IC18 TMS320C5517 DSP"]
     DSP -.-> RF["射频收发 / 数字语音"]
-    BUS --- AUDIO["音频寄存器"]
+    BUS --- AUDIO["音频寄存器 (IC25 TLV320AIC3105)"]
     AUDIO --- TX["DMAC4 → SSI"] --> OUT["AudioSink → Web Audio"]
     AUDIO --- BEEP["CMT1 → DMAC0 → DAC"] --> OUT
     AUDIO --- RXDMA["SSI / DMAC5 接收寄存器"]
     MIC["麦克风 / 外接耳麦"] -.-> RXDMA
-    BUS --- SD["SD 主机 · 0x8AC00 / DMAC2"] --- CARD["TF 卡"]
-    BUS --- SCI2["SCI2"] --- GPS["GPS · Sony GNSS"]
-    CPU -.-> USB["USB"]
-    CPU -.-> BT["蓝牙 / 无线耳机"]
+    BUS --- SD["SD 主机 · 0x8AC00 / DMAC2"] --- CARD["J3 microSD"]
+    BUS --- SCI2["SCI2"] --- GPS["J8 GPS UNIT · Sony GNSS"]
+    CPU -.-> USB["J7 USB"]
+    CPU -.-> BT["IC5 蓝牙 · HRM1016"]
     USB -.-> CIV["CI-V 控制协议"]
     BT -.-> CIV
 
@@ -45,16 +45,16 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    GPIO["主控 GPIO"] ---|P14 / P15 · I²C| EEPROM["EEPROM"]
-    GPIO ---|P65 / P70 · I²C| RTC["外部 RTC"]
-    GPIO -->|PORTG| LIGHT["LCD 背光"]
-    GPIO -->|P16 · 片选| NOR["SCIFA10 的 SPI NOR"]
-    GPIO ---|P25 片选 / P34 请求| DSP["SCI1 的 DSP 端点"]
-    SIDE["POWER / SQL"] -->|PORT3 bit1 / bit5| GPIO
-    GPIO -->|PORTC 移位 / PORTJ 锁存| MATRIX["面板按键矩阵"]
-    MATRIX -->|列值 · 字节 50| SUB["Sub-CPU"]
-    PTT["PTT"] -->|字节 51 bit0| SUB
-    KNOB["DIAL / VOL"] -->|字节 48–49| SUB
+    GPIO["主控 GPIO"] ---|P14 / P15 · I²C| EEPROM["IC31/32 · GT24C1024"]
+    GPIO ---|P65 / P70 · I²C| RTC["IC6 · RX8130CE"]
+    GPIO -->|PORTG| LIGHT["DS12 LCD 背光"]
+    GPIO -->|P16 · 片选| NOR["IC20 EN25Q40B 片选"]
+    GPIO ---|P25 片选 / P34 请求| DSP["IC18 DSP 端点"]
+    SIDE["S13 [PWR] / S14 [SQL]"] -->|PORT3 bit1 / bit5| GPIO
+    GPIO -->|PORTC/J → IC37/38 SN74HC595| MATRIX["S1..S11 面板按键矩阵"]
+    MATRIX -->|列值 · 字节 50| SUB["IC2 · STM32L051R8H6"]
+    PTT["S15 [PTT]"] -->|字节 51 bit0| SUB
+    KNOB["S12 [DIAL]/[VOL]"] -->|字节 48–49| SUB
     POWER["电池 / 外部电源"] -->|电压与供电状态| SUB
     SUB -->|五线同步接口 · 状态帧| GPIO
 

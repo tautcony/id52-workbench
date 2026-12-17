@@ -1,17 +1,48 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NSelect, NTag } from 'naive-ui'
 import { hex, useConsole } from '../console'
 import { GPIO_PIN_HINTS } from '../hardwareHints'
 
 const { state, apply } = useConsole()
-const ports = Array.from('0123456789ABCDEFGHJ', (letter, value) => ({ label: 'P' + letter, value }))
-const pins = Array.from({ length: 8 }, (_, value) => ({ label: 'bit ' + value, value }))
+
+// IC1 (R5F571MLDDBG) 实际封装存在的端口与引脚位（不含不存在的 PH 及未引出位）
+const PORT_DEFS: { label: string; value: number; bits: number[] }[] = [
+  { label: 'P0', value: 0, bits: [7, 5, 3, 2, 1, 0] },
+  { label: 'P1', value: 1, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P2', value: 2, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P3', value: 3, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P4', value: 4, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P5', value: 5, bits: [3, 2, 1, 0] },
+  { label: 'P6', value: 6, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P7', value: 7, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'P8', value: 8, bits: [7, 6, 3, 2, 1, 0] },
+  { label: 'P9', value: 9, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PA', value: 10, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PB', value: 11, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PC', value: 12, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PD', value: 13, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PE', value: 14, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PF', value: 15, bits: [5, 4, 3, 2, 1, 0] },
+  { label: 'PG', value: 16, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
+  { label: 'PJ', value: 18, bits: [5, 3] },
+]
+const ports = PORT_DEFS.map(({ label, value }) => ({ label, value }))
+const portByValue = Object.fromEntries(PORT_DEFS.map(p => [p.value, p]))
 const port = ref(3)
 const pin = ref(1)
 
+const currentPortDef = computed(() => portByValue[port.value] ?? PORT_DEFS[0])
+const pins = computed(() => currentPortDef.value.bits.map(value => ({ label: `${currentPortDef.value.label}${value}`, value })))
 const currentPort = computed(() => state.value?.devices.gpio[port.value])
 const currentPinHint = computed(() => GPIO_PIN_HINTS[`${port.value}:${pin.value}`])
+
+watch(port, () => {
+  const validBits = currentPortDef.value.bits
+  if (!validBits.includes(pin.value)) {
+    pin.value = validBits[0]
+  }
+})
 
 function drive(level: number | null) {
   apply({ type: 'gpio', port: port.value, pin: pin.value, level })
@@ -33,14 +64,14 @@ function drive(level: number | null) {
 
   <div v-if="currentPort" class="pin-strip">
     <button
-      v-for="bit in [7, 6, 5, 4, 3, 2, 1, 0]"
+      v-for="bit in currentPortDef.bits"
       :key="bit"
       type="button"
       class="pin-cell"
       :class="{ selected: bit === pin }"
       @click="pin = bit"
     >
-      <span class="pin-bit">b{{ bit }}</span>
+      <span class="pin-bit">{{ currentPortDef.label }}{{ bit }}</span>
       <strong class="pin-val">{{ (currentPort.input >> bit) & 1 }}</strong>
       <small class="pin-dir">
         {{ (currentPort.direction >> bit) & 1 ? 'OUT' : 'IN' }}
@@ -53,7 +84,7 @@ function drive(level: number | null) {
 
   <div v-if="currentPinHint" class="pin-hint-bar">
     <n-tag size="small" type="info" :bordered="false" class="mono-val">
-      {{ ports[port].label }}.bit{{ pin }} · {{ currentPinHint.label }}
+      {{ currentPortDef.label }}{{ pin }} · {{ currentPinHint.label }}
     </n-tag>
     <span v-if="currentPinHint.desc" class="legend">{{ currentPinHint.desc }}</span>
   </div>
@@ -73,14 +104,25 @@ function drive(level: number | null) {
       </thead>
       <tbody>
         <tr
-          v-for="(p, i) in state?.devices.gpio"
-          :key="i"
-          :class="{ selected: i === port }"
+          v-for="def in PORT_DEFS"
+          :key="def.value"
+          :class="{ selected: def.value === port }"
           style="cursor: pointer"
-          @click="port = i"
+          @click="port = def.value"
         >
-          <td>{{ ports[i].label }}</td>
-          <td v-for="(n, j) in [p.input, p.output, p.direction, p.mask, p.drive]" :key="j" class="mono-val" style="text-align: left">
+          <td>{{ def.label }}</td>
+          <td
+            v-for="(n, j) in [
+              state?.devices.gpio[def.value]?.input ?? 0,
+              state?.devices.gpio[def.value]?.output ?? 0,
+              state?.devices.gpio[def.value]?.direction ?? 0,
+              state?.devices.gpio[def.value]?.mask ?? 0,
+              state?.devices.gpio[def.value]?.drive ?? 0,
+            ]"
+            :key="j"
+            class="mono-val"
+            style="text-align: left"
+          >
             {{ hex(n, 2) }}
           </td>
         </tr>

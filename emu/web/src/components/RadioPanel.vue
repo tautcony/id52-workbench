@@ -33,9 +33,9 @@ const screenBrightness = computed(() => {
     </div>
 
     <div class="row c3 mb-10">
-      <n-button secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('K0_1')">SQL / MONI</n-button>
+      <n-button secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('SQL')">SQL</n-button>
       <n-button type="warning" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('PTT')">PTT</n-button>
-      <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('POWER')">电源 POWER</n-button>
+      <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('PWR')">电源 PWR</n-button>
     </div>
 
     <div class="bezel" :class="{ 'backlight-off': state?.backlight_on === false }">
@@ -43,7 +43,7 @@ const screenBrightness = computed(() => {
               :style="{ filter: `brightness(${screenBrightness})` }" />
       <div v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
            class="power-off-hint">
-        已关机 · 请长按「电源 POWER」开机
+        已关机 · 请长按「电源 PWR」开机
       </div>
       <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
         背光关闭
@@ -56,9 +56,9 @@ const screenBrightness = computed(() => {
 
     <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
       <div class="bank">
-        <button v-bind="keyBindings('K1_4')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
-        <button v-bind="keyBindings('K1_1')">MODE<small>SCAN</small></button>
-        <button v-bind="keyBindings('K4_4')">MAIN<small>DUAL</small></button>
+        <button v-bind="keyBindings('MENU')">MENU<small><svg width="16" height="10" viewBox="0 0 16 10" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="5" r="3"/><path d="M9 5H2v3m3-3v2"/></svg></small></button>
+        <button v-bind="keyBindings('MODE')">MODE<small>SCAN</small></button>
+        <button v-bind="keyBindings('MAIN')">MAIN<small>DUAL</small></button>
       </div>
       <div class="rocker">
         <svg class="rim" viewBox="0 0 100 100" aria-hidden="true">
@@ -80,17 +80,17 @@ const screenBrightness = computed(() => {
           <use href="#dial-face" fill="none" stroke="var(--key-edge)" stroke-width="1.6" />
         </svg>
         <div class="dpad">
-          <button class="up" title="上" v-bind="keyBindings('K2_4')">RX→CS</button>
-          <button class="left" title="左 · 返回上一级" v-bind="keyBindings('K1_2')">CD</button>
-          <button class="enter" aria-label="ENT 确认" title="ENT · 确认" v-bind="keyBindings('K2_2')"></button>
-          <button class="right" title="右 · 进入下一级" v-bind="keyBindings('K3_2')">LO</button>
-          <button class="down" title="下" v-bind="keyBindings('K2_1')">DR</button>
+          <button class="up" title="上" v-bind="keyBindings('UP')">RX→CS</button>
+          <button class="left" title="左 · 返回上一级" v-bind="keyBindings('LEFT')">CD</button>
+          <button class="enter" aria-label="ENT 确认" title="ENT · 确认" v-bind="keyBindings('ENT')"></button>
+          <button class="right" title="右 · 进入下一级" v-bind="keyBindings('RIGHT')">LO</button>
+          <button class="down" title="下" v-bind="keyBindings('DOWN')">DR</button>
         </div>
       </div>
       <div class="bank">
-        <button title="返回" v-bind="keyBindings('K3_4')">VFO/MHz<small>CLR CALL</small></button>
-        <button v-bind="keyBindings('K3_1')">MR<small>MW</small></button>
-        <button v-bind="keyBindings('K4_1')">QUICK<small>SPCH</small></button>
+        <button title="返回" v-bind="keyBindings('V_MHZ')">VFO/MHz<small>CLR CALL</small></button>
+        <button v-bind="keyBindings('M_CALL')">MR<small>MW</small></button>
+        <button v-bind="keyBindings('QUICK')">QUICK<small>SPCH</small></button>
       </div>
     </fieldset>
 

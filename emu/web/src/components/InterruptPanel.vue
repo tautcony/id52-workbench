@@ -23,7 +23,15 @@ const visibleIrqs = computed(() => {
       </label>
     </div>
     <div v-if="visibleIrqs.length" class="scroll" style="margin-top: 10px">
-      <table>
+      <table class="irq-table">
+        <colgroup>
+          <col style="width: 64px" />
+          <col />
+          <col style="width: 72px" />
+          <col style="width: 64px" />
+          <col style="width: 72px" />
+          <col style="width: 100px" />
+        </colgroup>
         <thead>
           <tr>
             <th>向量</th>
@@ -67,3 +75,19 @@ const visibleIrqs = computed(() => {
     </dl>
   </div>
 </template>
+
+<style scoped>
+.irq-table {
+  width: 100%;
+  table-layout: fixed;
+}
+.irq-table th,
+.irq-table td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.irq-table .mono-val {
+  font-variant-numeric: tabular-nums;
+}
+</style>

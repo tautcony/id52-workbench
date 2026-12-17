@@ -171,17 +171,33 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 try:
                     file_path = parse_qs(urlparse(self.path).query)["path"][0]
                     with session.lock:
+                        if stream.driver is not None:
+                            self._send(HTTPStatus.CONFLICT, "application/json",
+                                       json.dumps({"error": "模拟器运行中，请先暂停后再操作 SD 卡文件"}, ensure_ascii=False).encode("utf-8"))
+                            return
                         card = session.sdhi.card
                         if card is None:
                             raise FatError("未插入 SD 卡")
-                        FatVolume(card.image).write_file(file_path, raw)
-                        if card.path is not None:
-                            card.path.write_bytes(card.image)
+                        was_running = session.ticks > 0 and session.sdhi.inserted
+                        if was_running:
+                            session.sdhi.inserted = False
+                            session._advance_ticks(100)
+                        try:
+                            vol = FatVolume(card.image)
+                            vol.write_file(file_path, raw)
+                            if card.path is not None:
+                                card.path.write_bytes(card.image)
+                            parent = "/" + "/".join([p for p in file_path.split("/") if p][:-1])
+                            entries = vol.list_dir(parent)
+                        finally:
+                            if was_running:
+                                session.sdhi.inserted = True
                 except (KeyError, FatError) as exc:
                     self._send(HTTPStatus.BAD_REQUEST, "application/json",
                                json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                     return
-                self._send(HTTPStatus.OK, "application/json", json.dumps({"ok": True}).encode("utf-8"))
+                self._send(HTTPStatus.OK, "application/json",
+                           json.dumps({"ok": True, "entries": entries}, ensure_ascii=False).encode("utf-8"))
                 return
             if path != "/api/action":
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
@@ -208,17 +224,33 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
             try:
                 file_path = parse_qs(urlparse(self.path).query)["path"][0]
                 with session.lock:
+                    if stream.driver is not None:
+                        self._send(HTTPStatus.CONFLICT, "application/json",
+                                   json.dumps({"error": "模拟器运行中，请先暂停后再操作 SD 卡文件"}, ensure_ascii=False).encode("utf-8"))
+                        return
                     card = session.sdhi.card
                     if card is None:
                         raise FatError("未插入 SD 卡")
-                    FatVolume(card.image).delete_file(file_path)
-                    if card.path is not None:
-                        card.path.write_bytes(card.image)
+                    was_running = session.ticks > 0 and session.sdhi.inserted
+                    if was_running:
+                        session.sdhi.inserted = False
+                        session._advance_ticks(100)
+                    try:
+                        vol = FatVolume(card.image)
+                        vol.delete_file(file_path)
+                        if card.path is not None:
+                            card.path.write_bytes(card.image)
+                        parent = "/" + "/".join([p for p in file_path.split("/") if p][:-1])
+                        entries = vol.list_dir(parent)
+                    finally:
+                        if was_running:
+                            session.sdhi.inserted = True
             except (KeyError, FatError) as exc:
                 self._send(HTTPStatus.BAD_REQUEST, "application/json",
                            json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return
-            self._send(HTTPStatus.OK, "application/json", json.dumps({"ok": True}).encode("utf-8"))
+            self._send(HTTPStatus.OK, "application/json",
+                       json.dumps({"ok": True, "entries": entries}, ensure_ascii=False).encode("utf-8"))
 
     return Handler
 

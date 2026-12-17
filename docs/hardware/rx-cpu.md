@@ -32,9 +32,9 @@
 | `0x00000000..0x0007FFFF` | 512 KiB | 片内低地址 RAM (`ram_low`) | 读写（大端） |
 | `0x00080000..0x000FFFFF` | 512 KiB | 片内外设 MMIO | 寄存器/区间设备回调 |
 | `0x00FF0000..0x00FFFFFF` | 64 KiB | 片内高地址 RAM (`ram_high`) | 读写（大端） |
-| `0x05000000..` | 最大 16 MiB | 外部 NOR Flash (`component4.bin`) | 只读 |
-| `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口 (`DISPLAY_IO`) | 16-bit 写回调（`LcdController`） |
-| `0x07000000..0x077FFFFF` | 8 MiB | 外部 RAM (`ext_ram`) | 读写（大端） |
+| `0x05000000..` | 最大 16 MiB | 外部 NOR Flash（`IC27: ISSI IS29GL256`，实机 32 MiB，挂载 `component4.bin`） | 只读 |
+| `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口（`DISPLAY_IO`，`DS12: LCD MODULE` / ST7796S） | 16-bit 写回调（`LcdController`） |
+| `0x07000000..0x077FFFFF` | 8 MiB | 外部 RAM（`ext_ram`，实机 `IC28: ISSI IS64WV51216EDBLL` 1 MiB SRAM） | 读写（大端） |
 | `0xFFC00000..0xFFDFFFFF` | 2 MiB | 代码 Flash 下半区（擦除态） | 只读恒返回 `0xFF` |
 | `0xFFE00000..0xFFFFFFFF` | 2 MiB | 主控程序 ROM (`component1.bin`) | 只读（`code` 预翻转用于取指） |
 

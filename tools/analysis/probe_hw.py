@@ -439,7 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_adc.add_argument("--hold-ticks", type=int, default=100, help="Ticks to hold value (default: 100)")
 
     p_key = sub.add_parser("press-key", parents=[common], help="Press/hold physical keys from snapshot")
-    p_key.add_argument("--keys", default="PTT,POWER,SQL,MENU", help="Comma-separated key names or 'all'")
+    p_key.add_argument("--keys", default="PTT,PWR,SQL,MENU", help="Comma-separated key names or 'all'")
     p_key.add_argument("--hold-ticks", type=int, default=300, help="Ticks to hold key (default: 300)")
     p_key.add_argument("--release-ticks", type=int, default=300, help="Ticks after release (default: 300)")
 

@@ -1,4 +1,4 @@
-"""256 KiB page-interleaved I2C EEPROM slave (dual 24xx1025-style) on GPIO."""
+"""256 KiB page-interleaved I2C EEPROM slave (IC31/IC32: dual Giantec GT24C1024) on GPIO."""
 
 from __future__ import annotations
 
