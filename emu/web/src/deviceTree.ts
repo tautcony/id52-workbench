@@ -78,7 +78,12 @@ export const DEVICE_TREE: DeviceGroup[] = [
         active: s => (s?.devices.subcpu.pressed.length ?? 0) > 0,
       },
       { id: 'rtc', label: '时钟', component: ClockPanel },
-      { id: 'storage', label: '存储', component: StoragePanel },
+      {
+        id: 'storage',
+        label: '存储',
+        component: StoragePanel,
+        active: s => s?.devices.sd != null,
+      },
     ],
   },
 ]

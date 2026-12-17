@@ -57,6 +57,8 @@ def read_memory(session, address, length):
 def telemetry(session):
     cpu, icu, gpio = session.cpu, session.icu, session.gpio
     sub, timers = session.subcpu, session.timers
+    sdhi = getattr(session, "sdhi", None)
+    sd_card = sdhi.card if sdhi is not None else None
     return {
         "cpu": {"registers": list(cpu.r), "psw": cpu.psw, "intb": cpu.intb, "waiting": cpu.waiting},
         "irq": [{"vector": v, "enabled": icu.is_enabled(v), "pending": icu.is_pending(v),
@@ -75,4 +77,11 @@ def telemetry(session):
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),
+        "sd": None if sd_card is None else {
+            "size_bytes": len(sd_card.image),
+            "blocks": sd_card.blocks,
+            "state": sd_card.state,
+            "commands": len(sdhi.commands),
+            "bus4": sd_card.bus4,
+        },
     }

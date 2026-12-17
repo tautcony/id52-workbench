@@ -81,7 +81,7 @@ flowchart LR
 
 | 待建模功能 | 入口或下一项证据 |
 | --- | --- |
-| [TF 卡](sd-card.md) | 已验证插卡检测、CMD0 和 CMD8，待补响应与块传输 |
+| [TF 卡](sd-card.md) | 已验证插卡检测、CMD0 和 CMD8 回显分支，待补 CMD5 应答与块传输 |
 | GPS | GPS Select `0xFFE57522`，对照开关前后的串口接收和中断 |
 | 蓝牙及耳机 | Bluetooth Device Information `0xFFE55479`，查模块复位和握手 |
 | USB、CI-V | USB Connect `0xFFE5706F`、CI-V USB/Bluetooth `0xFFE57394`，分开验证传输和控制协议 |

@@ -53,4 +53,5 @@ interface Devices {
   subcpu: { tx: number; rx: number; connected: boolean; pressed: string[]; keys: string[]; encoders: number[]; payload: string }
   rtc: string
   lcd: { total_frames: number; command_count: number; window: number[]; invalid_writes: number }
+  sd: { size_bytes: number; blocks: number; state: number; commands: number; bus4: boolean } | null
 }

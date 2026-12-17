@@ -78,7 +78,51 @@ uv run --locked id52 disasm --rom build/127/component1.bin 0xFFF79D61 0xFFF79E41
 
 **状态链**。tick 1458，`0xFFF68DAE` 读取 `0x8AC38`，随后检查 bit5，`0xFFF68DD8` 更新 `0x4FAD3`。两组置位且固定应答的实验均在 tick 1460 由 `0xFFF79917` 将 `0x07087F24` 写成 0x40。`0xFFEF0E82` 读取该字节并提取 bit6。就绪组在 tick 1462 由 `0xFFF68E4B` 写 CC=1，`0xFFF68F1F` 写 CB=0xA0。由此确认 bit5 在当前启动条件下能触发插卡路径，bit13 允许推进至首条命令。
 
-下一步在 CMD8 完成后跟踪响应寄存器的读取，对照回显与不匹配值，确认固件进入下一条初始化命令的条件。尚未验证热插拔、真实时序、数据传输或文件系统挂载。
+### P1：CMD8 响应寄存器与回显验证（1.27）
+
+沿用 P0 镜像与 EEPROM。每组独立冷启动至 tick 1500，固定插卡和就绪位，完成 CMD0。CMD8 之后的命令均保持未完成，以第三条命令区分分支。探针检查命令顺序、参数、响应寄存器和 RAM 传值，任一不符会报错退出。
+
+```sh
+mkdir -p build/127/sd-status
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_sd_card --cmd8 > build/127/sd-status/cmd8.txt
+grep commands build/127/sd-status/cmd8.txt
+uv run --locked id52 disasm --rom build/127/component1.bin 0xFFF79CCA 0xFFF79CF5
+uv run --locked id52 disasm --rom build/127/component1.bin 0xFFF7898C 0xFFF78A08
+```
+
+tick 1469，固件写参数 `0x1AA`、命令 `0x408`。完成组由探针置 `0x8AC38.bit0`，固件清位后在 `0xFFF79CF1` 从 **`0x8AC18` 读取 32 位响应**，复制到 `688[R2]`（本次为 `0x070881D8`）。`0xFFF789B1` 从同一地址取回，`0xFFF789B4` 直接比较整字与 `0x000001AA`，未屏蔽高位。
+
+| CMD8 条件 | 第三条命令（参数均为 0） | 判断 |
+| --- | --- | --- |
+| 未置完成位 | 截至 tick 1500 未发出 | 未读响应，仍在轮询 |
+| 完成，返回 `0` | `0x437`（CMD55） | 零响应也会继续发命令 |
+| 完成，返回 `0x1AB` | `0x437`（CMD55） | 低位不匹配 |
+| 完成，返回 `0x101AA` | `0x437`（CMD55） | 低 16 位相同仍不匹配 |
+| 完成，返回 `0x1AA` | `0x705`（CMD5） | 精确回显通过 |
+
+比较失败时 `0xFFF789B8` 跳到 `0xFFF7899F`，该函数经 `0xFFF78AC3` 返回 −9。匹配时从 `0xFFF789BA` 继续，调用 CMD5。判断 CMD8 成功应检查 CMD5，单看后续有命令会误判。
+
+### P2：SDHI 控制器、DMAC2 传输与镜像挂载实测（1.27）
+
+已在 [sdhi.py](../../emu/hardware/onchip/sdhi.py) 实现片内 SDHI（`0x0008AC00..0x0008ADFF`）、SD 2.0 SDHC 虚拟卡状态机及 DMAC 通道 2（`0x00082080`，ICU 向量 44/122），并接入 [session.py](../../emu/runtime/session.py)、[snapshot.py](../../emu/runtime/snapshot.py) 与 [ui_server.py](../../emu/ui_server.py)（`--sd` 参数）：
+
+- **数据搬运与时序**：固件读写扇区时将 `DMA_MODE`（`+0x1B0`）置 `0x02`，由 DMAC2 以块模式搬运 `BUF0`（`+0x60`）。`SdhiController` 在 `tick()` 边界推进 DMA，确保固件轮询 `SD_INFO2`（`RXRDY`/`TXRQ`）时能先观测到状态位再完成搬运。
+- **分区与格式边界**：
+  - 有效 FAT32 需要 `>= 65,525` 个簇（LBA 2048 起始、`spc=1` 下至少 34 MiB）；FAT16 需 `4,085..65,524` 个簇。
+  - 设备菜单 `SD CARD → Format`（`0xFFF77240`）会先经 `0xFFEF14B9` 检查 LBA 0 的 `0x55AA` 签名，全零镜像会在 `0xFFF77354` 中止；带最小 MBR 的镜像中，`<= 64 MiB` 会被固件格式化为不可挂载的 FAT12（`0x4F9CB/0x4F9CC = 2002`），`>= 128 MiB` 会格式化为 FAT16（`0x06`）并立即完成挂载（`4004`）。
+  - [sd_image.py](../../tools/analysis/sd_image.py) 提供 `--fs {auto,fat16,fat32,unformatted}`（默认 `auto`、`--size-mb 128`），在构造与 CLI 层拦截不可用的格式/容量组合。
+- **落盘与网页文件访问**：
+  - `SdCard.write_sector()` 在固件 `CMD24`/`CMD25` 写扇区时即时写回 `--sd` 镜像文件；[fatfs.py](../../emu/utils/fatfs.py) 与 [StoragePanel.vue](../../emu/web/src/components/StoragePanel.vue) 提供独立的“SD 卡文件”标签页，支持 FAT16/FAT32 目录浏览、下载、8.3 短文件名上传与删除（操作后即时同步写回镜像文件）。
+  - 已在 [test_sdhi.py](../../tests/test_sdhi.py) 覆盖无卡超时、初始化与 DMAC2 扇区读写、格式/容量校验、HTTP 文件接口落盘与快照往返。
+
+```sh
+# 生成 128 MiB 镜像（支持直接挂载及设备内 Format）
+uv run --locked python -m tools.analysis.sd_image build/127/sd-status/sd-128m.img --size-mb 128
+# 运行模拟器
+uv run --locked --isolated --python pypy3.11 id52-emu --dir build/127 --sd build/127/sd-status/sd-128m.img
+# 运行 SDHI 单测
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_sdhi tests.test_snapshot
+```
 
 ## 模型边界
 

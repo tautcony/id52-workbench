@@ -25,6 +25,7 @@ from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash, extract_dsp_version
 from emu.hardware.board.subcpu import POWER_PRESETS, SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
+from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.gpio import PORT3, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.system import SystemController
@@ -89,6 +90,7 @@ class EmuSession:
         diagnostics: bool = False,
         snapshot: bytes | Path | str | None = None,
         verify_rom: bool = True,
+        sd_image: bytearray | None = None,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
@@ -96,9 +98,12 @@ class EmuSession:
         self.dsp_rom: bytes = b"" if dsp_rom is None else bytes(dsp_rom)
         # Accept the former mode parameter for callers of the original API.
         self.legacy_hle = False
+        # Card images are modified in place by firmware writes; None = no card.
+        self.sd_image = sd_image
         self.diagnostics = diagnostics
         self.firmware_warning = None
         self._eeprom_path: Path | None = None
+        self._sd_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
@@ -128,6 +133,16 @@ class EmuSession:
         self._eeprom_path = value
         if hasattr(self, "eeprom_dev"):
             self.eeprom_dev.eeprom_path = value
+
+    @property
+    def sd_path(self) -> Path | None:
+        return self._sd_path
+
+    @sd_path.setter
+    def sd_path(self, value: Path | None) -> None:
+        self._sd_path = value
+        if hasattr(self, "sdhi") and self.sdhi.card is not None:
+            self.sdhi.card.path = value
 
     @property
     def eeprom_writes(self) -> int:
@@ -171,6 +186,10 @@ class EmuSession:
         self.dsp.install(self.mem, self.gpio, self.icu)
         self.adc = S12AdController()
         self.adc.install(self.mem)
+        self.sdhi = SdhiController(
+            None if self.sd_image is None else SdCard(self.sd_image, path=self._sd_path)
+        )
+        self.sdhi.install(self.mem, self.icu)
 
         previous = getattr(self, "subcpu", None)
         self.subcpu = SubCpuDevice()
@@ -377,6 +396,7 @@ class EmuSession:
             self.ticks += 1
             self.mem.current_tick = self.ticks
             self.rtc.advance(self.ticks)
+            self.sdhi.tick()
             self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break

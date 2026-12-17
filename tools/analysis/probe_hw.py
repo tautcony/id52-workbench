@@ -65,7 +65,9 @@ def rom_path(fw: str) -> Path:
     return Path("build") / fw / "component1.bin"
 
 
-def create_session(fw: str, eeprom_path: str, boot_ticks: int, *, diagnostics: bool = False) -> EmuSession:
+def create_session(
+    fw: str, eeprom_path: str, boot_ticks: int, *, diagnostics: bool = False, sd_image: bytearray | None = None
+) -> EmuSession:
     """Create and advance an EmuSession to the target boot tick."""
     base = Path("build") / fw
     dsp = base / "component3.bin"
@@ -75,6 +77,7 @@ def create_session(fw: str, eeprom_path: str, boot_ticks: int, *, diagnostics: b
         dsp_rom=dsp.read_bytes() if dsp.exists() else b"",
         diagnostics=diagnostics,
         eeprom=load_eeprom_file(Path(eeprom_path)),
+        sd_image=sd_image,
     )
     if boot_ticks > 0:
         session._advance_ticks(boot_ticks)
