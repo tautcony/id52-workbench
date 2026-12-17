@@ -1380,7 +1380,7 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(self.mem.read_u32(self.base + 0x100), 0)
         self.assertEqual(self.mem.invalid_accesses, [("r", self.base + 0x100, 4, 0)])
 
-        strict = MemoryBus(b"", strict_devices=True)
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
         strict.bind_register(strict.MMIO_BASE, 2, lambda: 0x1234, lambda value: None)
         with self.assertRaises(MemoryErrorTrap):
             strict.read_u32(strict.MMIO_BASE)
@@ -1397,13 +1397,13 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(mem.read_u16(mem.DISPLAY_IO_BASE + 2), 0x1234)
         self.assertEqual(mem.unmapped_accesses, [])
 
-        strict = MemoryBus(b"", strict_devices=True)
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
         strict.bind_region(strict.DISPLAY_IO_BASE, 0x10, write=lambda a, s, v: None)
         with self.assertRaises(MemoryErrorTrap):
             strict.write_u32(strict.DISPLAY_IO_BASE + 14, 0x12345678)
 
     def test_unimplemented_mmio_stats_and_strict_device_mode(self):
-        mem = MemoryBus(b"")
+        mem = MemoryBus(b"", diagnostics=True)
         mem.now_ms = lambda: 0
         mem.current_pc = 0xFFE96E41
         for _ in range(3):
@@ -1427,13 +1427,13 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertNotIn(0x0008003C, mem.unimplemented_mmio)
         self.assertEqual(mem.mmio_stats[0x0008003C].reads, 1)
 
-        strict = MemoryBus(b"", strict_devices=True)
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
         with self.assertRaises(MemoryErrorTrap):
             strict.read_u8(0x0008C050)
         self.assertIn(0x0008C050, strict.unimplemented_mmio)
 
     def test_poll_warning_requires_two_windows_same_value_and_rate_limits(self):
-        mem = MemoryBus(b"")
+        mem = MemoryBus(b"", diagnostics=True)
         now = [0]
         mem.now_ms = lambda: now[0]
         logs = []
@@ -1461,7 +1461,7 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(len(logs), 1)  # same site suppressed for 1 s
 
     def test_poll_warning_alternating_sites_and_progress_reset(self):
-        mem = MemoryBus(b"")
+        mem = MemoryBus(b"", diagnostics=True)
         now = [0]
         mem.now_ms = lambda: now[0]
         logs = []
@@ -1484,7 +1484,7 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertIn("pc=0xFFE96E45", logs[1])
 
         # Any MMIO write is transaction progress and restarts the window.
-        fresh = MemoryBus(b"")
+        fresh = MemoryBus(b"", diagnostics=True)
         clock = [0]
         fresh.now_ms = lambda: clock[0]
         fresh_logs = []
@@ -1500,7 +1500,7 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(fresh_logs, [])
 
         # Changing read value or short waits must not warn.
-        toggling = MemoryBus(b"")
+        toggling = MemoryBus(b"", diagnostics=True)
         tick = [0]
         toggling.now_ms = lambda: tick[0]
         tog_logs = []
@@ -1584,7 +1584,7 @@ class HardwareDiagnosticsTests(unittest.TestCase):
         with patch.object(EmuSession, "_run_steps"):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
-                hardware = EmuSession(bytes(rom), b"")
+                hardware = EmuSession(bytes(rom), b"", diagnostics=True)
 
         self.assertEqual(stderr.getvalue(), "")
         self.assertEqual(hardware.hooks._hooks, {})

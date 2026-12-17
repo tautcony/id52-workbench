@@ -142,6 +142,7 @@ class EmuSession:
         eeprom: bytes = b"",
         dsp_rom: bytes | None = None,
         legacy_hle: bool = False,
+        diagnostics: bool = False,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
@@ -149,6 +150,7 @@ class EmuSession:
         self.dsp_rom: bytes = b"" if dsp_rom is None else bytes(dsp_rom)
         # Accept the former mode parameter for callers of the original API.
         self.legacy_hle = False
+        self.diagnostics = diagnostics
         self.firmware_warning = None
         self._eeprom_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:
@@ -190,7 +192,7 @@ class EmuSession:
             cpu.request_reschedule()
 
     def _reset(self) -> None:
-        self.mem = MemoryBus(self.rom, self.ext_flash)
+        self.mem = MemoryBus(self.rom, self.ext_flash, diagnostics=self.diagnostics)
         self.mem.current_tick = self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
