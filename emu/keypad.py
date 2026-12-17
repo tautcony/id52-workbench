@@ -10,7 +10,7 @@ if TYPE_CHECKING:
     from .subcpu import SubCpuDevice
 
 # Side keys on PORT3 (active-LOW external inputs, idle HIGH = 1).
-PIN_PTT = 1   # PORT3.bit1 (0x02)
+PIN_POWER = 1   # PORT3.bit1 (0x02)
 PIN_SQL = 5   # PORT3.bit5 (0x20)
 
 # 16-bit serial shift register pins for front-panel row scan.
@@ -28,8 +28,8 @@ SIDE_KEYS: dict[str, int] = {
     "K0_1": PIN_SQL,
     "SQL": PIN_SQL,
     "MONI": PIN_SQL,
-    "K0_8": PIN_PTT,
-    "PTT": PIN_PTT,
+    "K0_8": PIN_POWER,
+    "POWER": PIN_POWER,
 }
 
 # Active-LOW latch bits 4..1 select rows 1..4, respectively.
@@ -68,7 +68,7 @@ MATRIX_KEYS: dict[str, tuple[int, int]] = {
     "MAIN_DUAL": (ROW4_BIT, COL2_BIT),
 }
 
-ALL_KEY_NAMES: frozenset[str] = frozenset(SIDE_KEYS) | frozenset(MATRIX_KEYS)
+ALL_KEY_NAMES: frozenset[str] = frozenset(SIDE_KEYS) | frozenset(MATRIX_KEYS) | {"PTT"}
 
 
 class KeypadMatrix:
@@ -86,7 +86,7 @@ class KeypadMatrix:
         self._gpio = gpio
         self._subcpu = subcpu
 
-        gpio.set_default_pull(PORT3, (1 << PIN_PTT) | (1 << PIN_SQL), high=True)
+        gpio.set_default_pull(PORT3, (1 << PIN_POWER) | (1 << PIN_SQL), high=True)
         gpio.watch_pin(PORTC, PIN_SR_CLK, self._on_sr_clk)
         gpio.watch_pin(PORTJ, PIN_SR_LATCH, self._on_sr_latch)
 
@@ -149,11 +149,12 @@ class KeypadMatrix:
     def _sync_outputs(self) -> None:
         if self._gpio is not None:
             sql_pressed = any(SIDE_KEYS.get(k) == PIN_SQL for k in self.pressed_keys)
-            ptt_pressed = any(SIDE_KEYS.get(k) == PIN_PTT for k in self.pressed_keys)
+            power_pressed = any(SIDE_KEYS.get(k) == PIN_POWER for k in self.pressed_keys)
             self._gpio.set_external_input(PORT3, PIN_SQL, 0 if sql_pressed else 1)
-            self._gpio.set_external_input(PORT3, PIN_PTT, 0 if ptt_pressed else 1)
+            self._gpio.set_external_input(PORT3, PIN_POWER, 0 if power_pressed else 1)
         self._sync_subcpu()
 
     def _sync_subcpu(self) -> None:
         if self._subcpu is not None:
             self._subcpu.key_columns = self.active_columns()
+            self._subcpu.ptt_pressed = "PTT" in self.pressed_keys

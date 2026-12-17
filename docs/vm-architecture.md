@@ -54,7 +54,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
    ▼
 5. 显示初始化与开机按键注入
       ├─ 0x06000000 并行总线发送 ST7796S 初始化序列并开屏 (DISPON)
-      ├─ ICU 向量 164 第 200..349 次投递期间，_sync_keypad() 自动注入 K1_4 开机脉冲
+      ├─ 按键队列按 guest tick 更新，冷启动不注入 MENU
       └─ 进入待机界面，等待用户按键/旋钮事件
 ```
 
@@ -106,7 +106,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 |---|---|---|---|
 | **ScifaSpiFlash** | [spiflash.py](../emu/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 256 KiB JEDEC SPI NOR Flash（挂载 `component3.bin`），响应 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
 | **DspSerial** | [dsp.py](../emu/dsp.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) + `ICU.IR[60]` | 复位时拉高 `PORT3.4` 提示有启动帧；当 `CS#` 为低且固件写 `TDR` 时，按字节返回 23 字节 DSP 启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`。 |
-| **KeypadMatrix** | [keypad.py](../emu/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`PTT`/`SQL` 侧键直接驱动 `PORT3.1`/`PORT3.5`。 |
+| **KeypadMatrix** | [keypad.py](../emu/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`PTT` 经 Sub-CPU 状态帧偏移 51 的 bit0 低有效传递，`POWER`/`SQL` 直接驱动 `PORT3.1`/`PORT3.5`。 |
 | **S12AdController** | [adc.py](../emu/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |
 | **AudioSink** | [audio.py](../emu/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | 两条独立路径：**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
 

@@ -659,6 +659,7 @@ def apply_snapshot(
     # Apply KeypadMatrix.
     keypad = session.keypad
     keypad.pressed_keys = {str(k) for k in kp_d["pressed_keys"]}
+    subcpu.ptt_pressed = "PTT" in keypad.pressed_keys
     keypad._shift_reg = int(kp_d["shift_reg"])
     keypad._latched_rows = int(kp_d["latched_rows"])
 

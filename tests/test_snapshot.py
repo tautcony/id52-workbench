@@ -41,6 +41,17 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(EmuSession, "_run_steps"):
             return EmuSession(rom or _make_rom(), ext, dsp_rom=dsp)
 
+    def test_ptt_roundtrip(self):
+        session = self._new_session()
+        session._set_key("PTT")
+        state = session.save_snapshot()
+        session._set_key(None)
+        self.assertEqual(session.subcpu.build_status_payload()[51], 1)
+        session.load_snapshot(state)
+        self.assertEqual(session.subcpu.build_status_payload()[51], 0)
+        session._set_key(None)
+        self.assertEqual(session.subcpu.build_status_payload()[51], 1)
+
     def test_full_state_roundtrip_file_and_bytes(self):
         session = self._new_session(ext=b"EXTFLASH" * 16, dsp=b"\x00" * 0x40000)
 

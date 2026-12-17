@@ -41,9 +41,10 @@
 - 复位时拉高 `PORT3.4` 通知主控读取启动帧；当 `CS#` 为低且固件写入 `TDR` 时，按字节返回 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`；帧发送完毕后拉低 `PORT3.4`。
 
 ### 2.3 按键矩阵、侧键与 S12AD0/1（`emu/keypad.py`, `emu/adc.py`）
-- **侧键**：`PORT3.PIDR`（`0x8C043`）bit5 = `SQL`/`MONI`、bit1 = `PTT`（低有效）。
+- **侧键**：`PORT3.PIDR`（`0x8C043`）bit5 = `SQL`/`MONI`、bit1 = `POWER`（低有效）。[PTT](side-keys.md) 使用 Sub-CPU `payload[51].bit0`，低有效。
 - **前面板按键矩阵**：`PORTC.PODR`（`0x8C02C`）16-bit 移位寄存器 + `PORTJ.PODR`（`0x8C032`）bit3 锁存输出行选，列输入经 `SubCpuDevice` 状态帧 `payload[50]`（`0x4B24C`）低有效位回传。
-- **ADC**：`S12AD0`（`0x00089000..0x0008907F`）与 `S12AD1`（`0x00089100..0x0008917F`）实现 `ADCSR.ADST` 触发即清零与 12-bit 通道读数。
+- **ADC**：`S12AD0`（`0x00089000..0x0008907F`）与 `S12AD1`（`0x00089100..0x0008917F`）实现 `ADCSR.ADST` 触发即清零与 12-bit 通道读数。`1.27` 主循环轮询 `S12AD0` `ch6` 与 `ch7`；将 `ch6`/`ch7` 设为 `0x600` 分别影响上、下频段的条形表（不影响电池图标，也不触发 `P-PTT`）。
+- **可复用探测**：GPIO / Sub-CPU / ADC 端口扫描与主循环 IO 追踪见 `python -m tools.analysis.probe_hw`（[侧键验证](side-keys.md)）。
 
 ### 2.4 纯硬件语音与提示音（`emu/audio.py`）
 - **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲抽取 16-bit 音频帧并输出至前端 Web Audio。

@@ -14,7 +14,7 @@ sys.path.insert(0, str(ROOT))
 
 from emu import HookManager, MemoryBus, RxCpu
 from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from emu.keypad import COL2_BIT, ROW1_BIT
+from emu.keypad import ROW1_BIT
 from emu.memory import MemoryErrorTrap
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
@@ -73,7 +73,7 @@ class TestEmulatorCLI(unittest.TestCase):
         ):
             runtime.implementation.name = "cpython"
             ui_server.main(["--no-browser", "--rom", "rom.bin", "--dsp", "dsp.bin", "--ext", "ext.bin"])
-        session.assert_called_once_with(b"rom", b"flash", eeprom=b"", dsp_rom=b"dsp")
+        session.assert_called_once_with(b"rom", b"flash", eeprom=b"", dsp_rom=b"dsp", snapshot=None)
         session.return_value.handle_action.assert_not_called()
 
     def test_pypy_warmup_uses_disposable_session(self):
@@ -92,7 +92,10 @@ class TestEmulatorCLI(unittest.TestCase):
         ):
             runtime.implementation.name = "pypy"
             ui_server.main(["--no-browser", "--eeprom", "test.bin", "--rom", "rom.bin", "--dsp", "dsp.bin", "--ext", "ext.bin"])
-        self.assertEqual(session.call_args_list, [call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp")] * 2)
+        self.assertEqual(session.call_args_list, [
+            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp"),
+            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None),
+        ])
         self.assertNotIn("eeprom_path", vars(warm))
         self.assertEqual(live.eeprom_path, Path("test.bin"))
         warm.handle_action.assert_called_once_with({"type": "tick", "count": 600})
@@ -1256,7 +1259,7 @@ class TickDeliveryTests(unittest.TestCase):
         self.assertEqual(session.icu.delivered[164], 1)
         self.assertEqual(cpu.r[1], 1)
 
-    def test_startup_key_matrix_tracks_delivered_tick_boundaries(self):
+    def test_startup_leaves_menu_released(self):
         code = _word_swap(bytes.fromhex("0303 2efe 7f95 0303"))
         with patch.object(EmuSession, "_run_steps"):
             session = EmuSession(code, b"")
@@ -1268,15 +1271,15 @@ class TickDeliveryTests(unittest.TestCase):
         session.mem.write_u8(0x00087200 + (164 >> 3), 1 << (164 & 7))
         session.mem.write_u8(0x00087300 + 164, 1)
 
-        expected_columns = {199: 0xFF, 200: 0xFF ^ COL2_BIT, 349: 0xFF ^ COL2_BIT, 350: 0xFF}
+        boundary_ticks = (199, 200, 349, 350)
         for delivered in range(1, 351):
             session.icu.raise_irq(164)
             session._run_steps(5)
-            if delivered in expected_columns:
+            if delivered in boundary_ticks:
                 with self.subTest(delivered=delivered):
                     self.assertEqual(session.icu.delivered[164], delivered)
                     self.assertEqual(session.keypad.active_columns(0xFFFF ^ ROW1_BIT),
-                                     expected_columns[delivered])
+                                     0xFF)
 
     def test_timer_wakes_wait_with_rtos_masked(self):
         with patch.object(EmuSession, "_run_steps"):

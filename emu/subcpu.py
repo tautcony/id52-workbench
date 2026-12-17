@@ -71,6 +71,7 @@ class SubCpuDevice:
         self.connected: bool = connected
         self.encoders: list[int] = [0, 0]
         self.key_columns: int = 0xFF
+        self.ptt_pressed = False
 
         # Diagnostic counters.
         self.tx_frames: int = 0
@@ -139,7 +140,7 @@ class SubCpuDevice:
         buf[49] = self.encoders[1] & 0xFF
         buf[50] = self.key_columns & 0xFF  # active-LOW key-matrix columns (bits 0..4 idle HIGH)
         # Input status bit 0 is active low. Bits 1 and 2 are active high.
-        buf[INPUT_STATUS_OFFSET] = 0x01
+        buf[INPUT_STATUS_OFFSET] = 0 if self.ptt_pressed else 0x01
         # Firmware reads bit 3 for the main receiver and bit 2 for the secondary receiver.
         buf[PLL_LOCK_OFFSET] = PLL_LOCK_BITS
         return bytes(buf)
