@@ -97,7 +97,7 @@ def image_from_elf(path: Path, index: int, expected_size: int, base_addr: int | 
 def diff_ranges(old: bytes, new: bytes, limit: int = 6) -> list[str]:
     if len(old) != len(new):
         return [f"长度 {len(old)} -> {len(new)}"]
-    spans, start, prev = [], None, None
+    spans, start, prev = [], None, 0
     for i, (a, b) in enumerate(zip(old, new)):
         if a != b:
             if start is None:
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
     src = Path(args.src)
 
     images, details, preserved = [], [], []
-    for index, (name, old_image) in enumerate(base_images):
+    for index, (_name, old_image) in enumerate(base_images):
         elf_path = src / f"component{index + 1}.elf"
         bin_path = src / f"component{index + 1}.bin"
         expected = len(old_image)

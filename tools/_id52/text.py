@@ -190,7 +190,7 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     canvas = Image.new("L", (cw_px, ch_px), 0)
     ImageDraw.Draw(canvas).text((ox, oy), char, font=font, fill=255, anchor="la", stroke_width=sw)
     image = canvas.crop((crop_left, crop_top, crop_left + box_w, crop_top + box_h)).resize(
-        (width, height), Image.LANCZOS)
+        (width, height), Image.Resampling.LANCZOS)
 
     bits = 2 if pixel_format == "gray2" else 4
     levels = (1 << bits) - 1
@@ -198,7 +198,9 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     values = []
     for y in range(height):
         for x in range(width):
-            alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
+            px = image.getpixel((x, y))
+            assert isinstance(px, int | float)
+            alpha = min(1.0, max(0.0, (px / 255 - low) / span))
             values.append(levels - min(levels, max(0, round(alpha * levels))))
     rows = [values[y * width:(y + 1) * width] for y in range(height)]
     packed = _pack_rows(rows, width, bits)

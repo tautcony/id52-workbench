@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from emu.core.cpu import RxCpu
-from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.core.memory import MemoryBus
+from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 
@@ -101,7 +102,7 @@ def diff_ram(
 
 def run_probe_from_snapshot(
     session: EmuSession,
-    state: dict[str, Any],
+    state: bytes | bytearray | Path | str,
     label: str,
     action: Callable[[EmuSession], None],
     ranges: list[tuple[int, int]],

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable
+from collections.abc import Callable
 
 from emu.core.cpu import PSW_I
 from emu.core.memory import MemoryBus

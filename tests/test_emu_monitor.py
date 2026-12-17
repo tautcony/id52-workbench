@@ -77,8 +77,10 @@ class MonitorTests(unittest.TestCase):
 
     def test_mcp_stdio(self):
         import sys
+
         from mcp import ClientSession, StdioServerParameters
         from mcp.client.stdio import stdio_client
+        from mcp.types import ImageContent
 
         async def exercise():
             params = StdioServerParameters(command=sys.executable, args=[
@@ -91,10 +93,13 @@ class MonitorTests(unittest.TestCase):
                     self.assertFalse(response.isError)
                     self.assertEqual(self.session.subcpu.external_mv, 13100)
                     limit = await client.call_tool("set_realtime", {"enabled": False})
+                    assert limit.structuredContent is not None
                     self.assertFalse(limit.structuredContent["realtime"])
                     image = await client.call_tool("screen", {})
+                    assert isinstance(image.content[0], ImageContent)
                     self.assertEqual(base64.b64decode(image.content[0].data), self.session.frame_png())
                     info = await client.call_tool("inspect_device", {"device": "cpu"})
+                    assert info.structuredContent is not None
                     self.assertEqual(info.structuredContent["cpu"]["psw"], self.session.cpu.psw)
                     invalid = await client.call_tool("read_memory", {"address": "0x87000"})
                     self.assertTrue(invalid.isError)

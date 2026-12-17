@@ -1,16 +1,15 @@
 """Exercise the original firmware through the hardware-mode session."""
 
 import ast
+import os
+import unittest
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime
 from hashlib import sha256
-import os
 from pathlib import Path
-import unittest
 from unittest.mock import patch
 
-from emu.runtime.session import EmuSession, FB_STRIDE, MAX_TICK_BATCH
-
+from emu.runtime.session import FB_STRIDE, MAX_TICK_BATCH, EmuSession
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT_SAMPLE_TICKS = (6900, 7000)

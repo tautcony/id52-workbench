@@ -14,12 +14,12 @@ sys.path.insert(0, str(ROOT))
 
 from emu import HookManager, MemoryBus, RxCpu
 from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from emu.hardware.board.keypad import ROW1_BIT
 from emu.core.memory import MemoryErrorTrap
+from emu.hardware.board.keypad import KS1_BIT
+from emu.hardware.board.rtc import CalendarClock
+from emu.runtime.session import EmuSession
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
-from emu.runtime.session import EmuSession
-from emu.hardware.board.rtc import CalendarClock
 
 
 class CalendarClockTests(unittest.TestCase):
@@ -134,7 +134,7 @@ class TestRxFastPaths(unittest.TestCase):
             self.assertEqual(cpu.steps, offset // 2)
             cpu = self.cpu()
             calls = []
-            cpu.hooks.register(self.POLL + offset, lambda c, m: calls.append(c.steps) or False)
+            cpu.hooks.register(self.POLL + offset, lambda c, m, log=calls: log.append(c.steps) or False)
             cpu.run(9)
             self.assertEqual(calls, [offset // 2 + i for i in (0, 3, 6)])
 
@@ -515,7 +515,7 @@ class TestRxEmuCore(unittest.TestCase):
         image = bytearray(b"\xff" * 0x40000)
         image[0x3E4C0:0x3E4C4] = b"TEST"
         image[0x3F943] = 0
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image, dsp_rom=dsp_rom)
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=bytes(image), dsp_rom=dsp_rom)
         session._run_steps(350_000)
         for addr in (0x44490, 0x44976, 0x4B524):
             self.assertEqual(session.mem.read_bytes(addr, 4), b"TEST")
@@ -853,9 +853,9 @@ class TestRxDecodeFixes(unittest.TestCase):
                 cpu.r[1:3] = [mem.MMIO_BASE, 11]
                 cpu.psw = PSW_Z
                 calls = []
-                mem.mmio_reads[mem.MMIO_BASE] = lambda a, n: calls.append(("extra", n)) or 0
-                mem.mmio_reads[mem.MMIO_BASE + 3] = lambda a, n: calls.append(("r", n)) or 9
-                mem.mmio_writes[mem.MMIO_BASE + 3] = lambda a, n, v: calls.append(("w", n, v))
+                mem.mmio_reads[mem.MMIO_BASE] = lambda a, n, log=calls: log.append(("extra", n)) or 0
+                mem.mmio_reads[mem.MMIO_BASE + 3] = lambda a, n, log=calls: log.append(("r", n)) or 9
+                mem.mmio_writes[mem.MMIO_BASE + 3] = lambda a, n, v, log=calls: log.append(("w", n, v))
                 cpu.step()
                 self.assertEqual(calls, expected)
                 self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
@@ -1151,7 +1151,7 @@ class DiagnosticsTests(unittest.TestCase):
                 rom = bytearray(0x200000)
                 rom[:8] = firmware.encode("ascii")
                 rom[0x1C:0x28] = f"DX3867 {rx}".encode("ascii")
-                diagnostics = image_diagnostics(rom)
+                diagnostics = image_diagnostics(bytes(rom))
                 self.assertTrue(diagnostics["valid"])
                 self.assertEqual(diagnostics["firmware"], firmware)
                 self.assertEqual(diagnostics["rx"], rx)
@@ -1278,7 +1278,7 @@ class TickDeliveryTests(unittest.TestCase):
             if delivered in boundary_ticks:
                 with self.subTest(delivered=delivered):
                     self.assertEqual(session.icu.delivered[164], delivered)
-                    self.assertEqual(session.keypad.active_columns(0xFFFF ^ ROW1_BIT),
+                    self.assertEqual(session.keypad.active_columns(0xFFFF ^ KS1_BIT),
                                      0xFF)
 
     def test_timer_wakes_wait_with_rtos_masked(self):

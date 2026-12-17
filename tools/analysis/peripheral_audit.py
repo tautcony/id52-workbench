@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from argparse import Namespace
+from typing import Any
 
 from emu.core.memory import MemoryBus
 from emu.runtime.session import EmuSession
@@ -50,7 +51,7 @@ def run_audit(session: EmuSession, args: Namespace) -> None:
     if args.include_boot:
         windows.append(report(session.mem, "boot"))
     state = session.save_snapshot() if args.key else None
-    idle = None
+    idle: dict[int, dict[str, Any]] | None = None
     for key in [None, *args.key]:
         if state is not None:
             session.load_snapshot(state)
@@ -62,7 +63,7 @@ def run_audit(session: EmuSession, args: Namespace) -> None:
         windows.append(window)
         if key is None:
             idle = {r["address"]: r for r in window["rows"]}
-        else:
+        elif idle is not None:
             window["idle_only"] = sorted(idle.keys() - {r["address"] for r in window["rows"]})
 
     if args.json:

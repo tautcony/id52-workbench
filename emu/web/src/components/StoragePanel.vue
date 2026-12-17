@@ -47,7 +47,7 @@ const fileInput = ref<HTMLInputElement | null>(null)
 
 const sdRows = computed<Record<string, string>>(() => {
   const sd = state.value?.devices.sd
-  if (!sd) return { SD卡: '未插入' }
+  if (!sd) return { SD卡: '未插入' } as Record<string, string>
   const mib = (sd.size_bytes / (1024 * 1024)).toFixed(sd.size_bytes % (1024 * 1024) === 0 ? 0 : 1)
   return {
     SD卡: '已插入',

@@ -59,9 +59,11 @@ class P1RenderInputTests(unittest.TestCase):
             while index < len(raw):
                 code, used = zh.decode_next(raw, index)
                 self.assertIsNotNone(code)
+                assert code is not None
                 self.assertGreater(used, 0)
                 glyph = core.glyph_of(font, c4, code)
                 self.assertIsNotNone(glyph)
+                assert glyph is not None
                 advance = glyph["advance"]
                 if not glyph["empty"]:
                     width = max(0, min(advance, budget - (cursor - origin_x)))
@@ -82,8 +84,10 @@ class P1RenderInputTests(unittest.TestCase):
         title_raw = c1[entries[0]["slot_offset"]:
                        entries[0]["slot_offset"] + entries[0]["slot_size"]].split(b"\0", 1)[0]
         first_title_code, _ = zh.decode_next(title_raw, 0)
+        assert first_title_code is not None
         first_title_glyph = core.glyph_of(fonts[zh.TITLE_FONT], c4, first_title_code)
         self.assertIsNotNone(first_title_glyph)
+        assert first_title_glyph is not None
         self.assertEqual(next(spec[4] for spec in actual_specs
                               if spec[0] == first_title_glyph["offset"]),
                          zh.TITLE_Y + first_title_glyph["top"])

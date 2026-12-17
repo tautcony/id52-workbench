@@ -19,7 +19,7 @@ const visibleIrqs = computed(() => {
       <h2>中断与定时器</h2>
       <label class="legend" style="display: flex; align-items: center; gap: 6px; cursor: pointer">
         仅已使能
-        <n-switch size="small" v-model:value="enabledOnly" />
+        <n-switch v-model:value="enabledOnly" size="small" />
       </label>
     </div>
     <div v-if="visibleIrqs.length" class="scroll" style="margin-top: 10px">

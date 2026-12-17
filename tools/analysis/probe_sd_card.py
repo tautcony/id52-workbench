@@ -70,6 +70,7 @@ class TraceBus(MemoryBus):
 def baseline():
     s = create_session("127", "52_eeprom.bin", 6500)
     mem = s.mem
+    assert isinstance(mem, TraceBus)
 
     def press(key, ticks):
         s.handle_action({"type": "key", "key": key, "ticks": 100})
@@ -131,7 +132,9 @@ class CommandProbe:
 def controller(cd, ready, complete_first=False, response=None):
     s = create_session("127", "52_eeprom.bin", 0)
     mem = s.mem
+    assert isinstance(mem, TraceBus)
     mem.phase = f"cd={cd:#x},ready={ready:#x}"
+    probe: CommandProbe | None = None
     if complete_first:
         mem.phase += ",complete-first" if response is None else f",cmd8={response:#x}"
         probe = CommandProbe(mem, cd, response)
@@ -140,9 +143,10 @@ def controller(cd, ready, complete_first=False, response=None):
     mem.bind_register(0x8AC3C, 4, lambda: ready)
     s._advance_ticks(1500)
     mem.report()
-    if complete_first:
+    if probe is not None:
         print(mem.phase, "commands", " ".join(f"{cmd:#x}({arg:#x})" for cmd, arg in probe.commands))
         return probe.commands, mem.events
+    return [], mem.events
 
 
 def verify_cmd8():

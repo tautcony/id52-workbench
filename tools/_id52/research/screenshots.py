@@ -85,7 +85,8 @@ def read_rgb_png_bytes(data: bytes, *, source: str = "rendered image") -> tuple[
 
 def pixel(rows: list[bytes], width: int, x: int, y: int) -> tuple[int, int, int]:
     start = x * 3
-    return tuple(rows[y][start:start + 3])
+    row = rows[y]
+    return (row[start], row[start + 1], row[start + 2])
 
 
 def _rect(box: list[int] | tuple[int, int, int, int]) -> tuple[int, int, int, int]:
@@ -135,7 +136,7 @@ def pdf_rgb565_export(pixel_rgb: tuple[int, int, int]) -> tuple[int, int, int]:
 
 def pdf_export_rows(rows: list[bytes]) -> list[bytes]:
     return [bytes(channel for x in range(0, len(row), 3)
-                  for channel in pdf_rgb565_export(tuple(row[x:x + 3])))
+                  for channel in pdf_rgb565_export((row[x], row[x + 1], row[x + 2])))
             for row in rows]
 
 
@@ -390,11 +391,11 @@ def _render_display_languages(c1: bytes, c4: bytes, fonts: list[dict], spec: dic
     page = proto.resolve_spec(proto.load_spec(DISPLAY_SPEC), c1)
     output = {}
     for language in ("en", "jp", "zh"):
-        def encode_entry(entry):
-            if language == "en":
+        def encode_entry(entry, lang=language):
+            if lang == "en":
                 raw = entry["en_text"].encode("ascii")
                 return code_values(raw)
-            if language == "jp":
+            if lang == "jp":
                 raw = entry["jp_bytes"]
                 if entry.get("icon_prefix"):
                     raw = raw[entry["icon_prefix"]:]
@@ -439,6 +440,8 @@ def _nontext_diff_counts(images: dict[str, tuple[int, int, list[bytes]]],
                 continue
             if not glyph.get("empty"):
                 raster = core.glyph_raster(font, c4, code)
+                if raster is None:
+                    continue
                 for dy, values in enumerate(raster):
                     py = origin_y + glyph["top"] + dy
                     if py < clip_y0 or py >= clip_y1 or py < 0 or py >= height:
@@ -508,9 +511,9 @@ def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFE
     for index, rect in enumerate(screen["row_rects"], start=1):
         boxes[f"row_{index}"] = _rect(rect)
     arrow_boxes = [_rect(box) for box in screen["right_chevron_rects_approx"]]
-    boxes["arrows_combined"] = None
+    typed_boxes: dict[str, tuple[int, int, int, int] | None] = {**boxes, "arrows_combined": None}
     metrics = {name: region_metrics(ref_rows, render_rows, ref_w, box)
-               for name, box in boxes.items() if box is not None}
+               for name, box in typed_boxes.items() if box is not None}
     arrows = [region_metrics(ref_rows, render_rows, ref_w, box) for box in arrow_boxes]
     metrics["arrows"] = {
         "regions": arrows,

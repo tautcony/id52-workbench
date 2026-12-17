@@ -5,28 +5,18 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from emu.hardware.onchip.adc import (
-    ADCSR_ADST_BIT,
-    ADDR_BASE_OFFSET,
-    DEFAULT_CHANNEL_VALUE,
-    S12AD0_BASE,
-    S12AD1_BASE,
-    S12AdController,
-)
-from emu.hardware.onchip.gpio import GpioController, PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ
-from emu.hardware.onchip.icu import Icu
+from emu.core.memory import MemoryBus
 from emu.hardware.board.keypad import (
-    KeypadMatrix,
     PIN_CK,
     PIN_DATA,
     PIN_LIOSTB,
     PIN_PWR_SW,
     PIN_SQL,
+    SUB_YOBI2_BIT,
     SUBRXD_BIT,
     SUBTXD_BIT,
-    SUB_YOBI2_BIT,
+    KeypadMatrix,
 )
-from emu.core.memory import MemoryBus
 from emu.hardware.board.spiflash import (
     DSP_VERSION_OFFSET_BACKUP,
     DSP_VERSION_OFFSET_PRIMARY,
@@ -39,6 +29,16 @@ from emu.hardware.board.spiflash import (
     extract_dsp_version,
 )
 from emu.hardware.board.subcpu import SubCpuDevice
+from emu.hardware.onchip.adc import (
+    ADCSR_ADST_BIT,
+    ADDR_BASE_OFFSET,
+    DEFAULT_CHANNEL_VALUE,
+    S12AD0_BASE,
+    S12AD1_BASE,
+    S12AdController,
+)
+from emu.hardware.onchip.gpio import PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ, GpioController
+from emu.hardware.onchip.icu import Icu
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 

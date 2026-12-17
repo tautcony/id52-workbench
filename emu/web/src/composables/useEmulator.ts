@@ -32,9 +32,15 @@ export function useEmulator() {
     useInputs(postAction, setNote, busy, running, toggleRun, tick, doReset)
   const { downloadSnapshot, uploadSnapshot } = useSnapshots(state, busy, setNote, cancelPress, flushAudio)
 
-  function apply(payload: Record<string, unknown>) {
+  function apply(payload: Record<string, unknown>): Promise<boolean> {
     setNote('')
-    void postAction(payload).catch(err => setNote(err.message, 'error'))
+    return postAction(payload).then(
+      () => true,
+      (err: Error) => {
+        setNote(err.message, 'error')
+        return false
+      },
+    )
   }
 
   function setNote(msg: string, type: 'error' | 'info' = 'info') {
@@ -183,6 +189,7 @@ export function useEmulator() {
     queuedKeyCount,
     note,
     noteType,
+    notify: setNote,
     refreshInterval,
     drawFps,
     autoRefresh,

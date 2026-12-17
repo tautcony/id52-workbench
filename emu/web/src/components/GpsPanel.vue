@@ -20,7 +20,8 @@ function updateGps(fields: Record<string, unknown>) {
 function sendNmea() {
   const text = nmeaInput.value.trim()
   if (!text) return
-  apply({ type: 'gps', nmea: text }).then(() => {
+  apply({ type: 'gps', nmea: text }).then((ok) => {
+    if (!ok) return
     nmeaInput.value = ''
     notify('已注入 NMEA 语句', 'info')
   })

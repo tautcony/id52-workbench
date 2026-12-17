@@ -6,7 +6,6 @@ import sys
 from . import build, catalog, dat, icf, pack, preview, rxdis, unpack, update
 from .research import pcode, screenshots
 
-
 COMMAND_GROUPS = {
     "主流程": {
         "build": (build.main, "构建全量中文固件"),

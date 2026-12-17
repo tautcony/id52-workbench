@@ -1,6 +1,7 @@
 """Run from repo root with PYTHONPATH=. uv run --locked --python pypy3.11 --isolated python tools/analysis/probe_vector144.py"""
 import argparse
 from pathlib import Path
+
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 
@@ -45,7 +46,7 @@ for t in range(5500):
         s.schedule_encoder({"encoder": "VOL", "delta": 1})
     prev = s.mem.read_u16(0x44F86)
     if t < args.start:
-        s._deliver_tick(s.rtos, 10_000)
+        s._deliver_tick(s.rtos, 10_000)  # pyright: ignore[reportAttributeAccessIssue]
         s.ticks += 1
     else:
         s._advance_ticks(1)
@@ -53,6 +54,6 @@ for t in range(5500):
         s.mem.write_u16(0x44F86, prev)
     if s.status.startswith("trap"):
         raise RuntimeError(s.status)
-print('vec144', s.timer.delivered, 'UI calls', len(visits), 'last', visits[-3:], 'PC', hex(s.cpu.pc))
+print('vec144', s.timer.delivered, 'UI calls', len(visits), 'last', visits[-3:], 'PC', hex(s.cpu.pc))  # pyright: ignore[reportAttributeAccessIssue]
 name = f'v144-session-{args.start}-{int(args.correct_store)}-{int(args.correct_boot_store)}-{int(args.freeze_vol)}'
 Path('build', name + '.png').write_bytes(s.render_png())

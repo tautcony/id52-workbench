@@ -21,15 +21,16 @@ import re
 import struct
 import sys
 import time
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from emu.core.cpu import PSW_C, PSW_I, PSW_O, PSW_S, PSW_Z, RxCpu, RxTrap
+from emu.core.cpu import PSW_I, PSW_Z, RxCpu, RxTrap
 from emu.core.memory import MemoryBus
 
 ROM_BASE = MemoryBus.ROM_BASE
@@ -55,7 +56,7 @@ class InsnCase:
     name: str
     category: str
     code: bytes
-    setup: Callable[[RxCpu, MemoryBus], None] | None = None
+    setup: Callable[[RxCpu, MemoryBus], Any] | None = None
     unroll: int = 64
     loop_tail: bytes | None = None  # None -> auto BRA.W back to ROM_BASE
     single_step_only: bool = False
@@ -533,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if sys.implementation.name == "pypy":
         try:
-            import pypyjit
+            import pypyjit  # pyright: ignore[reportMissingImports]
             pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
         except ImportError:
             pass

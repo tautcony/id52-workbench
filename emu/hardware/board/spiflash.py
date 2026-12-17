@@ -8,13 +8,9 @@ active-low ``CS#`` on ``PORT1.bit6``.
 from __future__ import annotations
 
 from collections import deque
-from typing import TYPE_CHECKING
 
-from emu.hardware.onchip.gpio import PORT1
-
-if TYPE_CHECKING:
-    from emu.core.memory import MemoryBus
-    from emu.hardware.onchip.gpio import GpioController
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.gpio import PORT1, GpioController
 
 SPI_FLASH_SIZE = 0x40000  # 256 KiB
 

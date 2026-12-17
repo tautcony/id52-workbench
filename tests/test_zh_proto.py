@@ -11,8 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import dat as core                    # noqa: E402
-from _id52 import preview as zh                 # noqa: E402
+from _id52 import dat as core  # noqa: E402
+from _id52 import preview as zh  # noqa: E402
 
 COMPONENTS = ROOT / "build" / "127"
 SPEC = ROOT / "wordlists" / "zh_cn_display.json"
@@ -220,6 +220,7 @@ class InjectionTests(unittest.TestCase):
                 font = fonts[index]
                 desc = zh.descriptor(font, self.patched, code)
                 self.assertIsNotNone(desc, f"{char} f{index}")
+                assert desc is not None
                 width, top, bottom, height, pointer = desc
                 self.assertGreater(width, 0)
                 self.assertGreater(height, 0)
@@ -228,10 +229,12 @@ class InjectionTests(unittest.TestCase):
 
     def test_bitmap_stays_inside_the_image(self):
         fonts = core.read_fonts(self.c1, self.patched)
-        for char, code in self.mapping.items():
+        for _char, code in self.mapping.items():
             for index in (3, 4):
                 font = fonts[index]
-                width, _, _, height, pointer = zh.descriptor(font, self.patched, code)
+                desc = zh.descriptor(font, self.patched, code)
+                assert desc is not None
+                width, _, _, height, pointer = desc
                 size = ((width * 4 + 7) // 8) * height
                 self.assertLessEqual(pointer - zh.RESOURCE_BASE + size, len(self.patched))
 
@@ -245,6 +248,7 @@ class InjectionTests(unittest.TestCase):
                 continue
             entry = core.glyph_of(font, self.c4, code)
             self.assertIsNotNone(entry, char)
+            assert entry is not None
             self.assertEqual(core.glyph_of(patched_fonts, self.patched, code), entry,
                              f"{char} 的原厂描述符被改写")
             if entry["empty"]:

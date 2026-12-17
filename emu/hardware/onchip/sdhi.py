@@ -260,12 +260,12 @@ class SdhiController:
             def read() -> int:
                 value = get()
                 if self.trace is not None:
-                    self.trace.append((mem.current_pc, "r", off, value))
+                    self.trace.append((mem.current_pc or 0, "r", off, value))
                 return value
 
             def write(value: int) -> None:
                 if self.trace is not None:
-                    self.trace.append((mem.current_pc, "w", off, value))
+                    self.trace.append((mem.current_pc or 0, "w", off, value))
                 set_(value)
 
             mem.bind_register(SDHI_BASE + off, 4, read, write, name=f"sdhi:{off:#04x}")
@@ -293,7 +293,7 @@ class SdhiController:
             def write(value: int) -> None:
                 regs[off] = value
                 if self.trace is not None:
-                    self.trace.append((mem.current_pc, "dw", off, value))
+                    self.trace.append((mem.current_pc or 0, "dw", off, value))
                 if set_hook is not None:
                     set_hook()
 
@@ -442,11 +442,12 @@ class SdhiController:
         return len(self.fixed) if self.fixed is not None else (self.regs.get(SIZE, BLOCK) & 0x3FF) or BLOCK
 
     def _fill_rx(self) -> None:
+        assert self.xfer is not None
         _, lba = self.xfer
         size = self._block_size()
         if self.fixed is not None:
             self.rx = bytearray(self.fixed)
-        elif lba >= self.card.blocks:
+        elif self.card is None or lba >= self.card.blocks:
             self.rx = bytearray(size)
         else:
             self.rx = bytearray(self.card.image[lba * BLOCK : lba * BLOCK + size])
@@ -467,6 +468,7 @@ class SdhiController:
             return
         self.tx += value.to_bytes(4, "big")
         if len(self.tx) >= self._block_size():
+            assert self.card is not None
             self.info2 &= ~INFO2_TXRQ
             _, lba = self.xfer
             self.card.write_sector(lba, self.tx)
@@ -474,6 +476,7 @@ class SdhiController:
             self._block_done()
 
     def _block_done(self) -> None:
+        assert self.xfer is not None
         kind, lba = self.xfer
         self.info2 &= ~(INFO2_RXRDY | INFO2_TXRQ)
         self.xfer_left -= 1

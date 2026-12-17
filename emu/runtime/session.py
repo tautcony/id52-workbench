@@ -26,9 +26,9 @@ from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash, extract_dsp_version
 from emu.hardware.board.subcpu import POWER_PRESETS, SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
-from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.gpio import PORT3, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
+from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.snapshot import (
@@ -102,7 +102,7 @@ class EmuSession:
         # Card images are modified in place by firmware writes; None = no card.
         self.sd_image = sd_image
         self.diagnostics = diagnostics
-        self.firmware_warning = None
+        self.firmware_warning: str | None = None
         self._eeprom_path: Path | None = None
         self._sd_path: Path | None = None
         if len(eeprom) > EEPROM_SIZE:

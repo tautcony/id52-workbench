@@ -12,7 +12,7 @@ from emu.runtime.session import KEY_PRESS_TICKS
 def create_server(port: int) -> FastMCP:
     server = FastMCP("ID-52 Emulator")
 
-    def request(path, payload=None):
+    def _request_raw(path: str, payload: dict[str, Any] | None = None) -> bytes:
         conn = HTTPConnection("127.0.0.1", port, timeout=120)
         try:
             if payload is None:
@@ -23,29 +23,32 @@ def create_server(port: int) -> FastMCP:
             body = response.read()
             if response.status != 200:
                 raise ValueError(json.loads(body)["error"])
-            return body if path == "frame.png" else json.loads(body)
+            return body
         except ConnectionRefusedError as exc:
             raise RuntimeError(f"No emulator listening at 127.0.0.1:{port}") from exc
         finally:
             conn.close()
 
-    def action(kind, **fields):
-        state = request("action", {"type": kind, **fields})
+    def request_json(path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        return json.loads(_request_raw(path, payload))
+
+    def action(kind: str, **fields: Any) -> dict[str, Any]:
+        state = request_json("action", {"type": kind, **fields})
         state.pop("devices", None)
         return state
 
     @server.tool()
     def screen() -> Image:
         """Capture the current visible LCD as a 320 × 280 PNG. Backlight off produces a black frame."""
-        return Image(data=request("frame.png"), format="png")
+        return Image(data=_request_raw("frame.png"), format="png")
 
     @server.tool()
     def inspect_device(device: Literal["overview", "cpu", "irq", "timers", "gpio", "adc", "subcpu",
                                        "lcd", "rtc", "power", "audio", "storage", "diagnostics"] = "overview") -> dict[str, Any]:
         """Read live state. Subcpu lists valid keys. Diagnostics includes firmware and DSP integrity."""
         if device == "diagnostics":
-            return request("diagnostics")
-        state = request("state")
+            return request_json("diagnostics")
+        state = request_json("state")
         devices = state.pop("devices")
         if device in devices:
             return {"ticks": state["ticks"], device: devices[device]}
@@ -58,7 +61,7 @@ def create_server(port: int) -> FastMCP:
     @server.tool()
     def read_memory(address: str, length: int = 16) -> dict[str, Any]:
         """Read 1..4096 bytes in low or external RAM, e.g. address 0x4B23E. No MMIO side effects."""
-        return request(f"memory?address={int(address, 0)}&length={length}")
+        return request_json(f"memory?address={int(address, 0)}&length={length}")
 
     @server.tool()
     def control(command: Literal["run", "pause", "reset", "tick", "steps"], count: int = 1) -> dict[str, Any]:

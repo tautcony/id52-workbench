@@ -9,7 +9,8 @@ import json
 import struct
 from pathlib import Path
 
-from .dat import COMPONENT1_BASE as BASE, read_source, unpack
+from .dat import COMPONENT1_BASE as BASE
+from .dat import read_source, unpack
 
 STOCK_DAT = Path("52E127.dat")
 STOCK_CATALOG = Path("wordlists/id52e_127_menu_catalog.json")
@@ -235,7 +236,11 @@ def iter_options(data: bytes, items: list[dict]) -> list[dict]:
             for position in range(start, stop):
                 word = offset + position * 4
                 target = pointer_at(data, word)
+                if target is None:
+                    continue
                 raw = read_cstr(data, target)
+                if raw is None:
+                    continue
                 text = decode(raw, "ascii" if lang == "en" else "cp932")
                 if text is None:
                     continue

@@ -2,12 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
+from emu.hardware.board.subcpu import SubCpuDevice
 from emu.hardware.onchip.gpio import PORT3, PORTC, PORTJ, GpioController
-
-if TYPE_CHECKING:
-    from emu.hardware.board.subcpu import SubCpuDevice
 
 # Side keys on PORT3 (active-LOW external inputs, idle HIGH = 1).
 PIN_PWR_SW = 1  # PORT3.bit1 (0x02), S13 [PWR]

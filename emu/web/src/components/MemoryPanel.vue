@@ -42,7 +42,7 @@ async function read() {
       aria-label="起始地址"
       style="width: 160px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace"
     />
-    <n-input-number size="small" v-model:value="length" :min="1" :max="4096" :precision="0" />
+    <n-input-number v-model:value="length" size="small" :min="1" :max="4096" :precision="0" />
     <n-button attr-type="submit" type="primary" size="small" :loading="loading">读取 RAM</n-button>
   </form>
   <p class="legend">片内 0x00000000–0x0007FFFF · 外部 0x07000000–0x077FFFFF</p>
