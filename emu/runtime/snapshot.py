@@ -11,13 +11,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import eeprom as eeprom_mod
-from . import rtc as rtc_mod
-from .eeprom import EEPROM_SIZE
-from .lcd import FB_SIZE
+from emu.hardware.board import eeprom as eeprom_mod
+from emu.hardware.board import rtc as rtc_mod
+from emu.hardware.board.eeprom import EEPROM_SIZE
+from emu.hardware.board.lcd import FB_SIZE
 
 if TYPE_CHECKING:
-    from .ui_server import EmuSession
+    from emu.runtime.session import EmuSession
 
 SNAPSHOT_FORMAT = "id52-snapshot"
 SNAPSHOT_VERSION = 1

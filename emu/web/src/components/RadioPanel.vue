@@ -168,13 +168,13 @@ const screenBrightness = computed(() => {
   gap: 1%;
   max-width: 340px;
   min-width: 0;
-  margin: 12px 7px 0;
+  margin: 10px 7px 0;
   padding: 0;
   border: 0;
 }
 .bank {
   display: grid;
-  gap: 13px;
+  gap: 10px;
 }
 .keypad {
   --key-face: color-mix(in srgb, currentColor 10%, var(--n-color));
@@ -313,7 +313,7 @@ const screenBrightness = computed(() => {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .mb-10 {
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .encoder-box {
@@ -335,6 +335,6 @@ const screenBrightness = computed(() => {
   display: block;
   text-align: center;
   font-size: 11.5px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 </style>

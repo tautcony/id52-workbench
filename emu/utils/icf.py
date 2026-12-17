@@ -1,6 +1,7 @@
 """ID-52 clone images and raw EEPROM dumps."""
 
 import hashlib
+from pathlib import Path
 
 EEPROM_SIZE = 0x40000
 CLONE_SIZE = 0x3EA40
@@ -47,3 +48,17 @@ def encode_icf(image: bytes) -> bytes:
         lines.append(record.hex().upper())
     lines.append("#CD=" + digest.hexdigest().upper())
     return ("\r\n".join(lines) + "\r\n").encode("ascii")
+
+
+def is_icf(path: Path, raw: bytes) -> bool:
+    return path.suffix.lower() == ".icf" or raw.lstrip().startswith(
+        (b"38670001\r", b"38670001\n", b"#Comment=", b"#MapRev=")
+    )
+
+
+def load_eeprom_file(path: Path) -> bytes:
+    """Load either a raw binary EEPROM dump (<=256 KB) or an Icom .icf text file."""
+    raw = path.read_bytes()
+    if is_icf(path, raw):
+        return parse_icf(raw.decode("ascii"))
+    return raw

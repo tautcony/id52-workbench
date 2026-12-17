@@ -7,17 +7,17 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 
-from emu.eeprom import (
+from emu.hardware.board.eeprom import (
     EEPROM_SIZE,
     SCL_PIN as EEP_SCL_PIN,
     SDA_PIN as EEP_SDA_PIN,
     Eeprom24xxDevice,
     phys_to_logical,
 )
-from emu.gpio import GPIO_BASE, PORT1, PORT6, PORT7, PORTG, GpioController
-from emu.icu import Icu
-from emu.memory import MemoryBus
-from emu.rtc import (
+from emu.hardware.onchip.gpio import GPIO_BASE, PORT1, PORT6, PORT7, PORTG, GpioController
+from emu.hardware.onchip.icu import Icu
+from emu.core.memory import MemoryBus
+from emu.hardware.board.rtc import (
     RX8130_ADDR,
     SCL_PIN as RTC_SCL_PIN,
     SCL_PORT as RTC_SCL_PORT,
@@ -25,7 +25,7 @@ from emu.rtc import (
     SDA_PORT as RTC_SDA_PORT,
     CalendarClock,
 )
-from emu.subcpu import (
+from emu.hardware.board.subcpu import (
     ENCODER_OFFSET,
     FRAME_END,
     FRAME_START,

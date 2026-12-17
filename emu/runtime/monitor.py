@@ -2,8 +2,8 @@
 
 from datetime import datetime
 
-from .adc import NUM_CHANNELS
-from .keypad import ALL_KEY_NAMES
+from emu.hardware.board.keypad import ALL_KEY_NAMES
+from emu.hardware.onchip.adc import NUM_CHANNELS
 
 
 def integer(payload, field, low, high):

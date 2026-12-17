@@ -9,7 +9,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from emu.ui_server import EmuSession, FB_STRIDE, MAX_TICK_BATCH
+from emu.runtime.session import EmuSession, FB_STRIDE, MAX_TICK_BATCH
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,7 +58,7 @@ def _run_version_probe(spec):
 
     expected_digest = STANDBY_SHA256_BY_VERSION[version]
     rom, dsp, flash = (path.read_bytes() for path in components)
-    with patch("emu.ui_server.datetime") as clock:
+    with patch("emu.runtime.session.datetime") as clock:
         clock.now.return_value = datetime(2025, 9, 9, 12)
         session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom.read_bytes(), legacy_hle=False, diagnostics=True)
 

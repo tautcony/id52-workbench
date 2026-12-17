@@ -10,7 +10,8 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
-from emu.ui_server import EmuSession, make_handler
+from emu.runtime.session import EmuSession
+from emu.ui_server import make_handler
 from tests.test_snapshot import _make_rom
 
 

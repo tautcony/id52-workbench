@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { NIcon, NSwitch } from 'naive-ui'
 import { VolumeHighOutline } from '@vicons/ionicons5'
-import { useConsole } from '../console'
+import { fmt, useConsole } from '../console'
 
 const { state, audioEnabled } = useConsole()
 const audioRateLabel = computed(() => `${((state.value?.audio_rate ?? 16000) / 1000).toFixed(0)} kHz`)
@@ -16,10 +16,11 @@ const audioRateLabel = computed(() => `${((state.value?.audio_rate ?? 16000) / 1
     <n-switch v-model:value="audioEnabled" size="small" aria-label="声音输出" />
   </div>
   <dl v-if="state" class="details">
-    <div><dt>声道</dt><dd>{{ state.audio_channels }}</dd></div>
-    <div><dt>已播放帧</dt><dd>{{ state.audio_frames }}</dd></div>
-    <div><dt>待播放字节</dt><dd>{{ state.audio_pending }}</dd></div>
-    <div><dt>丢弃帧</dt><dd>{{ state.audio_dropped }}</dd></div>
-    <div><dt>提示音次数</dt><dd>{{ state.audio_beeps }}</dd></div>
+    <div><dt>采样率</dt><dd class="mono-val">{{ fmt(state.audio_rate ?? 16000) }} Hz</dd></div>
+    <div><dt>声道</dt><dd class="mono-val">{{ state.audio_channels ?? 1 }}</dd></div>
+    <div><dt>已播放帧</dt><dd class="mono-val">{{ fmt(state.audio_frames ?? 0) }}</dd></div>
+    <div><dt>待播放字节</dt><dd class="mono-val">{{ fmt(state.audio_pending ?? 0) }} B</dd></div>
+    <div><dt>丢弃帧</dt><dd class="mono-val">{{ fmt(state.audio_dropped ?? 0) }}</dd></div>
+    <div><dt>提示音次数</dt><dd class="mono-val">{{ fmt(state.audio_beeps ?? 0) }}</dd></div>
   </dl>
 </template>

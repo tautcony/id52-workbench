@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from .memory import MemoryBus
+from emu.core.memory import MemoryBus
 
 PCLKB_HZ = 60_000_000
 STEPS_PER_MS = 10_000

@@ -3,10 +3,10 @@
 import struct
 import unittest
 
-from emu.audio import AUDIO_SAMPLE_RATE, AudioSink, SSI_BASE, DMAC4_BASE
-from emu.icu import Icu
-from emu.memory import MemoryBus
-from emu.timers import TimerUnit
+from emu.hardware.board.audio import AUDIO_SAMPLE_RATE, AudioSink, SSI_BASE, DMAC4_BASE
+from emu.hardware.onchip.icu import Icu
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.timers import TimerUnit
 
 
 class AudioSinkTests(unittest.TestCase):

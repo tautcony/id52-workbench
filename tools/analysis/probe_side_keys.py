@@ -1,9 +1,9 @@
 """Compare side keys and ADC levels from the same firmware 1.27 boot."""
 from pathlib import Path
 
-from emu.cpu import RxCpu
-from emu.memory import MemoryBus
-from emu.ui_server import EmuSession
+from emu.core.cpu import RxCpu
+from emu.core.memory import MemoryBus
+from emu.runtime.session import EmuSession
 
 
 def check_ptt(rom: bytes, session: EmuSession) -> int:

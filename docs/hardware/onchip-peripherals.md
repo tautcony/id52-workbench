@@ -1,6 +1,6 @@
 # 片内基础外设与中断源（SYSTEM / ICU / 定时器 / GPIO）
 
-对象：`emu/system.py`（`SystemController`）、`emu/icu.py`（`Icu`）、`emu/timers.py`（`TimerUnit`）、`emu/gpio.py`（`GpioController`），对应 `build/122`–`build/127` 的 MMIO 读写轨迹。
+对象：`emu/hardware/onchip/system.py`（`SystemController`）、`emu/hardware/onchip/icu.py`（`Icu`）、`emu/hardware/onchip/timers.py`（`TimerUnit`）、`emu/hardware/onchip/gpio.py`（`GpioController`），对应 `build/122`–`build/127` 的 MMIO 读写轨迹。
 
 ## 1. MCU 家族与 SYSTEM / CLOCK 寄存器归属
 
@@ -65,10 +65,10 @@ RX64M / RX71M ICU 采用如下寻址规则：
 
 ## 4. 模拟器内部实现与验证
 
-- **`SystemController`（`emu/system.py`）**：维护 `PRCR` 写保护密钥、`OSCOVFSR` 动态稳定标志（随 `MOSCCR`/`PLLCR2` 实时更新）、`SYSCR0`/`SYSCR1`、`MSTPCR*` 及 `SWRR` 软件复位（`0xA501`）。
-- **`Icu`（`emu/icu.py`）**：读 `IR[n]` 前触发 `before_ir_read` 同步定时器；`deliver_to(cpu)` 优先将匹配向量交给已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁交付 CPU。
-- **`TimerUnit`（`emu/timers.py`）**：基于 `cpu.steps` 与 `PCLKB = 60 MHz` 推进 `CMT`/`TPU`/`CMTW0`，保护 `TPU.TGRA = TCNT + 1` 防回绕，并通过 `next_event_steps()` 为调度循环提供精确唤醒期限。
-- **`GpioController`（`emu/gpio.py`）**：由 `PDR`/`PODR`/`ODR`/`default_pull` 与外部设备驱动 `ext_mask`/`ext_drive` 合成 `PIDR` 线电平，并通过 `watch(port, pin, cb)` 驱动全部 Bit-Bang 外设。
+- **`SystemController`（`emu/hardware/onchip/system.py`）**：维护 `PRCR` 写保护密钥、`OSCOVFSR` 动态稳定标志（随 `MOSCCR`/`PLLCR2` 实时更新）、`SYSCR0`/`SYSCR1`、`MSTPCR*` 及 `SWRR` 软件复位（`0xA501`）。
+- **`Icu`（`emu/hardware/onchip/icu.py`）**：读 `IR[n]` 前触发 `before_ir_read` 同步定时器；`deliver_to(cpu)` 优先将匹配向量交给已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁交付 CPU。
+- **`TimerUnit`（`emu/hardware/onchip/timers.py`）**：基于 `cpu.steps` 与 `PCLKB = 60 MHz` 推进 `CMT`/`TPU`/`CMTW0`，保护 `TPU.TGRA = TCNT + 1` 防回绕，并通过 `next_event_steps()` 为调度循环提供精确唤醒期限。
+- **`GpioController`（`emu/hardware/onchip/gpio.py`）**：由 `PDR`/`PODR`/`ODR`/`default_pull` 与外部设备驱动 `ext_mask`/`ext_drive` 合成 `PIDR` 线电平，并通过 `watch(port, pin, cb)` 驱动全部 Bit-Bang 外设。
 
 关联测试：`tests/test_p1_peripherals.py`、`tests/test_emu_rx.py`：
 

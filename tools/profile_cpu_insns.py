@@ -2,7 +2,7 @@
 """Microbenchmark & coverage profiler for every implemented RxCpu instruction.
 
 Builds minimal, self-contained RX instruction loops in ROM (BE MDE=0 word-swapped)
-with valid RAM operands so every opcode and sub-decoder branch in ``emu/cpu.py``
+with valid RAM operands so every opcode and sub-decoder branch in ``emu/core/cpu.py``
 can be verified and profiled individually under both CPython and PyPy.
 
 Examples:
@@ -29,8 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from emu.cpu import PSW_C, PSW_I, PSW_O, PSW_S, PSW_Z, RxCpu, RxTrap
-from emu.memory import MemoryBus
+from emu.core.cpu import PSW_C, PSW_I, PSW_O, PSW_S, PSW_Z, RxCpu, RxTrap
+from emu.core.memory import MemoryBus
 
 ROM_BASE = MemoryBus.ROM_BASE
 RAM_WORK = 0x00010000

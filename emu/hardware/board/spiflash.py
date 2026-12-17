@@ -10,11 +10,11 @@ from __future__ import annotations
 from collections import deque
 from typing import TYPE_CHECKING
 
-from .gpio import PORT1
+from emu.hardware.onchip.gpio import PORT1
 
 if TYPE_CHECKING:
-    from .gpio import GpioController
-    from .memory import MemoryBus
+    from emu.core.memory import MemoryBus
+    from emu.hardware.onchip.gpio import GpioController
 
 SPI_FLASH_SIZE = 0x40000  # 256 KiB
 

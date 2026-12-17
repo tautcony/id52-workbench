@@ -6,20 +6,20 @@ import struct
 import unittest
 from pathlib import Path
 
-from emu.cpu import PSW_I, RxCpu
-from emu.gpio import GPIO_BASE, GpioController, PORT0, PORT1, PORT2, PORT6, PORTG
-from emu.hooks import HookManager
-from emu.icu import (
+from emu.core.cpu import PSW_I, RxCpu
+from emu.hardware.onchip.gpio import GPIO_BASE, GpioController, PORT0, PORT1, PORT2, PORT6, PORTG
+from emu.core.hooks import HookManager
+from emu.hardware.onchip.icu import (
     IER_BASE,
     IPR_BASE,
     IR_BASE,
     Icu,
     ipr_index,
 )
-from emu.memory import MemoryBus
-from emu.system import SystemController
-from emu.timers import CYCLES_PER_STEP, TimerUnit
-from emu.ui_server import EmuSession
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.system import SystemController
+from emu.hardware.onchip.timers import CYCLES_PER_STEP, TimerUnit
+from emu.runtime.session import EmuSession
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"

@@ -5,8 +5,8 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
-from emu.stream import EmulatorStream, FrameCommitter, RealtimePacer
-from emu.ui_server import EmuSession, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
+from emu.server.stream import EmulatorStream, FrameCommitter, RealtimePacer
+from emu.runtime.session import EmuSession, KEY_PRESS_TICKS, KEY_RELEASE_TICKS
 
 
 class HoldTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class HoldTests(unittest.TestCase):
         self.assertIsNone(self.stream.key_owner)
 
     def test_paused_replay_once_on_release(self):
-        with patch("emu.stream.time.perf_counter", side_effect=[10, 11.5]):
+        with patch("emu.server.stream.time.perf_counter", side_effect=[10, 11.5]):
             self.send({"type": "key_hold", "key": "MAIN_DUAL"})
             self.assertEqual(self.session.ticks, 0)
             self.send({"type": "key_release"}, {"type": "key_release"})
@@ -94,7 +94,7 @@ class StreamTests(unittest.TestCase):
                 yield '{"type":"encoder"}' if tick == 5 else None
 
         session.frame_raw.side_effect = [b"A", b"A", b"partial", b"B", b"B", b"B", b"B"]
-        with patch.object(stream, "messages", messages), patch("emu.stream.time.monotonic", return_value=0):
+        with patch.object(stream, "messages", messages), patch("emu.server.stream.time.monotonic", return_value=0):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
         self.assertEqual(
@@ -124,8 +124,8 @@ class StreamTests(unittest.TestCase):
             '{"type":"pause","id":2}',
         ]
         with patch.object(stream, "messages", return_value=messages), \
-                patch("emu.stream.time.monotonic", side_effect=[0, 0.1, 0.35, 0.6, 0.85, 0.9]), \
-                patch("emu.stream.time.monotonic_ns", side_effect=range(0, 200_000_000, 10_000_000)):
+                patch("emu.server.stream.time.monotonic", side_effect=[0, 0.1, 0.35, 0.6, 0.85, 0.9]), \
+                patch("emu.server.stream.time.monotonic_ns", side_effect=range(0, 200_000_000, 10_000_000)):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
         self.assertEqual(
@@ -149,7 +149,7 @@ class StreamTests(unittest.TestCase):
             '{"type":"run"}', None, None, None, '{"type":"pause"}', None,
         ]
         with patch.object(stream, "messages", return_value=messages), \
-                patch("emu.stream.time.monotonic", side_effect=[0, 1, 1.49, 1.5, 2, 2.1, 5]):
+                patch("emu.server.stream.time.monotonic", side_effect=[0, 1, 1.49, 1.5, 2, 2.1, 5]):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
         replies = [json.loads(e.data) for e in sent if isinstance(e, events.TextMessage)]
@@ -165,14 +165,14 @@ class StreamTests(unittest.TestCase):
         ws = Mock()
         messages = ['{"type":"reset","id":1}', None]
         with patch.object(stream, "messages", return_value=messages), \
-                patch("emu.stream.time.monotonic", return_value=0):
+                patch("emu.server.stream.time.monotonic", return_value=0):
             stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
         binary = [e.data for e in sent if isinstance(e, events.BytesMessage)]
         self.assertEqual(binary, [b"\x01F", b"\x02\x00\x01\x02\x03", b"\x03"])
         session.handle_action.assert_called_once_with({"type": "reset", "id": 1})
 
-    @patch("emu.stream.time.monotonic_ns")
+    @patch("emu.server.stream.time.monotonic_ns")
     def test_deadlines_compensate_overrun_and_ignore_pause(self, now):
         pacer = RealtimePacer()
         now.return_value = 0
@@ -195,7 +195,7 @@ class StreamTests(unittest.TestCase):
         pacer.enabled = False
         self.assertEqual(pacer.delay(615), 0)
 
-    @patch("emu.stream.time.monotonic_ns")
+    @patch("emu.server.stream.time.monotonic_ns")
     def test_realtime_recovers_repeated_jitter_without_drift_or_overshoot(self, now):
         now.return_value = 0
         pacer = RealtimePacer()
@@ -225,8 +225,8 @@ class StreamTests(unittest.TestCase):
             '{"type":"pause","id":4}',
         ]
         with patch.object(stream, "messages", return_value=messages), \
-                patch("emu.stream.time.monotonic", side_effect=[0, 0.1, 0.2, 0.3, 0.4]), \
-                patch("emu.stream.time.monotonic_ns", side_effect=range(0, 100_000_000, 10_000_000)):
+                patch("emu.server.stream.time.monotonic", side_effect=[0, 0.1, 0.2, 0.3, 0.4]), \
+                patch("emu.server.stream.time.monotonic_ns", side_effect=range(0, 100_000_000, 10_000_000)):
             stream.serve(Mock(), ws)
         session.handle_action.assert_not_called()
         self.assertEqual([c.args[0]["encoder"] for c in session.schedule_encoder.call_args_list], ["DIAL", "VOL"])

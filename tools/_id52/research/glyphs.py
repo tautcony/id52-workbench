@@ -2,8 +2,8 @@
 
 from pathlib import Path
 
-from emu.cpu import RxCpu
-from emu.memory import MemoryBus
+from emu.core.cpu import RxCpu
+from emu.core.memory import MemoryBus
 
 SENTINEL = 0x0000B000
 STACK_TOP = 0x00038000

@@ -1,46 +1,183 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { NCard } from 'naive-ui'
-import Overview from './Overview.vue'
-import CpuPanel from './CpuPanel.vue'
-import InterruptPanel from './InterruptPanel.vue'
-import PowerPanel from './PowerPanel.vue'
-import DisplayPanel from './DisplayPanel.vue'
-import AudioPanel from './AudioPanel.vue'
-import GpioPanel from './GpioPanel.vue'
-import AdcPanel from './AdcPanel.vue'
-import ClockPanel from './ClockPanel.vue'
-import MemoryPanel from './MemoryPanel.vue'
-import SubCpuPanel from './SubCpuPanel.vue'
-import StoragePanel from './StoragePanel.vue'
+import { useConsole } from '../console'
+import { DEVICE_TREE, ROOT_NODE, type DeviceNode } from '../deviceTree'
 
-const panels = {
-  总览: Overview, 电源: PowerPanel, 显示: DisplayPanel, 音频: AudioPanel,
-  CPU: CpuPanel, 中断定时: InterruptPanel, GPIO: GpioPanel, ADC: AdcPanel,
-  副控: SubCpuPanel, 时钟: ClockPanel, 内存: MemoryPanel, 存储: StoragePanel,
-}
-const active = ref<keyof typeof panels>('总览')
+const { state, audioEnabled } = useConsole()
+const activeId = ref<string>(ROOT_NODE.id)
+
+const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
+  if (activeId.value === ROOT_NODE.id) {
+    return { groupLabel: '系统', node: ROOT_NODE }
+  }
+  for (const group of DEVICE_TREE) {
+    const found = group.nodes.find(n => n.id === activeId.value)
+    if (found) return { groupLabel: group.label, node: found }
+  }
+  return { groupLabel: '系统', node: ROOT_NODE }
+})
 </script>
 
 <template>
   <n-card class="telemetry" size="small">
-    <nav aria-label="子系统">
-      <button v-for="(_, name) in panels" :key="name" :aria-pressed="name === active"
-              @click="active = name">{{ name }}</button>
-    </nav>
-    <keep-alive><component :is="panels[active]" /></keep-alive>
+    <div class="tree-layout">
+      <nav class="device-tree" aria-label="设备树">
+        <button
+          type="button"
+          class="tree-node root-node"
+          :aria-pressed="activeId === ROOT_NODE.id"
+          @click="activeId = ROOT_NODE.id"
+        >
+          <span>{{ ROOT_NODE.label }}</span>
+        </button>
+
+        <div v-for="group in DEVICE_TREE" :key="group.id" class="tree-group">
+          <div class="tree-group-title">
+            <span>{{ group.label }}</span>
+            <code class="tree-group-id">{{ group.id }}</code>
+          </div>
+          <div class="tree-children">
+            <button
+              v-for="node in group.nodes"
+              :key="node.id"
+              type="button"
+              class="tree-node"
+              :aria-pressed="activeId === node.id"
+              @click="activeId = node.id"
+            >
+              <span>{{ node.label }}</span>
+              <i v-if="node.active?.(state, audioEnabled)" class="dot" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <div class="tree-detail">
+        <div class="tree-breadcrumb">
+          <span>{{ activeEntry.groupLabel }}</span>
+          <span aria-hidden="true">/</span>
+          <strong>{{ activeEntry.node.label }}</strong>
+        </div>
+        <keep-alive>
+          <component :is="activeEntry.node.component" />
+        </keep-alive>
+      </div>
+    </div>
   </n-card>
 </template>
 
 <style scoped>
-nav { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); gap: 5px; margin: 3px 0 18px; }
-button {
-  color: var(--muted); background: color-mix(in srgb, currentColor 4%, transparent);
-  padding: 7px 0; font: inherit; font-size: 13px; border: 0; border-radius: 6px; cursor: pointer;
+.tree-layout {
+  display: grid;
+  grid-template-columns: 168px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
 }
-button:hover { color: var(--accent) }
-button[aria-pressed=true] {
-  color: var(--accent); background: color-mix(in srgb, var(--accent) 13%, transparent); font-weight: 650;
+.device-tree {
+  display: grid;
+  gap: 10px;
+  padding-right: 12px;
+  border-right: 1px solid var(--line);
 }
-@container (max-width: 460px) { nav { grid-template-columns: repeat(4, minmax(0, 1fr)) } }
+.tree-group {
+  display: grid;
+  gap: 4px;
+}
+.tree-group-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.tree-group-id {
+  font-size: 10.5px;
+  opacity: 0.7;
+}
+.tree-children {
+  display: grid;
+  gap: 2px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+  margin-left: 6px;
+}
+.tree-node {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: color 0.15s, background-color 0.15s, border-color 0.15s;
+}
+.root-node {
+  font-weight: 600;
+  background: var(--surface-soft);
+}
+.tree-node:hover {
+  color: var(--accent);
+  background: var(--surface-soft);
+}
+.tree-node[aria-pressed='true'] {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  font-weight: 600;
+}
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+.tree-detail {
+  min-width: 0;
+}
+.tree-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.tree-breadcrumb strong {
+  color: var(--n-text-color);
+  font-weight: 600;
+}
+
+@container (max-width: 620px) {
+  .tree-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .device-tree {
+    padding-right: 0;
+    padding-bottom: 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .tree-children {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding-left: 0;
+    border-left: 0;
+    margin-left: 0;
+  }
+  .tree-node {
+    width: auto;
+  }
+}
 </style>

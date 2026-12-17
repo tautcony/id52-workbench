@@ -1,14 +1,14 @@
 # 外部外设与板级总线协议（Bit-Bang / SPI Flash / 按键 / ADC / 音频）
 
-对象：`emu/subcpu.py`、`emu/eeprom.py`、`emu/rtc.py`、`emu/spiflash.py`、`emu/dsp.py`、`emu/keypad.py`、`emu/adc.py`、`emu/audio.py`，对应 `build/122`–`build/127` 的外设总线协议与内部模拟逻辑。
+对象：`emu/hardware/board/subcpu.py`、`emu/hardware/board/eeprom.py`、`emu/hardware/board/rtc.py`、`emu/hardware/board/spiflash.py`、`emu/hardware/board/dsp.py`、`emu/hardware/board/keypad.py`、`emu/hardware/onchip/adc.py`、`emu/hardware/board/audio.py`，对应 `build/122`–`build/127` 的外设总线协议与内部模拟逻辑。
 
 ## 1. GPIO Bit-Bang 从设备
 
-### 1.1 Sub-CPU 同步串行协议（`emu/subcpu.py`）
+### 1.1 Sub-CPU 同步串行协议（`emu/hardware/board/subcpu.py`）
 - 详细引脚、双向状态机、转义规则与 53 字节状态帧布局见 [Sub-CPU 协处理器与同步串行总线](subcpu.md)。
 - **已移除 Hook**：`0xFFE97353`、`0xFFE96F28`，以及 `_apply_encoder` 对 `0x4B21A+48/49`、`0x4BE0C` 的直写。
 
-### 1.2 256 KiB 页交织 I2C EEPROM（`emu/eeprom.py`）
+### 1.2 256 KiB 页交织 I2C EEPROM（`emu/hardware/board/eeprom.py`）
 - **GPIO 引脚**（`1.22`/`1.27` 一致）：`PORT1.P15`（`0x20`）为推挽 `SCL`，`PORT1.P14`（`0x10`）为开漏 `SDA`（外部上拉，无 WP 引脚）。
 - **256 KiB 高位地址编码（双 128 KiB 芯片按 64 字节页交织）**：
   - 固件地址重排（`1.27` `0xFFF01951` / `1.22` `0xFFF010AE`）：
@@ -19,34 +19,34 @@
 - **写回与实机核对**：64 字节页写缓冲仅在 `STOP` 时提交并仅写回修改区间（短文件补 `0xFF`），中止/复位不污染存储；`build/127` 真实执行 `0xFFF01A80` 连续 436 次读出与 `52_JPN_250909.icf` 零字节偏差。
 - **已移除 Hook**：`0xFFF01A80`、`0xFFF019ED`。
 
-### 1.3 外部 RTC：Epson RX-8130CE（`emu/rtc.py`）
+### 1.3 外部 RTC：Epson RX-8130CE（`emu/hardware/board/rtc.py`）
 - **GPIO 引脚**（独立 I2C，`1.22`/`1.27` 一致）：`PORT7.bit0`（`0x01`）为 `SCL`，`PORT6.bit5`（`0x20`）为开漏 `SDA`，7 位地址 `0x32`（`0x64` W / `0x65` R），MSB-first。
 - **寄存器与中断**：`0x10..0x16` 为 BCD 时间（`0x13` 为 one-hot 星期掩码，与 `0x4F1DA[6..0]` 反序对应），读起始快照防跨秒撕裂，`STOP` 提交校时；`0x1D` 标志、`0x1C`/`0x1E` 控制 1 Hz 更新中断（`UIE=bit5` 驱动 `ICU.IR[64]`）；`0x20` 用户 RAM、`0x30` 控制；软复位保留时间。
-- **已移除 Hook**：`emu/rtc.py` 全部 4 个 Hook（`0xFFF062ED`/`0xFFF06318`/`0xFFF0660A`/`0xFFF06685`）及 `CACHE = 0x4F1DA`。
+- **已移除 Hook**：`emu/hardware/board/rtc.py` 全部 4 个 Hook（`0xFFF062ED`/`0xFFF06318`/`0xFFF0660A`/`0xFFF06685`）及 `CACHE = 0x4F1DA`。
 
 ### 1.4 顺带补齐的 CPU 指令
-- `emu/cpu.py` 补齐 `ROTR` / `ROTL #imm, Rd`（`0xFD 0x6C..0x6F`，原生 Bit-Bang 代码 `0xFFF7DD2F` 命中）。
-- `emu/timers.py` 保护自由运行 `TPU.TGRA = TCNT + 1` 边界，避免 `0xFFE81E85(1)` 误回绕 65,536 计数。
+- `emu/core/cpu.py` 补齐 `ROTR` / `ROTL #imm, Rd`（`0xFD 0x6C..0x6F`，原生 Bit-Bang 代码 `0xFFF7DD2F` 命中）。
+- `emu/hardware/onchip/timers.py` 保护自由运行 `TPU.TGRA = TCNT + 1` 边界，避免 `0xFFE81E85(1)` 误回绕 65,536 计数。
 
 ## 2. SCIFA10 SPI Flash、DSP 串口、按键、ADC 与音频
 
-### 2.1 SCIFA10 外部 SPI NOR Flash（`emu/spiflash.py`）
+### 2.1 SCIFA10 外部 SPI NOR Flash（`emu/hardware/board/spiflash.py`）
 - `0x000D0040..0x000D0054` 为 **SCIFA10 时钟同步 SPI 模式**（`PORT1.bit6` 为低有效 `CS#`），连接 256 KiB JEDEC SPI NOR Flash（`component3.bin`）。
 - 固件 `0xFFE8F565` 依次发送 `0x66`、`0x99`、`0x05`（RDSR）与 `0x03 0x03 0xFF 0xEE` 读取 18 字节，取奇数位 8 字节写入 `0x4BD50` 参与精确 `memcmp`：
   - `122`/`123` → `"3.41-000"`，`125` → `"3.51-000"`，`126`/`127` → `"3.61-000"`（五版 `0x10020` 与 `0x3FFEE` 两处一致）。
 - CLI 与 `EmuSession` 支持显式传入 `--dsp <component3.bin>`。
 
-### 2.2 SCI1 DSP 启动串口（`emu/dsp.py`）
+### 2.2 SCI1 DSP 启动串口（`emu/hardware/board/dsp.py`）
 - `DspSerial` 绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`）、`PORT3.4`（`REQ`）与 `ICU.IR[60]`（`SCI1_RXI`）。
 - 复位时拉高 `PORT3.4` 通知主控读取启动帧；当 `CS#` 为低且固件写入 `TDR` 时，按字节返回 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`；帧发送完毕后拉低 `PORT3.4`。
 
-### 2.3 按键矩阵、侧键与 S12AD0/1（`emu/keypad.py`, `emu/adc.py`）
+### 2.3 按键矩阵、侧键与 S12AD0/1（`emu/hardware/board/keypad.py`, `emu/hardware/onchip/adc.py`）
 - **侧键**：`PORT3.PIDR`（`0x8C043`）bit5 = `SQL`/`MONI`、bit1 = `POWER`（低有效）。[PTT](side-keys.md) 使用 Sub-CPU `payload[51].bit0`，低有效。
 - **前面板按键矩阵**：`PORTC.PODR`（`0x8C02C`）16-bit 移位寄存器 + `PORTJ.PODR`（`0x8C032`）bit3 锁存输出行选，列输入经 `SubCpuDevice` 状态帧 `payload[50]`（`0x4B24C`）低有效位回传。
 - **ADC**：`S12AD0`（`0x00089000..0x0008907F`）与 `S12AD1`（`0x00089100..0x0008917F`）实现 `ADCSR.ADST` 触发即清零与 12-bit 通道读数。`1.27` 主循环轮询 `S12AD0` `ch6` 与 `ch7`；将 `ch6`/`ch7` 设为 `0x600` 分别影响上、下频段的条形表（不影响电池图标，也不触发 `P-PTT`）。
 - **可复用探测**：GPIO / Sub-CPU / ADC 端口扫描与主循环 IO 追踪见 `python -m tools.analysis.probe_hw`（[侧键验证](side-keys.md)）。
 
-### 2.4 纯硬件语音与提示音（`emu/audio.py`）
+### 2.4 纯硬件语音与提示音（`emu/hardware/board/audio.py`）
 - **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲抽取 16-bit 音频帧并输出至前端 Web Audio。
 - **提示音合成**：绑定 `CMT1`、`DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），当 `CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000` 时按定时器频率合成方波提示音；固件切为单次排空（`0x1101`）后由 CPU ISR 停表。
 

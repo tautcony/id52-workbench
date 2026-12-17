@@ -1,6 +1,6 @@
 # 并行 LCD 控制器（ST7796S）与五版本总线协议
 
-对象：`emu/lcd.py`（`LcdController`），对应 `build/122`–`build/127` 对并行 `DISPLAY_IO`（`0x06000000..0x0601FFFF`）的访问协议。
+对象：`emu/hardware/board/lcd.py`（`LcdController`），对应 `build/122`–`build/127` 对并行 `DISPLAY_IO`（`0x06000000..0x0601FFFF`）的访问协议。
 
 ## 1. 总线映射与控制器协议
 
@@ -34,11 +34,11 @@
 
 - **整帧逐像素一致**：`build/127` + `52_JPN_250909.icf` 待机画面（82,126 个非零像素）与 `VOL+1` 重绘后画面（81,612 个非零像素），`LcdController.frame_bytes()`（179,200 字节大端 RGB565）与固件源缓冲 `0x0000B8DC` 均达到 **0 / 89,600 像素差异**。
 - **局部窗口更新**：在实机待机 GRAM 上写入 `10×10` 局部窗口（`x=10..19, y=20..29`），窗口内全部 100 像素精确更新，窗口外全部像素零改动。
-- **同代快照**：`frame_raw()`、`render_png()`、`frame_png()`（按 `lcd.generation` 和可见状态缓存）、`state_dict()`（暴露 `lcd_generation`）及 `emu/stream.py` 统一读取 `LcdController.snapshot()`。
+- **同代快照**：`frame_raw()`、`render_png()`、`frame_png()`（按 `lcd.generation` 和可见状态缓存）、`state_dict()`（暴露 `lcd_generation`）及 `emu/server/stream.py` 统一读取 `LcdController.snapshot()`。
 
 ## 4. 模拟器内部实现与验证
 
-- **`LcdController`（`emu/lcd.py`）**：挂载于 `MemoryBus.bind_display_io()`，强制校验 16-bit 写宽；内部维护命令状态机（`CASET` `0x2A`、`RASET` `0x2B`、`RAMWR` `0x2C`、`RAMWRC` `0x3C`、`SWRESET` 等）、当前写入坐标指针及 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）。每次 GRAM 写入递增 `generation`，确保 `frame_bytes()`、`render_png()` 与 WebSocket 推流读取同一代快照。
+- **`LcdController`（`emu/hardware/board/lcd.py`）**：挂载于 `MemoryBus.bind_display_io()`，强制校验 16-bit 写宽；内部维护命令状态机（`CASET` `0x2A`、`RASET` `0x2B`、`RAMWR` `0x2C`、`RAMWRC` `0x3C`、`SWRESET` 等）、当前写入坐标指针及 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）。每次 GRAM 写入递增 `generation`，确保 `frame_bytes()`、`render_png()` 与 WebSocket 推流读取同一代快照。
 
 ```sh
 uv run --locked python -m unittest tests/test_p2_lcd.py -v

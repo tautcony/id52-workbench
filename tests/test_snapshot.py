@@ -17,9 +17,10 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
-from emu.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
-from emu.stream import AUDIO_FLUSH_MARKER, EmulatorStream
-from emu.ui_server import EmuSession, make_handler
+from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
+from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
+from emu.runtime.session import EmuSession
+from emu.ui_server import make_handler
 
 
 def _make_rom(loop_insn: bytes = b"\x00\x00\x00\x00") -> bytes:
@@ -325,8 +326,8 @@ class SnapshotTests(unittest.TestCase):
                 yield None
 
             with patch.object(stream, "messages", msgs), \
-                    patch("emu.stream.time.monotonic", return_value=0), \
-                    patch("emu.stream.time.monotonic_ns", return_value=0):
+                    patch("emu.server.stream.time.monotonic", return_value=0), \
+                    patch("emu.server.stream.time.monotonic_ns", return_value=0):
                 stream.serve(Mock(), ws)
         sent = [call.args[0] for call in ws.send.call_args_list]
         self.assertIn(AUDIO_FLUSH_MARKER, [e.data for e in sent if isinstance(e, events.BytesMessage)])

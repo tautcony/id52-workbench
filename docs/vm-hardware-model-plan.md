@@ -34,7 +34,7 @@
 - **共用硬件模型的工作假设**：`PORT1`/`PORT3`/`PORT6`/`PORTG`、`ICU`（`IR[64]`/`IR[138]`/`IR[139]`）、`TPU2`、`CMT1`、`SSI`、`DMAC4`、`DMRSR0` 及并行 LCD 口 `0x06000000` 按同一板级映射实现，逐版记录访问宽度、配置值和顺序验证；
 - **Sub-CPU 与外部 NOR 镜像全版本一致**：`component2.bin` 与 `component4.bin` 在 5 个版本中逐字节相同，优先共用从设备，仍须验证各主控发出的命令与版本编码；
 - **DSP 版本随固件变化且做精确比对**：主控通过 8 字节精确 `memcmp` 校验 DSP 版本串（`1.22`/`1.23` 校验 `3.41-000`，`1.25` 校验 `3.51-000`，`1.26`/`1.27` 校验 `3.61-000`），该版本串以 16-bit 大端字符形式存在于对应 `component3.bin` 中；
-- **RAM 布局与函数地址跨版本漂移**：`FB_BASE = 0x0000B8DC` 在 `1.26`/`1.27` 有字面量命中，`emu/ui_server.py`、`emu/rtc.py`、`emu/audio.py` 中的 20 个函数 Hook 与 RAM 硬编码均绑定 `1.27` 布局；
+- **RAM 布局与函数地址跨版本漂移**：`FB_BASE = 0x0000B8DC` 在 `1.26`/`1.27` 有字面量命中，`emu/ui_server.py`、`emu/hardware/board/rtc.py`、`emu/hardware/board/audio.py` 中的 20 个函数 Hook 与 RAM 硬编码均绑定 `1.27` 布局；
 - **系统时钟初始化待验证**：比较解锁、配置、稳定标志轮询和模块使能轨迹，确认是否存在版本分支。
 
 ### 1.2 可复核的启动快照
@@ -50,8 +50,8 @@
 
 ```python
 from pathlib import Path
-from emu.icf import parse_icf
-from emu.ui_server import EmuSession
+from emu.utils.icf import parse_icf
+from emu.runtime.session import EmuSession
 
 image = parse_icf(Path("52_JPN_250909.icf").read_text(encoding="ascii"))
 for version in (122, 123, 125, 126, 127):
@@ -73,7 +73,7 @@ for version in (122, 123, 125, 126, 127):
 
 - **目标**：同一套硬件模型直接启动 `build/122`、`build/123`、`build/125`、`build/126`、`build/127` 及汉化固件，均能进入待机 UI、响应按键与旋钮、输出画面与音频。
 - **原则**：
-  1. 消除 `emu/ui_server.py`、`emu/rtc.py`、`emu/audio.py` 中的外设函数 Hook 与固件 RAM 地址硬编码；
+  1. 消除 `emu/ui_server.py`、`emu/hardware/board/rtc.py`、`emu/hardware/board/audio.py` 中的外设函数 Hook 与固件 RAM 地址硬编码；
   2. 按固件真实访问的硬件总线建模：Sub-CPU、EEPROM、外部 RTC 优先验证 GPIO Bit-Bang 串行协议，按实际引脚轨迹定案；
   3. 虚拟 DSP 从配套 `component3.bin` 读取真实 DSP 版本信息，与板级主控/DSP 配套关系一致；
   4. 先在 `MemoryBus` 建立未实现 MMIO 统计、高频轮询检测与访问 PC 记录，再按阶段替换各外设；
@@ -107,8 +107,8 @@ for version in (122, 123, 125, 126, 127):
 | `emu/ui_server.py` | `_set_key` 写 `0x4BE0C`；`_apply_encoder` 写 `0x4B21A + 48 + idx` 与 `0x4BE0C` | 低版本破坏无关 RAM 且旋钮无效 | 旋钮步进写入 Sub-CPU 虚拟从设备状态帧；`0x4BE0C` 由固件自身维护 |
 | `emu/ui_server.py` | 常量 MMIO 桩：`0x8003C`, `0x80006`, `0xD0048`, `0x8C043`, `0x8C050` | `0x8C050=0xFF` 导致 Sub-CPU 握手死锁 | 迁入 SYSTEM / CLOCK / GPIO 外设模型 |
 | `emu/ui_server.py` | `InterruptSource(164, 1)` / `InterruptSource(144, 2)` | 需确认 5 个版本中断向量号一致 | 核对全版本向量表，由 ICU + CMT/TPU 统一触发中断 |
-| `emu/audio.py` | `TONE_STATE = 0x0004F13C` | 低版本蜂鸣器无法发声或状态异常 | 改为基于 CMT1 启动与 DMAC0/DAC 通道状态的纯硬件判断 |
-| `emu/cpu.py` | 4 处固定 PC 快路径（`0xFFED7EEC`、`0xFFE8A56F`、`0xFFF14222`、`0xFFF8BB0E`） | 即使指令匹配也可能跳过设备访问和事件 | Phase 0 建立禁用开关，最终删除固定 PC 分派或改为与地址无关的识别 |
+| `emu/hardware/board/audio.py` | `TONE_STATE = 0x0004F13C` | 低版本蜂鸣器无法发声或状态异常 | 改为基于 CMT1 启动与 DMAC0/DAC 通道状态的纯硬件判断 |
+| `emu/core/cpu.py` | 4 处固定 PC 快路径（`0xFFED7EEC`、`0xFFE8A56F`、`0xFFF14222`、`0xFFF8BB0E`） | 即使指令匹配也可能跳过设备访问和事件 | Phase 0 建立禁用开关，最终删除固定 PC 分派或改为与地址无关的识别 |
 
 ## 4. 目标架构
 
@@ -160,7 +160,7 @@ RX CPU Core ──► MemoryBus（区间路由、大端子字访问、访问 PC 
 | 对象 | 实施前须确认 | 最小验收 |
 | --- | --- | --- |
 | GPIO / Sub-CPU | 区分输出锁存、方向、上拉、外部驱动与实际线电平，方向切换也可产生边沿。记录 REQ、ACK、采样沿、位序、收发切换及帧边界。现桩在 RAM 中写两字节头和 53 字节载荷，长度填 55，线上长度与校验仍待证实 | 正常应答先于超时，固件接收并解析版本和编码器。断开从机时由真实计数器触发超时，重试时清除旧事件。覆盖中途撤销、迟到 ACK 和编码器 255↔0 回绕 |
-| EEPROM | `emu/icf.py` 定义容量 `0x40000`，16 位偏移仅能覆盖四分之一。跟踪四个 64 KiB 区间的控制字、片选或额外地址字节。`0xA0/0xA1` 是含读写位的候选控制字，`0x3F` 掩码只证明驱动分块线索 | 在四个区间同偏移写不同值并重读，覆盖 `0xFFFF/0x10000`、末地址、页尾、重复起始、末字节 NACK、写忙轮询和复位中断写。未确认映射时拒绝持久化，禁止截断高位 |
+| EEPROM | `emu/utils/icf.py` 定义容量 `0x40000`，16 位偏移仅能覆盖四分之一。跟踪四个 64 KiB 区间的控制字、片选或额外地址字节。`0xA0/0xA1` 是含读写位的候选控制字，`0x3F` 掩码只证明驱动分块线索 | 在四个区间同偏移写不同值并重读，覆盖 `0xFFFF/0x10000`、末地址、页尾、重复起始、末字节 NACK、写忙轮询和复位中断写。未确认映射时拒绝持久化，禁止截断高位 |
 | RTC / 复位 | 确认串行协议、BCD 位掩码、读快照和秒信号。注入固定初始日期供回归，生产默认沿用本地时间 | 跨分钟、午夜、闰日、校时与 IRQ 清除。软复位保留 RTC 和已提交 EEPROM，清空在途事务、旧事件、输入队列和帧缓存 |
 | LCD | 跟踪 `0x06000000..0x0601FFFF` 的实际命令、数据宽度、方向、颜色顺序和窗口端点。先用合成轨迹验证，再回放固件初始化 | 四角异色、单像素、换行、窗口重设、复位和不完整传输。raw 保持 179,200 字节大端 RGB565，PNG、状态摘要及流输出读取同一代快照 |
 | DSP / NOR | 五份 DSP 镜像均长 `0x40000`，在文件偏移 `0x10020` 和 `0x3FFEE` 各有一份 16 字节版本字段。对当前格式解码两处并核对一致。区分映射只读的 component4 和 `0x7D348` 桩涉及的未知设备 | 显式路径优先，自动发现只在 CLI 完成，向预热和正式会话传入相同字节。缺失、截断、字段冲突给出诊断。有效但错配的镜像返回自身版本，观察固件错误路径，禁止按主控版本补值 |
@@ -208,14 +208,14 @@ RX CPU Core ──► MemoryBus（区间路由、大端子字访问、访问 PC 
    - 删除 `0xFFF01A80`、`0xFFF019ED` Hook。
 3. **外部 RTC 从设备**：
    - 反汇编确认 `0xFFF062ED` / `0xFFF06318` / `0xFFF0660A` / `0xFFF06685` 底层引脚与协议，实现基于 `ticks` 的 BCD 寄存器读写；
-   - 删除 `emu/rtc.py` 全部 4 个 Hook 及 `CACHE = 0x4F1DA`。
+   - 删除 `emu/hardware/board/rtc.py` 全部 4 个 Hook 及 `CACHE = 0x4F1DA`。
 
 ### Phase 4：按键矩阵、ADC、DSP 与音频
 
 - **按键与侧键**：建模 `PORT3.PIDR`（`0x8C043`）及按键矩阵扫描引脚，`KEY_MATRIX` 改为物理引脚映射，冷启动不注入按键；删除 `0xFFEBB695`、`0xFFEBB2D9`、`0xFFE6D40A` 及 `_set_key` 对 `MESSAGE_ID`/`0x4BE0C` 的直写；
 - **ADC 与门控**：反汇编并建模底层寄存器，删除 `0xFFE97095`、`0xFFE9755C`、`0xFFE975CA`；
 - **DSP 与剩余桩**：确认 `0xFFEAD7C2`、`0x0007D348`、`0xFFE8F346`、`0xFFEB6DF7` 的底层寄存器交互；接入 `--dsp component3.bin` 版本解析，补齐对应外设模型后删除 Hook；
-- **音频**：改造 `emu/audio.py`，基于 CMT1 / DMAC0 / DAC 寄存器状态控制蜂鸣器，移除 `TONE_STATE = 0x0004F13C`。
+- **音频**：改造 `emu/hardware/board/audio.py`，基于 CMT1 / DMAC0 / DAC 寄存器状态控制蜂鸣器，移除 `TONE_STATE = 0x0004F13C`。
 
 ### Phase 5：全版本回归与清理
 

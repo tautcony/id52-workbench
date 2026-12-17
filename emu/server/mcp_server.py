@@ -6,7 +6,7 @@ from typing import Any, Literal
 
 from mcp.server.fastmcp import FastMCP, Image
 
-from .ui_server import KEY_PRESS_TICKS
+from emu.runtime.session import KEY_PRESS_TICKS
 
 
 def create_server(port: int) -> FastMCP:
