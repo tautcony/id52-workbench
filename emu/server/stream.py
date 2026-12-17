@@ -235,6 +235,7 @@ class EmulatorStream:
         last_realtime = None
         last_running = None
         last_seq = None
+        last_lcd_key = None
         last_snapshot_epoch = getattr(session, "snapshot_epoch", 0)
         next_check = next_state = 0
         # Send the initial snapshot before waiting for the first command.
@@ -306,7 +307,19 @@ class EmulatorStream:
                 frame = None
                 if force or (auto and now >= next_check) or frames.pending is not None:
                     next_check = now + interval
-                    frame = frames.observe(session.frame_raw(), session.ticks, running)
+                    lcd = getattr(session, "lcd", None)
+                    cgen = getattr(lcd, "committed_generation", None)
+                    if isinstance(cgen, int):
+                        vis = session.display_visible() if callable(getattr(session, "display_visible", None)) else True
+                        lcd_key = (cgen, vis)
+                        if lcd_key != last_lcd_key or frames.pending is not None or snapshot_restored:
+                            last_lcd_key = lcd_key
+                            _, raw = lcd.committed_snapshot()
+                            if not vis:
+                                raw = session.frame_raw()
+                            frame = frames.observe(raw, session.ticks, running)
+                    else:
+                        frame = frames.observe(session.frame_raw(), session.ticks, running)
                 send_state = force or (running and now >= next_state)
                 if send_state:
                     if running != last_running or now >= next_state:

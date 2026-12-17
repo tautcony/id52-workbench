@@ -9,6 +9,11 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 
+_U32_STRUCT = struct.Struct(">I")
+_U32_UNPACK_FROM = _U32_STRUCT.unpack_from
+_U32_PACK_INTO = _U32_STRUCT.pack_into
+
+
 class MemoryErrorTrap(Exception):
     """Raised on unmapped/illegal device access when strict mode is enabled."""
 
@@ -682,6 +687,8 @@ class MemoryBus:
 
     def read_u8(self, addr: int) -> int:
         addr &= 0xFFFFFFFF
+        if addr < self.RAM_LOW_SIZE:
+            return self.ram_low[addr]
         buf, off = self._resolve(addr, 1, write=False)
         if buf is not None:
             return buf[off]
@@ -699,6 +706,9 @@ class MemoryBus:
 
     def read_u16(self, addr: int) -> int:
         addr &= 0xFFFFFFFF
+        if addr <= self.RAM_LOW_SIZE - 2:
+            ram = self.ram_low
+            return (ram[addr] << 8) | ram[addr + 1]
         buf, off = self._resolve(addr, 2, write=False)
         if buf is not None:
             return (buf[off] << 8) | buf[off + 1]
@@ -719,9 +729,11 @@ class MemoryBus:
 
     def read_u32(self, addr: int) -> int:
         addr &= 0xFFFFFFFF
+        if addr <= self.RAM_LOW_SIZE - 4:
+            return _U32_UNPACK_FROM(self.ram_low, addr)[0]
         buf, off = self._resolve(addr, 4, write=False)
         if buf is not None:
-            return struct.unpack_from(">I", buf, off)[0]
+            return _U32_UNPACK_FROM(buf, off)[0]
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             return self._read_mmio(addr, 4)
         if self.DISPLAY_IO_BASE <= addr and addr + 4 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
@@ -740,6 +752,9 @@ class MemoryBus:
     def write_u8(self, addr: int, val: int) -> None:
         addr &= 0xFFFFFFFF
         val &= 0xFF
+        if addr < self.RAM_LOW_SIZE:
+            self.ram_low[addr] = val
+            return
         buf, off = self._resolve(addr, 1, write=True)
         if buf is not None:
             buf[off] = val
@@ -759,6 +774,11 @@ class MemoryBus:
     def write_u16(self, addr: int, val: int) -> None:
         addr &= 0xFFFFFFFF
         val &= 0xFFFF
+        if addr <= self.RAM_LOW_SIZE - 2:
+            ram = self.ram_low
+            ram[addr] = val >> 8
+            ram[addr + 1] = val & 0xFF
+            return
         buf, off = self._resolve(addr, 2, write=True)
         if buf is not None:
             buf[off] = (val >> 8) & 0xFF
@@ -783,9 +803,12 @@ class MemoryBus:
     def write_u32(self, addr: int, val: int) -> None:
         addr &= 0xFFFFFFFF
         val &= 0xFFFFFFFF
+        if addr <= self.RAM_LOW_SIZE - 4:
+            _U32_PACK_INTO(self.ram_low, addr, val)
+            return
         buf, off = self._resolve(addr, 4, write=True)
         if buf is not None:
-            struct.pack_into(">I", buf, off, val)
+            _U32_PACK_INTO(buf, off, val)
             return
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             self._write_mmio(addr, 4, val)
