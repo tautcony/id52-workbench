@@ -34,6 +34,7 @@ from .keypad import ALL_KEY_NAMES, KeypadMatrix
 from .lcd import LcdController
 from .memory import MemoryBus, MemoryErrorTrap
 from .rtc import CalendarClock
+from .snapshot import SnapshotError, load_snapshot_bytes, load_snapshot_file, save_snapshot_bytes
 from .spiflash import ScifaSpiFlash, extract_dsp_version
 from .stream import EmulatorStream
 from .subcpu import SubCpuDevice
@@ -143,6 +144,8 @@ class EmuSession:
         dsp_rom: bytes | None = None,
         legacy_hle: bool = False,
         diagnostics: bool = False,
+        snapshot: bytes | Path | str | None = None,
+        verify_rom: bool = True,
     ) -> None:
         self.lock = threading.RLock()
         self.rom = rom
@@ -160,13 +163,18 @@ class EmuSession:
         self.ticks = 0
         self.exec_wall_ms = 0.0
         self.status = "init"
+        self.snapshot_epoch = 0
         self._png: bytes | None = None
         self._png_gen = -1
         self._stall_anchor: int | None = None
         self._stall_lo = 0
         self._stall_hi = 0
         self._stall_ticks = 0
-        self._reset()
+        if snapshot is not None:
+            self._reset(boot_steps=0)
+            self.load_snapshot(snapshot, verify_rom=verify_rom)
+        else:
+            self._reset()
 
     @property
     def eeprom_path(self) -> Path | None:
@@ -191,7 +199,7 @@ class EmuSession:
         if cpu is not None:
             cpu.request_reschedule()
 
-    def _reset(self) -> None:
+    def _reset(self, *, boot_steps: int = 60_000) -> None:
         self.mem = MemoryBus(self.rom, self.ext_flash, diagnostics=self.diagnostics)
         self.mem.current_tick = self.ticks
         self.mem.diagnostic_context = self._diagnostic_context
@@ -261,7 +269,35 @@ class EmuSession:
         self._stall_lo = 0
         self._stall_hi = 0
         self._stall_ticks = 0
-        self._run_steps(60_000)
+        if boot_steps > 0:
+            self._run_steps(boot_steps)
+
+    def save_snapshot(self, path: Path | str | None = None) -> bytes:
+        """Capture the full emulator runtime state as a compressed snapshot archive."""
+        with self.lock:
+            data = save_snapshot_bytes(self)
+        if path is not None:
+            target = Path(path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(f".{target.name}.tmp")
+            tmp.write_bytes(data)
+            tmp.replace(target)
+        return data
+
+    def load_snapshot(
+        self,
+        source: bytes | bytearray | Path | str,
+        *,
+        verify_rom: bool = True,
+    ) -> dict[str, Any]:
+        """Restore emulator runtime state from a snapshot archive."""
+        with self.lock:
+            if isinstance(source, (bytes, bytearray)):
+                manifest = load_snapshot_bytes(self, bytes(source), verify_rom=verify_rom)
+            else:
+                manifest = load_snapshot_file(self, source, verify_rom=verify_rom)
+            self.snapshot_epoch += 1
+            return manifest
 
     def _diagnostic_context(self) -> dict[str, Any]:
         cpu = getattr(self, "cpu", None)
@@ -581,12 +617,22 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
         def log_message(self, format: str, *args: object) -> None:
             return
 
-        def _send(self, status: int, content_type: str, body: bytes) -> None:
+        def _send(
+            self,
+            status: int,
+            content_type: str,
+            body: bytes,
+            *,
+            headers: dict[str, str] | None = None,
+        ) -> None:
             try:
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.send_header("Cache-Control", "no-store")
+                if headers:
+                    for key, value in headers.items():
+                        self.send_header(key, value)
                 self.end_headers()
                 self.wfile.write(body)
             except (BrokenPipeError, ConnectionResetError):
@@ -609,6 +655,18 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 self._send(HTTPStatus.OK, "application/octet-stream", session.frame_raw())
             elif path == "/api/frame.png":
                 self._send(HTTPStatus.OK, "image/png", session.frame_png())
+            elif path == "/api/snapshot":
+                with session.lock:
+                    ticks = session.ticks
+                    data = session.save_snapshot()
+                self._send(
+                    HTTPStatus.OK,
+                    "application/zip",
+                    data,
+                    headers={
+                        "Content-Disposition": f'attachment; filename="id52-snapshot-{ticks}ms.id52snap"',
+                    },
+                )
             else:
                 rel = path.lstrip("/")
                 if rel and _DIST_DIR.is_dir():
@@ -621,6 +679,27 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             path = urlparse(self.path).path
+            if path == "/api/snapshot":
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > 64 * 1024 * 1024:
+                    self._send(
+                        HTTPStatus.BAD_REQUEST,
+                        "application/json",
+                        json.dumps({"error": "快照文件大小无效"}, ensure_ascii=False).encode("utf-8"),
+                    )
+                    return
+                raw = self.rfile.read(length)
+                try:
+                    session.load_snapshot(raw)
+                except (SnapshotError, ValueError) as exc:
+                    self._send(
+                        HTTPStatus.BAD_REQUEST,
+                        "application/json",
+                        json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"),
+                    )
+                    return
+                self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
+                return
             if path != "/api/action":
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
                 return
@@ -655,6 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8520)
+    parser.add_argument("--snapshot", type=Path, help="从指定快照文件恢复运行状态（暂停在快照时刻）")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
 
@@ -705,7 +785,16 @@ def main(argv: list[str] | None = None) -> int:
         # EEPROM, interrupt counters and the usual boot instruction budget.
         EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
         print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
-    session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom)
+    try:
+        session = EmuSession(
+            rom,
+            ext,
+            eeprom=eeprom,
+            dsp_rom=dsp_rom,
+            snapshot=args.snapshot,
+        )
+    except SnapshotError as exc:
+        parser.error(str(exc))
     session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
