@@ -61,8 +61,23 @@ class HoldTests(unittest.TestCase):
             self.send({"type": "key_hold", "key": "MAIN_DUAL"})
             self.assertEqual(self.session.ticks, 0)
             self.send({"type": "key_release"}, {"type": "key_release"})
-        self.assertEqual(self.session.ticks, 1500 + KEY_RELEASE_TICKS)
+        self.assertEqual(self.session.ticks, 0)
+        self.session._advance_ticks(1500)
+        self.assertEqual(self.session._active_key, "MAIN_DUAL")
+        self.session._advance_ticks(1)
         self.assertIsNone(self.session._active_key)
+
+
+    def test_inputs_do_not_buy_time(self):
+        for _ in range(10):
+            self.stream.remote_action({"type": "key", "key": "MENU"})
+            self.stream.remote_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+        self.assertEqual(self.session.ticks, 0)
+        self.send({"type": "run"})
+        for kind in ("tick", "steps", "step10k"):
+            with self.assertRaises(ValueError):
+                self.stream.remote_action({"type": kind})
+        self.assertEqual(self.session.ticks, 0)
 
 
 class StreamTests(unittest.TestCase):
@@ -164,18 +179,40 @@ class StreamTests(unittest.TestCase):
         pacer.reset(600)
         self.assertEqual(pacer.delay(600), 0.005)
         now.return_value = 17_000_000
-        self.assertEqual(pacer.delay(605), 0)
-        self.assertEqual(pacer.delay(610), 0)
-        self.assertEqual(pacer.delay(615), 0.003)
+        self.assertTrue(pacer.ready(605))
+        self.assertEqual(pacer.delay(610), 0.004)
+        now.return_value = 21_000_000
+        self.assertTrue(pacer.ready(610))
+        self.assertEqual(pacer.delay(615), 0.004)
+        now.return_value = 25_000_000
+        self.assertTrue(pacer.ready(615))
+        self.assertEqual(pacer.delay(620), 0.004)
         now.return_value = 60_000_000_000
-        self.assertEqual(pacer.delay(615), 0)
-        self.assertEqual(pacer.delay(2615), 0.005)
+        self.assertTrue(pacer.ready(620))
+        self.assertEqual(pacer.delay(625), 0.005)
         pacer.reset(615)
         self.assertEqual(pacer.delay(615), 0.005)
         pacer.enabled = False
         self.assertEqual(pacer.delay(615), 0)
 
-    def test_encoder_routes_to_schedule_when_running_and_handle_when_paused(self):
+    @patch("emu.stream.time.monotonic_ns")
+    def test_realtime_recovers_repeated_jitter_without_drift_or_overshoot(self, now):
+        now.return_value = 0
+        pacer = RealtimePacer()
+        pacer.reset(0)
+        ticks = 0
+        for ms in range(1, 10001):
+            now.return_value = ms * 1_000_000
+            # Simulate an 8 ms scheduling stall every 100 ms.
+            if 40 <= ms % 100 < 48:
+                continue
+            if pacer.ready(ticks):
+                ticks += pacer.chunk
+                self.assertFalse(pacer.ready(ticks))
+            self.assertLessEqual(ticks, ms)
+        self.assertEqual(ticks, 10000)
+
+    def test_encoder_always_scheduled(self):
         session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
         session.state_dict.return_value = {"status": "max_steps"}
         session.frame_raw.return_value = b"A"
@@ -191,5 +228,5 @@ class StreamTests(unittest.TestCase):
                 patch("emu.stream.time.monotonic", side_effect=[0, 0.1, 0.2, 0.3, 0.4]), \
                 patch("emu.stream.time.monotonic_ns", side_effect=range(0, 100_000_000, 10_000_000)):
             stream.serve(Mock(), ws)
-        session.handle_action.assert_called_once_with({"type": "encoder", "encoder": "DIAL", "delta": 1, "id": 1})
-        session.schedule_encoder.assert_called_once_with({"type": "encoder", "encoder": "VOL", "delta": -1, "id": 3})
+        session.handle_action.assert_not_called()
+        self.assertEqual([c.args[0]["encoder"] for c in session.schedule_encoder.call_args_list], ["DIAL", "VOL"])

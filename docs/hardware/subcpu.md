@@ -48,9 +48,9 @@
 | `0..5` | 6 | `"302E00"` | Sub-CPU 固件版本串（对应 `3.02-E00`） |
 | `6..11` | 6 | `"010000"` | 副控子状态标识 |
 | `32..35`、`42..47` | 10 | 每对 `0C 00` | 其余模拟采样 |
-| `36..37` | 2 | `04 00` | DC IN |
-| `38..39` | 2 | `06 02` | 电池检测 |
-| `40..41` | 2 | `05 19` | 电池电压采样 |
+| `36..37` | 2 | `04 78` | DC IN |
+| `38..39` | 2 | `06 58` | 电池检测 |
+| `40..41` | 2 | `06 37` | 电池电压采样 |
 | `48..49` | 2 | `encoders[0]`, `encoders[1]` | `DIAL`、`VOL` 编码器 8-bit 计数（`ENCODER_OFFSET = 48`） |
 | `50` | 1 | `key_columns`（默认 `0xFF`） | 前面板按键矩阵当前行选的列电平（低有效，由 `KeypadMatrix` 实时更新） |
 | `51` | 1 | `0x01` | 输入状态字（`0xFFEAF749..0xFFEAF76D` 采样：`bit0` 低有效 = `P-PTT`，经 `0xFFE97E3D`/`0xFFE7520F` 写入 `0x47665.bit7`；`bit1` 高有效 = `0x47665.bit6`；`bit2` 高有效 = 主频段条形表 8 格） |
@@ -58,9 +58,10 @@
 
 ## 5. 运行中切换电源（固件 1.27）
 
-控制台的电源类型和电压经 `power` 动作送入 Sub-CPU，例如 `{"type":"power","source":"lithium","mv":7800}`。运行中排入状态帧，暂停时在恢复执行后采样。复位保留输入，快照恢复输入及原有帧队列。切换类型时使用该类型的预设电压，默认外部 12.0 V，锂电池 7.4 V，干电池 7.5 V。外部供电时假设同时装有 7.4 V 锂电池。
+电池和 DC IN 独立输入。默认连接 12.0 V 外部电源并装有 7.4 V 锂电池，干电池预设 7.5 V。使用 `{"type":"power","battery_mv":7800,"external_mv":13800}` 分别更新两路，`external_connected=false` 断开外部输入并保留其设置。暂停时要先推进仿真时间，固件才会采样。
 
-- `0xFFE97D93 / 0xFFE97DA4 / 0xFFE97DB5` 分别读取偏移 36、38、40 开始的两个字节，按 `(hi << 7) + lo` 重组。模型按外部 12 V 对应 512、检测通道约 9.61 mV/计数、电池通道约 11.13 mV/计数换算。参考 `0xFFEC765D`、`0xFFEC7C36` 的比例计算，绝对电压和电池包识别尚未经实机校准。
+- `0xFFE97D93 / 0xFFE97DA4 / 0xFFE97DB5` 分别读取偏移 36、38、40 开始的两个字节，按 `(hi << 7) + lo` 重组。按 `0xFFEC883F / 0xFFEC8865` 的显示换算反推采样。DC 取 `4 × round(mV × 0x43BC / (10 × 0x2010C))`，电池取 `round(mV × 0x8BDD0 / (10 × 0x7DAF0))`。旧采样把 12.0 V 和 7.4 V 显示成了 9.7 V 和 6.0 V。
+- [TMR0/1](onchip-peripherals.md#tmr01-与电源采样) 周期中断驱动采样，约 20 次后经 `0xFFEC832B / 0xFFEC861F / 0xFFEC7E7A` 更新电池 `0x403DC` 和外部 `0x403DE`。从 1.27 的 VOLTAGE 页面快照连续观察，外部 12.0 V 调至 13.8 V 后原页更新。充电时固件可用 Charging... 替代电池读数。断开外部输入显示 ---V，电池从 7.8 V 调至 8.2 V 后原页更新。尚未校准实机电池包和充电行为。
 - `0xFFEC7A80` 取 DC 采样右移两位，与 `0x4C` 等阈值比较。识别外接后 `0xFFEC7B4F` 写入状态 6，最终反映在 `0x41BE7`。详见[待机背光](lcd-controller.md#5-待机背光与供电127)。
 - 干电池使用低检测采样并拉高 P4.0，锂电池恢复检测采样并拉低 P4.0。`0xFFEC7BD1` 检测引脚变化后请求刷新，`0xFFEC7BF5` 读取采样，`0x403BE` 随两种预设分别变为 0、1。该映射模拟检测输入，不能据此推断所有电池型号、充电行为或真实欠压阈值。
 
@@ -70,4 +71,10 @@
 uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_power_action_drives_firmware_and_dc_backlight tests.test_snapshot.SnapshotTests.test_power_roundtrip_and_reset
 ```
 
-保持原始 `52_eeprom.bin` 设置（内存副本），tick 6500 从外部切到锂电池，tick 7300 时 `0x41BE7 = 0`，tick 78300 时 PG7 低、PF5 高。切回外部后 tick 79100 时状态恢复 6、PG7 高。浏览器用原始 ICF 连续运行，外部 12.0 V 调至 6.0 V 后待机约 10 秒，背光 DAC 从 3071 降至 383，调回 12.0 V 后恢复 3071。
+保持原始 `52_eeprom.bin` 设置（内存副本），tick 6500 从外部切到锂电池，tick 7300 时 `0x41BE7 = 0`，tick 78300 时 PG7 低、PF5 高。切回外部后 tick 79100 时状态恢复 6、PG7 高。
+
+单独验证电压刷新时使用原厂 1.27 和 ICF，启动 6500 ticks，每次改压再推进 3200 ticks 后读取固件采样值。
+
+```sh
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_voltage_samples_refresh_without_source_change
+```

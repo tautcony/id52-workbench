@@ -66,3 +66,9 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 改为 Auto (2)、5sec (0)、Dim Screen OFF 后，按 SQL 200 ticks 再释放。释放后 4500 ticks 仍亮，5500 ticks 时熄灭，再按 SQL 200 ticks 恢复。期间 `PORTF.5` 保持高，`PORTG.PODR`（`0x8C030`）从 `88` 变为 `08` 再恢复 `88`。`0xFFEFDC58` 选择档位，`0xFFEFDB58` 查 `0xFFE06A07`，`0xFFEFDB95` 写 bit 7。模拟器按该输出控制可见帧，保留 GRAM。`0xFFEFDC53` 写 DAC 通道 1（`0x88042`）。Web 画布用 `sqrt(DAC / 0x0BFF)` 近似显示亮度，上限为 1。原始 RGB565 和 PNG 不做调光，熄灭时输出黑帧。快照保留 DAC 值，旧快照没有此字段时沿用全亮显示，开关仍由 GPIO 决定。
 
 调暗对照可在上述用例中保留 ICF 的 `0x3D712 = 1`，其余设置不变。tick 6500 时 DAC 为 `0x0BFF`，tick 12200 时为 `0x017F`，PG7 仍高。此时按 SQL 可恢复最高档。另一次持续空闲时，Dim Timer 首档为 300 个 200 ms 周期，tick 76700 时 PG7 已低，再按 SQL 200 ticks 恢复。未校准实机亮度曲线。
+
+### PTT 与关机的区别（1.27）
+
+使用根目录 `52_eeprom.bin` 启动 6500 ticks 后按住 PTT，`0xFFF0144F` 写 PF5，tick 6524 时 PF5 拉低。期间 PG7 保持高，DAC 为 3071，LCD 仍处于 DISPON 和 SLPOUT 状态。松键后 PF5 恢复高电平。PF5 的实际板级用途待确认，不能用它单独判断面板断电。
+
+使用 `52_JPN_250909.icf` 在 tick 6500 长按 POWER 1500 ticks 后释放，tick 8000 背光仍亮，tick 20000 已进入 WAIT，PG7 拉低且 DAC 为 0。模拟器用 PG7 判断背光，以 WAIT 且背光关闭推断关机。待机超时仅关闭背光。回归用例见 `tests.test_p4_peripherals.EndToEndHardwareDspTests` 的 `test_build_127_ptt_keeps_display_visible` 和 `test_build_127_power_off_and_wake`。

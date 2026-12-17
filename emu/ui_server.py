@@ -17,16 +17,17 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from PIL import Image
 
+from . import monitor
 from .adc import S12AdController
 from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
 from .dsp import DspSerial
 from .eeprom import Eeprom24xxDevice
-from .gpio import GpioController, PORT3, PORTF, PORTG
+from .gpio import GpioController, PORT3, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .icu import Icu
@@ -46,7 +47,6 @@ FB_WIDTH = 320
 FB_HEIGHT = 280
 FB_STRIDE = 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
-_PORTF_POWER_MASK = 1 << 5
 _PORTG_BACKLIGHT_MASK = 1 << 7
 _BLACK_FRAME = bytes(FB_SIZE)
 
@@ -101,7 +101,7 @@ def image_diagnostics(rom: bytes) -> dict[str, Any]:
     }
 
 
-KEY_PRESS_TICKS = 45
+KEY_PRESS_TICKS = 70
 KEY_RELEASE_TICKS = 120
 ENCODER_SETTLE_TICKS = 45
 
@@ -123,7 +123,6 @@ def load_eeprom_file(path: Path) -> bytes:
         return parse_icf(raw.decode("ascii"))
     return raw
 
-_UI_HTML_PATH = Path(__file__).with_name("ui.html")
 _DIST_DIR = Path(__file__).with_name("dist").resolve()
 
 
@@ -236,7 +235,7 @@ class EmuSession:
         self.subcpu = SubCpuDevice()
         self.subcpu.install(self.gpio)
         if previous is not None:
-            self.subcpu.set_power(previous.power_source, previous.power_mv, notify=False)
+            self.subcpu.set_power(**previous.power_state(), notify=False)
         self.keypad = KeypadMatrix()
         self.keypad.install(self.gpio, self.subcpu)
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
@@ -363,14 +362,12 @@ class EmuSession:
         if self._hold_start is None:
             return
         if paused:
-            # Limit synchronous replay to three seconds of guest time.
+            # A paused tap is delivered only when guest time advances.
             minimum = max(KEY_PRESS_TICKS, min(minimum, 3000))
         end = max(self.ticks, self._hold_start + minimum)
         self._hold_start = None
         self._key_events.append((end, None))
         self._key_ready = end + KEY_RELEASE_TICKS
-        if paused:
-            self._advance_ticks(self._key_ready - self.ticks)
 
     def cancel_hold(self) -> None:
         if self._hold_start is None:
@@ -384,7 +381,7 @@ class EmuSession:
 
     def schedule_key(self, action: dict[str, Any]) -> None:
         """Queue a pulse on the guest timeline without jumping ahead of real time."""
-        duration = _clamp_int(action.get("ticks"), 1, 200, KEY_PRESS_TICKS)
+        duration = _clamp_int(action.get("ticks"), 1, 3000, KEY_PRESS_TICKS)
         self.begin_hold(action)
         self.end_hold(duration)
 
@@ -492,22 +489,19 @@ class EmuSession:
         return buf.getvalue()
 
     def panel_powered(self) -> bool:
-        return not (self.gpio.pdr[PORTF] & _PORTF_POWER_MASK) or bool(
-            self.gpio.podr[PORTF] & _PORTF_POWER_MASK
-        )
+        # PF5 also falls during PTT. Infer shutdown from WAIT with the light off.
+        return not self.cpu.waiting or self.backlight_on()
 
     def backlight_on(self) -> bool:
-        if not self.panel_powered():
-            return False
         if not self.gpio.pdr[PORTG] & _PORTG_BACKLIGHT_MASK:
             return True
         return bool(self.gpio.podr[PORTG] & _PORTG_BACKLIGHT_MASK)
 
     def display_visible(self) -> bool:
+        if not self.gpio.pdr[PORTG] & _PORTG_BACKLIGHT_MASK:
+            return True
         if not self.backlight_on():
             return False
-        if not self.gpio.pdr[PORTF] & _PORTF_POWER_MASK:
-            return True
         return self.lcd.display_on and self.lcd.sleep_out
 
     def render_png(self) -> bytes:
@@ -543,8 +537,9 @@ class EmuSession:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
-            elif kind == "power":
-                self.subcpu.set_power(payload.get("source", ""), payload.get("mv"), notify=self.ticks > 0)
+            elif kind in ("power", "gpio", "rtc", "adc"):
+                monitor.configure(self, payload)
+                self.seq += 1
             elif kind == "tick":
                 self._advance_ticks(_clamp_int(payload.get("count"), 1, MAX_TICK_BATCH, 1))
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
@@ -558,7 +553,7 @@ class EmuSession:
                 key_name = str(payload.get("key", ""))
                 if key_name not in ALL_KEY_NAMES:
                     raise ValueError(f"未知按键：{key_name!r}")
-                hold = _clamp_int(payload.get("ticks"), 1, 200, KEY_PRESS_TICKS)
+                hold = _clamp_int(payload.get("ticks"), 1, 3000, KEY_PRESS_TICKS)
                 self._set_key(key_name)
                 try:
                     self._advance_ticks(hold)
@@ -610,6 +605,7 @@ class EmuSession:
             visible_fb = fb if visible else _BLACK_FRAME
             return {
                 "seq": self.seq,
+                "devices": monitor.telemetry(self),
                 "pc": f"{self.cpu.pc:08X}",
                 "sp": f"{self.cpu.r[0]:08X}",
                 "steps": self.cpu.steps,
@@ -617,7 +613,7 @@ class EmuSession:
                 "ticks": self.ticks,
                 "emulated_ms": self.ticks,
                 "wall_ms": round(self.exec_wall_ms, 1),
-                "emu_real_ratio": round(self.ticks / self.exec_wall_ms, 4) if self.exec_wall_ms > 0 else 0.0,
+                "queued_inputs": len(self._key_events) + len(self._encoder_events),
                 "tick_irq": self.icu.delivered[164],
                 "tick_deferred": 0,
                 "tick_pending": self.icu.is_pending(164),
@@ -632,6 +628,7 @@ class EmuSession:
                 "lcd_generation": gen,
                 "backlight_on": backlight,
                 "backlight_dac": self.audio.backlight_dac,
+                **self.subcpu.power_state(),
                 "power_source": self.subcpu.power_source,
                 "power_mv": self.subcpu.power_mv,
                 "power_presets": POWER_PRESETS,
@@ -685,9 +682,21 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 if dist_index.is_file():
                     self._send(HTTPStatus.OK, "text/html; charset=utf-8", dist_index.read_bytes())
                 else:
-                    self._send(HTTPStatus.OK, "text/html; charset=utf-8", _UI_HTML_PATH.read_bytes())
-            elif path == "/api/state":
-                self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
+                    self._send(HTTPStatus.SERVICE_UNAVAILABLE, "text/plain", b"Build emu/web with npm run build")
+            elif path in ("/api/state", "/api/diagnostics", "/api/memory"):
+                try:
+                    with session.lock:
+                        if path == "/api/state":
+                            data = stream.state_dict()
+                        elif path == "/api/diagnostics":
+                            data = session.device_diagnostics()
+                        else:
+                            query = parse_qs(urlparse(self.path).query)
+                            data = monitor.read_memory(session, int(query["address"][0], 0), int(query["length"][0]))
+                except (ValueError, KeyError) as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json", json.dumps({"error": str(exc)}).encode())
+                    return
+                self._send(HTTPStatus.OK, "application/json", json.dumps(data).encode())
             elif path == "/api/frame.raw":
                 self._send(HTTPStatus.OK, "application/octet-stream", session.frame_raw())
             elif path == "/api/frame.png":
@@ -745,18 +754,22 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 payload = json.loads(self.rfile.read(length) or b"{}")
                 if not isinstance(payload, dict):
                     raise ValueError("请求体必须是 JSON 对象")
-                session.handle_action(payload)
-            except (ValueError, json.JSONDecodeError) as exc:
+                with session.lock:
+                    stream.remote_action(payload)
+                    state = stream.state_dict()
+            except (ValueError, KeyError, TypeError, OverflowError) as exc:
                 self._send(HTTPStatus.BAD_REQUEST, "application/json",
                            json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return
-            self._send(HTTPStatus.OK, "application/json", json.dumps(session.state_dict()).encode("utf-8"))
+            self._send(HTTPStatus.OK, "application/json", json.dumps(state).encode("utf-8"))
 
     return Handler
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
+    parser.add_argument("command", nargs="?", choices=["mcp"], help="通过 stdio MCP 连接已运行的本地模拟器")
+    parser.add_argument("--mcp", action="store_true", help="同时启动仿真、Web UI 和 stdio MCP")
     parser.add_argument("--dir", type=Path, help="固件镜像目录（自动读取 component1/3/4.bin）")
     parser.add_argument("--rom", type=Path, help="主控 ROM 镜像（component1.bin）")
     parser.add_argument("--dsp", type=Path, help="DSP SPI Flash 镜像（component3.bin）")
@@ -774,6 +787,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--snapshot", type=Path, help="从指定快照文件恢复运行状态（暂停在快照时刻）")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
+
+    if args.command or args.mcp:
+        from .mcp_server import serve
+        if args.host not in ("localhost", "127.0.0.1"):
+            parser.error("MCP 仅支持本机模拟器")
+        if args.command:
+            if args.mcp or any((args.dir, args.rom, args.ext, args.eeprom, args.icf, args.snapshot, args.dsp)):
+                parser.error("连接已有实例请用 mcp --port，启动新实例请用 --mcp")
+            serve(args.port)
+            return 0
 
     use_jit = sys.implementation.name == "pypy"
     if use_jit:
@@ -821,7 +844,7 @@ def main(argv: list[str] | None = None) -> int:
         # Only compiled traces survive. The live session starts with fresh RAM,
         # EEPROM, interrupt counters and the usual boot instruction budget.
         EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp_rom).handle_action({"type": "tick", "count": 600})
-        print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s")
+        print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s", file=sys.stderr)
     try:
         session = EmuSession(
             rom,
@@ -835,6 +858,15 @@ def main(argv: list[str] | None = None) -> int:
     session.eeprom_path = args.eeprom
     server = ThreadingHTTPServer((args.host, args.port), make_handler(session))
     url = f"http://{args.host}:{args.port}/"
+    if args.mcp:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            print(f"ID-52 UI Emulator listening at {url}", file=sys.stderr)
+            serve(server.server_port)
+        finally:
+            server.shutdown()
+            server.server_close()
+        return 0
     print(f"ID-52 UI Emulator listening at {url}")
     if not args.no_browser:
         webbrowser.open(url)

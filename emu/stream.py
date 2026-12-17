@@ -2,6 +2,7 @@
 
 import json
 import select
+import threading
 import time
 from itertools import chain
 from urllib.parse import urlparse
@@ -46,24 +47,37 @@ class FrameCommitter:
 class RealtimePacer:
     """Schedule batches against absolute deadlines, including execution and I/O time."""
 
-    MAX_LAG_NS = 2_000_000_000
+    # Recover ordinary scheduler stalls gradually. Drop long suspend gaps.
+    MAX_LAG_NS = 250_000_000
+    RECOVERY_NS = 1_000_000
 
     def __init__(self):
         self.enabled = True
         self.chunk = 5
         self.anchor_ns = 0
+        self.next_dispatch_ns = 0
 
     def reset(self, ticks):
-        self.anchor_ns = time.monotonic_ns() - ticks * 1_000_000
+        now = time.monotonic_ns()
+        self.anchor_ns = now - ticks * 1_000_000
+        self.next_dispatch_ns = now
+        return now
+
+    def ready(self, ticks):
+        if self.delay(ticks) > 0:
+            return False
+        if self.enabled:
+            self.next_dispatch_ns = time.monotonic_ns() + self.chunk * 1_000_000 - self.RECOVERY_NS
+        return True
 
     def delay(self, ticks):
         if not self.enabled:
             return 0.0
         now = time.monotonic_ns()
-        # Discard excess backlog after a long host suspension, never skip guest ticks.
-        elapsed = ticks * 1_000_000
-        self.anchor_ns = max(self.anchor_ns, now - elapsed - self.MAX_LAG_NS)
-        deadline = self.anchor_ns + elapsed + self.chunk * 1_000_000
+        target = (ticks + self.chunk) * 1_000_000
+        if now - (self.anchor_ns + target) > self.MAX_LAG_NS:
+            self.anchor_ns = now - target
+        deadline = max(self.anchor_ns + target, self.next_dispatch_ns)
         return max(0, deadline - now) / 1_000_000_000
 
 
@@ -72,11 +86,87 @@ class EmulatorStream:
 
     def __init__(self, session):
         self.session = session
+        self.pacer = RealtimePacer()
+        self.run_elapsed_ns = 0
+        self.run_ticks = 0
         self.key_owner = None
         self.pressed_at = 0.0
         self.driver = None
         self.run_start = None
         self.run_ratio = None
+
+    def _start_clock(self):
+        ticks = self.session.ticks
+        self.run_start = (self.pacer.reset(ticks), ticks)
+        self.run_ratio = None
+        self.run_elapsed_ns = self.run_ticks = 0
+
+    def _pause(self):
+        if self.key_owner is not None:
+            self._cancel_key(self.key_owner)
+        self.driver = None
+        self._measure(self.session.ticks)
+        self.run_start = None
+
+    def _set_realtime(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("限速开关需要布尔值")
+        if self.pacer.enabled != enabled:
+            self.pacer.enabled = enabled
+            self.run_ratio = None
+            self.run_elapsed_ns = self.run_ticks = 0
+            if self.driver is not None:
+                self._start_clock()
+
+    def remote_action(self, action):
+        """Public controls queue inputs on the guest clock, even while paused."""
+        kind = action.get("type")
+        if kind == "run":
+            if self.driver is None:
+                worker = threading.Thread(target=self._drive, args=(self.session.snapshot_epoch,), daemon=True)
+                self.driver = worker
+                self._start_clock()
+                worker.start()
+        elif kind == "pause":
+            self._pause()
+        elif kind == "realtime":
+            self._set_realtime(action.get("enabled"))
+        elif kind == "reset":
+            self._pause()
+            self.run_ratio = None
+            self.run_elapsed_ns = self.run_ticks = 0
+            self.session.handle_action(action)
+        elif kind == "key":
+            if self.key_owner is not None:
+                raise ValueError("已有按键按下")
+            self.session.schedule_key(action)
+        elif kind == "encoder":
+            self.session.schedule_encoder(action)
+        elif kind in ("key_hold", "key_release", "key_cancel"):
+            raise ValueError("持续按键需要 WebSocket 连接")
+        elif kind in ("tick", "steps", "step10k") and self.driver is not None:
+            raise ValueError("请暂停后再手动推进")
+        else:
+            self.session.handle_action(action)
+
+    def _drive(self, epoch):
+        session = self.session
+        pacer = self.pacer
+        try:
+            while True:
+                with session.lock:
+                    if self.driver is not threading.current_thread() or epoch != session.snapshot_epoch:
+                        break
+                    delay = pacer.delay(session.ticks)
+                    if not delay and pacer.ready(session.ticks):
+                        session.handle_action({"type": "tick", "count": pacer.chunk})
+                        if session.status.startswith("trap") or session.status == "breakpoint":
+                            break
+                time.sleep(delay)
+        finally:
+            with session.lock:
+                if self.driver is threading.current_thread():
+                    self._pause()
 
     def upgrade(self, handler):
         origin = handler.headers.get("Origin")
@@ -104,8 +194,7 @@ class EmulatorStream:
             with self.session.lock:
                 self._cancel_key(ws)
                 if self.driver is ws:
-                    self.driver = None
-                    self.run_start = None
+                    self._pause()
 
     def _cancel_key(self, ws):
         if self.key_owner is ws:
@@ -141,9 +230,11 @@ class EmulatorStream:
         session = self.session
         interval = 0.25
         auto = True
-        pacer = RealtimePacer()
+        pacer = self.pacer
         frames = FrameCommitter()
+        last_realtime = None
         last_running = None
+        last_seq = None
         last_snapshot_epoch = getattr(session, "snapshot_epoch", 0)
         next_check = next_state = 0
         # Send the initial snapshot before waiting for the first command.
@@ -161,18 +252,14 @@ class EmulatorStream:
                         if kind == "settings":
                             interval = max(50, min(1000, int(action["interval"]))) / 1000
                             auto = bool(action["auto"])
-                            pacer.chunk = max(1, min(10, int(action["chunk"])))
-                            enabled = bool(action.get("realtime", True))
-                            if enabled != pacer.enabled:
-                                pacer.enabled = enabled
-                                pacer.reset(session.ticks)
+                            if "realtime" in action:
+                                self._set_realtime(action["realtime"])
                             next_check = 0
                             continue
                         if kind == "run":
-                            pacer.reset(session.ticks)
-                            self.run_start = (time.monotonic_ns(), session.ticks)
-                            self.run_ratio = None
-                            self.driver = ws
+                            if self.driver is None:
+                                self.driver = ws
+                                self._start_clock()
                         elif kind == "key_hold":
                             session.begin_hold(action)
                             self.key_owner = ws
@@ -182,49 +269,28 @@ class EmulatorStream:
                                 self.key_owner = None
                                 if self.driver is None:
                                     elapsed = round((time.perf_counter() - self.pressed_at) * 1000)
-                                    session.end_hold(elapsed, paused=True)
+                                    session.end_hold(max(1, min(3000, elapsed)), paused=True)
                                 else:
                                     session.end_hold()
                         elif kind == "key_cancel":
                             self._cancel_key(ws)
-                        elif kind == "pause":
-                            if self.key_owner is not None:
-                                self._cancel_key(self.key_owner)
-                            self.driver = None
                         else:
-                            if kind == "reset":
-                                self.key_owner = None
-                                self.driver = None
-                                self.run_ratio = None
-                                self.run_start = None
-                                audio_flush = True
-                            if kind == "key" and self.key_owner is not None:
-                                raise ValueError("已有按键按下")
-                            if kind == "key" and self.driver is not None:
-                                session.schedule_key(action)
-                            elif kind == "encoder" and self.driver is not None:
-                                session.schedule_encoder(action)
-                            else:
-                                session.handle_action(action)
-                            if kind in ("tick", "steps", "step10k") and self.driver is ws:
-                                pacer.reset(session.ticks)
-                                self.run_start = (time.monotonic_ns(), session.ticks)
-                                self.run_ratio = None
+                            self.remote_action(action)
+                            audio_flush = kind == "reset"
                     except (ValueError, KeyError, TypeError, OverflowError) as exc:
                         reply["error"] = str(exc)
-                elif self.driver is ws and pacer.delay(session.ticks) == 0:
+                elif self.driver is ws and pacer.ready(session.ticks):
                     session.handle_action({"type": "tick", "count": pacer.chunk})
 
                 if session.status.startswith("trap") or session.status == "breakpoint":
-                    self.driver = None
-                    if self.key_owner is not None:
-                        self._cancel_key(self.key_owner)
+                    self._pause()
                 snapshot_restored = False
                 current_snapshot_epoch = getattr(session, "snapshot_epoch", 0)
                 if current_snapshot_epoch != last_snapshot_epoch:
                     last_snapshot_epoch = current_snapshot_epoch
                     self.driver = None
                     self.run_ratio = None
+                    self.run_elapsed_ns = self.run_ticks = 0
                     self.run_start = None
                     if self.key_owner is not None:
                         self._cancel_key(self.key_owner)
@@ -232,7 +298,11 @@ class EmulatorStream:
                     snapshot_restored = True
                 running = self.driver is not None
                 now = time.monotonic()
-                force = message is not None or running != last_running or snapshot_restored
+                seq = getattr(session, "seq", None)
+                force = message is not None or running != last_running or snapshot_restored or (not running and seq != last_seq)
+                force |= last_realtime != pacer.enabled
+                last_realtime = pacer.enabled
+                last_seq = seq
                 frame = None
                 if force or (auto and now >= next_check) or frames.pending is not None:
                     next_check = now + interval
@@ -241,8 +311,7 @@ class EmulatorStream:
                 if send_state:
                     if running != last_running or now >= next_state:
                         next_state = now + self.STATE_INTERVAL
-                    reply.update(state=session.state_dict(), running=running)
-                    self._update_ratio(reply["state"], running, session.ticks)
+                    reply.update(state=self.state_dict(), running=running)
             if frame is not None:
                 sock.sendall(ws.send(events.BytesMessage(data=FRAME_MARKER + frame)))
             if send_state:
@@ -255,12 +324,19 @@ class EmulatorStream:
                 sock.sendall(ws.send(events.BytesMessage(data=AUDIO_FLUSH_MARKER)))
             last_running = running
 
-    def _update_ratio(self, state, running, current_ticks):
-        if self.run_start is not None:
-            started, ticks = self.run_start
-            elapsed = time.monotonic_ns() - started
-            if elapsed >= 1_000_000:
-                self.run_ratio = (current_ticks - ticks) * 1_000_000 / elapsed
-            if not running:
-                self.run_start = None
-        state["run_ratio"] = self.run_ratio
+    def _measure(self, ticks):
+        if self.run_start is None:
+            return
+        started, initial = self.run_start
+        self.run_elapsed_ns = time.monotonic_ns() - started
+        self.run_ticks = ticks - initial
+        if self.run_elapsed_ns >= 1_000_000:
+            self.run_ratio = self.run_ticks * 1_000_000 / self.run_elapsed_ns
+
+    def state_dict(self):
+        state = self.session.state_dict()
+        self._measure(self.session.ticks)
+        state.update(running=self.driver is not None, realtime=self.pacer.enabled,
+                     run_ratio=self.run_ratio, run_ticks=self.run_ticks,
+                     run_wall_ms=self.run_elapsed_ns / 1_000_000)
+        return state

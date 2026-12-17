@@ -1,0 +1,60 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { NText } from 'naive-ui'
+import { fmt } from '../console'
+import { useConsole } from '../console'
+
+const { state, realtime } = useConsole()
+const seconds = (ms = 0) => (ms / 1000).toFixed(3) + ' s'
+const metrics = computed(() => {
+  const s = state.value
+  if (!s) return []
+  return [
+    { key: '累计仿真', value: seconds(s.emulated_ms) },
+    { key: '本轮实际用时', value: seconds(s.run_wall_ms) },
+    { key: '本轮仿真时间', value: seconds(s.run_ticks) },
+    { key: '本轮实际倍率', value: s.run_ratio == null ? '—' : s.run_ratio.toFixed(3) + '×' },
+  ]
+})
+
+const details = computed(() => {
+  const s = state.value
+  if (!s) return []
+  return [
+    { key: '运行模式', value: realtime.value ? '实时 · 1×' : '不限速' },
+    { key: '指令步数', value: fmt(s.steps) },
+    { key: 'PC', value: `0x${s.pc}` },
+    { key: 'SP', value: `0x${s.sp}` },
+    { key: 'tick 中断', value: `${fmt(s.tick_irq)} / ${fmt(s.ticks)}` },
+    { key: '延迟 / 挂起 / 合并', value: `${fmt(s.tick_deferred)} / ${Number(s.tick_pending)} / ${fmt(s.tick_merged)}` },
+    { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}` },
+    { key: 'LCD 背光', value: s.backlight_on === false ? '关闭' : '开启' },
+    { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
+    { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
+    { key: 'RTC', value: s.devices.rtc.slice(11) },
+    { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B` },
+  ]
+})
+</script>
+
+<template>
+  <div class="control-heading">
+    <h2>仿真状态</h2>
+    <span class="legend">倍率按实际经过时间计算，含限速等待</span>
+  </div>
+  <template v-if="state">
+    <dl class="metrics tabular">
+      <div v-for="item in metrics" :key="item.key">
+        <dt>{{ item.key }}</dt>
+        <dd>{{ item.value }}</dd>
+      </div>
+    </dl>
+    <dl class="details">
+      <div v-for="item in details" :key="item.key">
+        <dt>{{ item.key }}</dt>
+        <dd class="mono-val">{{ item.value }}</dd>
+      </div>
+    </dl>
+  </template>
+  <n-text v-else depth="3">连接中…</n-text>
+</template>

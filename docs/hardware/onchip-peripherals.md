@@ -75,3 +75,7 @@ RX64M / RX71M ICU 采用如下寻址规则：
 ```sh
 uv run --locked python -m unittest tests/test_p1_peripherals.py -v
 ```
+
+## TMR0/1 与电源采样
+
+1.27 在 `0xFFEC7107` 初始化 `0x88200` 的级联计数器。TCR 为 48/48，TCCR 为 18/0D（十六进制），PCLK 除以 1024，TCORA 为 `0x16E2`。约每 100 ms 触发向量 146，`0xFFEC7191` 递增 `0x4BE65`。模型覆盖该级联比较 A 模式。快照保存寄存器和分频余量。参见[电压刷新复现](subcpu.md#5-运行中切换电源固件-127)。
