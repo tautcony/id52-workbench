@@ -1,8 +1,119 @@
-# ID-52 固件虚拟机硬件架构说明
+# ID-52 固件虚拟机架构：启动流程与硬件抽象
 
 本虚拟机采用纯硬件级外设建模方案，直接从复位向量 `0xFFFFE281` 启动运行 `1.22` / `1.23` / `1.25` / `1.26` / `1.27` 原厂及汉化固件，不依赖固件私有 RAM 地址硬编码或生产路径函数 Hook。
 
-## 1. 多版本固件基线（`1.22` / `1.23` / `1.25` / `1.26` / `1.27`）
+本文从**启动流程**与**硬件抽象**两条主线说明虚拟机的装配、执行时序与各外设模块的内部逻辑；寄存器级偏移与反汇编证据见文末索引。
+
+---
+
+## 一、启动流程与虚拟时间调度
+
+### 1. 会话装配与硬件接线（`EmuSession._reset`）
+
+[EmuSession](../emu/ui_server.py) 在初始化或复位时，按“总线 → 片内外设 → 外部总线/从设备 → CPU”的顺序完成板级接线：
+
+```text
+MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM)
+  ├── SystemController (0x80000..)
+  ├── Icu (0x87000..; before_ir_read -> timers.sync, on_change -> cpu.request_reschedule)
+  ├── TimerUnit (CMT / TPU0..5 / CMTW0; 到期回调 -> icu, on_deadline_changed -> reschedule)
+  ├── GpioController (0x8C000..; PORT3/PORTG 默认上拉 0xFF)
+  │     ├── ScifaSpiFlash (SCIFA10 + PORT1.6 CS#, 加载 component3.bin)
+  │     ├── DspSerial (SCI1 + PORT2.5 CS# / PORT3.4 REQ + ICU.IR[60])
+  │     ├── SubCpuDevice (PORT6 / PORTG 5 线同步串行)
+  │     ├── KeypadMatrix (PORTC 移位 + PORTJ.3 锁存 + PORT3 侧键 + Sub-CPU payload[50])
+  │     ├── Eeprom24xxDevice (PORT1.14/15 I2C -> 256 KiB EEPROM)
+  │     └── CalendarClock (PORT7.0/PORT6.5 I2C + ICU.IR[64] 1 Hz)
+  ├── S12AdController (S12AD0/1: 0x89000.. / 0x89100..)
+  ├── LcdController (DISPLAY_IO: 0x06000000..0x0601FFFF)
+  └── AudioSink (SSI/DMAC4 语音 PCM + CMT1/DMAC0/DAC 提示音)
+```
+
+接线完成后，CPU 从复位向量 `0xFFFFFFFC` 读取入口地址 `0xFFFFE281`，先预执行 `60,000` 步完成早启动，再进入按毫秒 tick 推进的主循环。
+
+### 2. 固件冷启动时序
+
+```text
+[复位 0xFFFFE281]
+   │
+   ▼
+1. 代码 Flash 空白检查 (0xFFFFE89F)
+   │  读取 0xFFDFFFF0..0xFFDFFFFF；全 0xFF（擦除态）则正常返回并跳转应用入口 0xFFE00430
+   ▼
+2. 时钟与片内总线初始化
+   │  PRCR 解锁 → 配置 MOSCCR / PLLCR / SCKCR → 轮询 OSCOVFSR → SYSCR0/1 → MSTPCR*
+   ▼
+3. 中断向量与系统节拍建立
+   │  设置 INTB = 0xFFE00030 → 初始化 ICU.IER/IPR、TPU1 (1 ms)、TPU4 (10 ms)、TPU5 (RTOS)、CMTW0
+   ▼
+4. 外部存储与协处理器自检
+   │  ├─ SCIFA10 读外部 SPI NOR (component3.bin) 校验 DSP 版本串 ("3.41/3.51/3.61-000")
+   │  ├─ SCI1 接收 23 字节 DSP 启动信息帧
+   │  ├─ PORT1 I2C 读取 256 KiB 页交织 EEPROM
+   │  └─ PORT7/PORT6 I2C 读取 Epson RX-8130CE 外部 RTC
+   ▼
+5. 显示初始化与开机按键注入
+      ├─ 0x06000000 并行总线发送 ST7796S 初始化序列并开屏 (DISPON)
+      ├─ ICU 向量 164 第 200..349 次投递期间，_sync_keypad() 自动注入 K1_4 开机脉冲
+      └─ 进入待机界面，等待用户按键/旋钮事件
+```
+
+### 3. 运行期事件循环（`_advance_ticks` / `_run_steps`）
+
+虚拟机以 `1 tick = 1 ms = 10,000 CPU steps`（对应 `PCLKB = 60 MHz`）推进：
+
+1. **注入输入**：在每个 tick 开始时出队到期的按键与编码器事件，更新 `KeypadMatrix` 或 `SubCpuDevice` 状态。
+2. **事件驱动步进**：在 `end_steps` 预算内循环执行：
+   - 调用 `timers.sync(cpu.steps)` 推进定时器并锁存到期中断；
+   - 调用 `icu.deliver_to(cpu)`（先检查 DMA 通道消费，再按 `IER`/`IPR`/`PSW.I`/`IPL` 投递 CPU 中断；每次投递后同步一次 `_sync_keypad()`）；
+   - 查询 `timers.next_event_steps(cpu.steps)`，将本轮最大执行步数限制在最近定时器事件之前；
+   - 若 CPU 处于 `WAIT` 状态，直接将 `cpu.steps` 快进至事件边界；否则执行 `cpu.run(max_steps=budget)`。
+3. **周期外设与停滞检测**：每个 tick 结束后推进 `rtc.advance(ticks)` 与 `audio.tick()`，并通过 `_check_stall()` 监控长时间停留在极小 PC 窗口的死循环。
+
+---
+
+## 二、硬件抽象与内部逻辑
+
+### 1. 总线、时钟与中断仲裁
+
+| 模块 | 实现文件 | 核心寄存器 / 地址 | 内部逻辑说明 |
+|---|---|---|---|
+| **MemoryBus** | [memory.py](../emu/memory.py) | 全地址空间 | 统一路由 ROM（`0xFFE00000..`）、擦除态低 Bank（`0xFFC00000..0xFFDFFFFF` 返回 `0xFF`）、ExtFlash（`0x05000000..`）、RAM 与设备回调。按大端字节序拆分/合并 `read_u8/16/32` 与 `write_u8/16/32`（一次访问一次副作用）；记录当前指令 `pc`，维护未实现 MMIO 统计与 `[MMIO-POLL]` 高频轮询滑动窗口告警。 |
+| **SystemController** | [system.py](../emu/system.py) | `0x00080000..0x000803FF` | 建模 `PRCR`（`0xA5` 密钥保护）、`MOSCCR`/`PLLCR2` 写入后动态置位 `OSCOVFSR` 稳定标志（`MOOVF`/`PLOVF`）、`SYSCR0`/`SYSCR1`、`MSTPCRA..D` 及 `SWRR` 软件复位（写 `0xA501` 触发）。 |
+| **Icu** | [icu.py](../emu/icu.py) | `0x00087000..0x000875FF` | 管理 `IR[n]`（写 0 清除、写 1 无效，读前触发 `before_ir_read` 同步定时器）、`IER`、`IPR`（向量 `28..31` 映射到 `IPR[4..7]`，其余直接下标）与 `DMRSR0..7`。投递时优先将匹配向量转交已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁最高优先级中断交付 CPU。 |
+| **TimerUnit** | [timers.py](../emu/timers.py) | `CMT`/`TPU`: `0x88000..`, `CMTW0`: `0x94280..` | 基于 `cpu.steps` 与 `PCLKB=60 MHz` 换算各通道分频计数。`TPU` 区分自由运行与 `TGRA` 比较清零模式，保护 `TGRA = TCNT + 1` 边界防止 65,536 回绕；匹配时置位对应 `ICU.IR` 并通过 `next_event_steps()` 为主循环提供精确唤醒期限。 |
+| **GpioController** | [gpio.py](../emu/gpio.py) | `0x0008C000..0x0008C0FF` | 维护 `PDR`（方向）、`PODR`（输出锁存）、`ODR`（开漏）、`default_pull`（上拉）与外部设备驱动 `ext_mask`/`ext_drive`，实时合成 `PIDR` 实际线电平（开漏输出 1 时释放为高阻，由上拉或外部设备拉低）。外部设备通过 `watch(port, pin, cb)` 监听引脚边沿与方向变化。 |
+
+### 2. 显示控制器
+
+- **LcdController**（[lcd.py](../emu/lcd.py)）：
+  - 挂载在 `DISPLAY_IO`（`0x06000000..0x0601FFFF`），模拟 **ST7796S** 16-bit 8080 只写并行总线。
+  - 通过地址位 `A16`（`0x0600FFFE` vs `0x0601FFFE`）区分命令口与数据口，解析 `CASET`（`0x2A`）、`RASET`（`0x2B`）、`RAMWR`（`0x2C`）、`RAMWRC`（`0x3C`）及 `MADCTL`/`COLMOD`/`DISPON` 等命令。
+  - 内部维护 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）及递增版本号 `generation`，`frame_raw()`、`render_png()` 与 WebSocket 推流共享同一代快照。
+
+### 3. GPIO Bit-Bang 外部从设备
+
+| 模块 | 实现文件 | 物理引脚 | 内部协议与状态机 |
+|---|---|---|---|
+| **SubCpuDevice** | [subcpu.py](../emu/subcpu.py) | `PORT6.4` (`CLK`), `PORT6.6` (`MOSI`), `PORT6.7` (`REQ`), `PORTG.1` (`ACK`), `PORTG.6` (`MISO`) | 监听 `REQ` 下降沿与 `CLK` 边沿执行 LSB-first 同步串行收发；载荷对 `0xFB..0xFF` 做 `0xFF, (b & 0x0F)` 转义。收到主控请求后，拉低 `MISO` 通知应答并返回 53 字节状态帧（含 `302E00` 版本、频段字、偏移 `48..49` 编码器计数值与偏移 `50` 按键矩阵列状态）。 |
+| **Eeprom24xxDevice** | [eeprom.py](../emu/eeprom.py) | `PORT1.15` (`SCL`), `PORT1.14` (`SDA`) | 监听开漏 I2C 时序（`START` / 重复 `START` / `STOP` / `ACK`/`NACK`）。固件将 256 KiB 线性空间按双 128 KiB 芯片 64 字节页交织重排后通过控制字 `0xA0`/`0xA2`/`0xA4`/`0xA6` 寻址；设备内部做逆映射还原线性偏移，页写仅在 `STOP` 时提交 64 字节缓冲并仅将修改区间写回 `--eeprom` 文件。 |
+| **CalendarClock** | [rtc.py](../emu/rtc.py) | `PORT7.0` (`SCL`), `PORT6.5` (`SDA`), `ICU.IR[64]` | 模拟 **Epson RX-8130CE** 独立 I2C（7 位地址 `0x32`）。读 `0x10..0x16` 时锁存时间快照防跨秒撕裂，写 `STOP` 提交校时；`advance(ticks)` 每 1,000 ms 推进虚拟时间并在使能 `UIE` 时置位 `ICU.IR[64]`。 |
+
+### 4. SPI、串口、输入与音频
+
+| 模块 | 实现文件 | 硬件接口 | 内部逻辑说明 |
+|---|---|---|---|
+| **ScifaSpiFlash** | [spiflash.py](../emu/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 256 KiB JEDEC SPI NOR Flash（挂载 `component3.bin`），响应 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
+| **DspSerial** | [dsp.py](../emu/dsp.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) + `ICU.IR[60]` | 复位时拉高 `PORT3.4` 提示有启动帧；当 `CS#` 为低且固件写 `TDR` 时，按字节返回 23 字节 DSP 启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`。 |
+| **KeypadMatrix** | [keypad.py](../emu/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`PTT`/`SQL` 侧键直接驱动 `PORT3.1`/`PORT3.5`。 |
+| **S12AdController** | [adc.py](../emu/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |
+| **AudioSink** | [audio.py](../emu/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | 两条独立路径：**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
+
+---
+
+## 三、多版本固件基线与取证索引
+
+### 1. 五版本固件基线（`1.22` / `1.23` / `1.25` / `1.26` / `1.27`）
 
 | 维度 | `1.22` | `1.23` | `1.25` | `1.26` | `1.27` |
 | --- | --- | --- | --- | --- | --- |
@@ -11,67 +122,14 @@
 | Sub-CPU (`component2.bin`) | `3.02-E00` (`c405174d56`) | 完全一致 | 完全一致 | 完全一致 | 完全一致 |
 | 外部 NOR (`component4.bin`) | `ab2e0c1535` | 完全一致 | 完全一致 | 完全一致 | 完全一致 |
 | DSP (`component3.bin`) | `3.41-000` (`26c3e98d08`) | `3.41-000` (`26c3e98d08`) | `3.51-000` (`abbdb6c76a`) | `3.61-000` (`f082883682`) | `3.61-000` (`f082883682`) |
-| 帧缓冲 `0x0000B8DC` 大端字面量次数 | 0 | 0 | 0 | 13 | 13 |
-| LCD 外设口 `0x06000000` 大端字面量次数 | 209 | 224 | 209 | 211 | 211 |
-| `SYSTEM` (`0x8003C` / `0x80006`) 大端字面量次数 | 3 / 3 | 3 / 4 | 3 / 3 | 3 / 3 | 3 / 3 |
 
-五版本共性与硬件建模要点：
+### 2. 分模块硬件分析与取证索引
 
-- **板级映射一致**：`PORT1`/`PORT3`/`PORT6`/`PORT7`/`PORTC`/`PORTG`/`PORTJ`、`ICU`、`CMT`/`TPU`/`CMTW0`、`S12AD0/1`、`SCIFA10`/`SCI1`、`SSI`、`DMAC0/4`、`DAC` 及并行 LCD 口 `0x06000000` 在五版中共享同一硬件映射。
-- **Sub-CPU 与外部 NOR 全版本一致**：`component2.bin` 与 `component4.bin` 在 5 个版本中逐字节相同，共用同一从设备模型。
-- **DSP 版本随固件变化**：主控通过 `SCIFA10` 读取外部 SPI NOR（`component3.bin`）并以 8 字节精确 `memcmp` 校验版本串（`3.41-000` / `3.51-000` / `3.61-000`），且通过 `SCI1` 接收 DSP 启动信息帧。
-- **帧采集与输入解耦**：虚拟机从 `0x06000000` 并行 LCD 控制器虚拟 GRAM 采集画面，并通过物理按键矩阵、侧键 GPIO 与 Sub-CPU 编码器状态帧驱动输入，消除对版本私有 RAM 地址（如 `FB_BASE`、`MESSAGE_ID`、`TONE_STATE`）的依赖。
-
----
-
-## 2. 总体架构
-
-```text
-固件机器码 (LLE: 1.22 / 1.23 / 1.25 / 1.26 / 1.27 / 汉化版)
-      │
-      ▼
-RX CPU Core ──► MemoryBus（区间路由、大端子字访问、访问 PC 诊断）
-                    ├── RAM / High RAM / ExtRAM / ExtFlash / ROM (0xFFE00000..0xFFFFFFFF)
-                    ├── DISPLAY_IO (0x06000000..0x0601FFFF) ──► LCD 控制器 (ST7796S) + 虚拟 GRAM (320×280)
-                    └── MMIO (0x00080000..0x000FFFFF) ──► 外设模块
-                            ├─ SYSTEM / CLOCK (0x80000..)
-                            ├─ ICU 中断控制器 (0x87000..0x875FF)
-                            ├─ CMT / TPU / CMTW0 定时器 (0x88000..0x8816F, 0x94280..)
-                            ├─ GPIO 端口矩阵 (0x8C000..0x8C0FF)
-                            │    ├─ Bit-Bang 从设备：Sub-CPU（3.02-E00 状态帧 / 编码器）
-                            │    ├─ Bit-Bang 从设备：24xx 页交织 I2C EEPROM
-                            │    ├─ Bit-Bang 从设备：Epson RX-8130CE 外部 RTC
-                            │    └─ 物理输入：按键矩阵 + 侧键（含开机脉冲）
-                            ├─ S12AD0/1 ADC (0x89000..0x8917F)
-                            ├─ SCIFA10 SPI Flash + SCI1 DSP 通讯
-                            └─ SSI + DMAC0/4 + DAC 音频（复用 AudioSink）
-```
-
-### 2.1 内存、总线与外设契约
-
-- **单一寄存器归属**：外设寄存器通过 `MemoryBus` 大端字节/半字/字接口统一绑定，支持 `read_u8`/`u16`/`u32` 与 `BSET`/`BCLR`/`BTST` 位操作，禁止重叠绑定。
-- **一次访问一次副作用**：通过大端字节掩码提交部分写入；`DISPLAY_IO`（`0x06000000..0x0601FFFF`）按 16-bit 8080 并行总线路由至 `LcdController`。
-- **可观测的执行与诊断**：`RxCpu.run` 在每条指令开始时记录 `pc`，`MemoryBus` 维护未实现 MMIO 访问统计、高频轮询告警（`[MMIO-POLL]`）与最近访问环形历史；`_check_stall` 负责纯 RAM 死循环诊断。所有循环/绘制批处理均受下一事件期限、断点和步数预算约束。
-- **统一虚拟时间与中断仲裁**：按 `10,000 steps/ms`（`PCLKB = 60 MHz`）统一推进定时器、RTC 与音频；到期先锁存外设状态与 `ICU.IR[n]`，优先向已启用的 DMA 通道投递匹配请求，再按 `IER`/`IPR`/`PSW.I`/`IPL` 仲裁 CPU 中断。
-- **HookManager 职责边界**：仅用于调试断点与单元测试，生产运行路径零函数级外设 Hook。
-
-### 2.2 存储与持久化边界
-
-- **CLI 必传镜像**：`--rom`（`component1.bin`）、`--dsp`（`component3.bin`）、`--ext`（`component4.bin`）均为必传参数，与 `--icf` 或 `--eeprom` 二选一配合启动。
-- **EEPROM 写回策略**：`--icf` 仅在内存中运行并在复位后保留、退出进程后丢弃；`--eeprom` 在 I2C `STOP` 提交页写后仅将实际修改区间写回指定 BIN 文件（256 KiB，空缺补 `0xFF`）。
-
----
-
-## 3. 各模块取证文档索引
-
-- **启动与向量表**：
-  - [原生启动与外设接线](evidence/hardware-boot.md)
-  - [启动代码 Flash 空白检查](evidence/boot-bank.md)
-  - [五版本中断向量表与 IPL 核对](evidence/interrupt-vectors.md)
-- **片内与外部外设**：
-  - [片内基础外设与中断源（SYSTEM / ICU / 定时器 / GPIO）](evidence/onchip-peripherals.md)
-  - [并行 LCD 控制器（ST7796S）](evidence/lcd-controller.md)
-  - [外部外设协议（Sub-CPU / EEPROM / RTC / SPI Flash / 按键 / ADC / 音频）](evidence/external-peripherals.md)
-- **CPU 解码与任务调度**：
+- **硬件与外设分析结论（`docs/hardware/`）**：
+  - [原生冷启动与外设接线](hardware/hardware-boot.md)（含早启动代码 Flash 空白检查、双接收链路与全版本验收）
+  - [片内基础外设与中断源](hardware/onchip-peripherals.md)（`SYSTEM`、`ICU`、定时器配置与五版本向量表）
+  - [并行 LCD 控制器（ST7796S）](hardware/lcd-controller.md)
+  - [外部外设与板级总线协议](hardware/external-peripherals.md)（`Sub-CPU`、`I2C EEPROM`、`RTC`、`SCIFA10`、按键、`ADC`、音频）
+- **逆向取证与校验审计（`docs/evidence/`）**：
   - [RX 解码器对照校验](evidence/rx-decode-audit.md)
   - [1.27 固件 RTOS 任务模型](evidence/rtos-task-model.md)

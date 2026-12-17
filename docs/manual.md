@@ -51,8 +51,9 @@ id-52-firmware/
 ├── emu/                    # Python RX 固件虚拟机（CLI: id52-emu）
 └── docs/
     ├── manual.md           # 本文件
-    ├── vm-architecture.md  # 虚拟机硬件架构说明
-    └── evidence/           # 逆向分析与硬件外设取证文档
+    ├── vm-architecture.md  # 虚拟机启动流程与硬件抽象
+    ├── hardware/           # 硬件与外设分析结论
+    └── evidence/           # 逆向分析与校验审计证据
 ```
 
 **本地工具与临时产物一律放 `build/` 下，不要用 `/tmp`。** `build/` 已被 `.gitignore` 忽略，
@@ -275,7 +276,7 @@ bin-only 路径与 elf 路径产出完全相同 ✅
 
 ## 5. 封装验证的边界
 
-装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。原型保留 Bank 1 的 3.31 标记，同版本设备可能跳过新字形。修改包尚未验证安装或恢复，不能据回读结果推断可刷。
+装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。当前离线验证包保留 Bank 1 的 `3.31` 标记，同版本设备会跳过新字形（详见[Bank 1 更新模拟](evidence/bank1-update-check.md)）。修改包尚未在实机验证安装或恢复，不能据回读结果推断可刷。
 
 ## 6. 字库结构（汉化的地基）
 
@@ -344,32 +345,9 @@ GB2312 汉字 6763 个
 
 ## 7. 字符串表定位（汉化落点）
 
-菜单文本在 component1 中以**指针表 + NUL 结尾字符串**组织。全量汉化所需的三张表已实测定位（`tools/id52.py catalog`，证据见[全量清单](evidence/menu-catalog.md)）：
+菜单文本在 `component1` 中以**指针表 + NUL 结尾字符串**组织（页面表 `0x26d50`、条目表 `0x2af84`、选项表、快速菜单 `0x1c200`）。三张表的逐字节结构与条目统计见[全量清单](evidence/menu-catalog.md)，可用 `uv run --locked id52 dat strings build/127/component1.bin` 检索具体偏移。
 
-| 记录族 | 偏移范围 | 步长 | 结构 |
-|---|---|---|---|
-| 页面表 | `0x26d50-0x28700` | — | 语言三元组 `(标志, 标题指针, 入口标签指针)` 占 `0x0C`；每页「英文三元组 + 日文三元组 + 页数据指针」，块间夹 `0x02xx0000` 页标志 |
-| 条目表 | `0x2af84`（= 旧记法基址 `0x2af58` + `0x2c`） | `0x44` | `+0x00` 英文标签指针、`+0x0C` 日文标签指针、`+0x08` 固定标志 `0x02000000`、`+0x14` 选项表指针 |
-| 选项表 | 由条目 `+0x14` 指向 | `0x04` | 指针表，前半英文、后半日文，两侧条数相同 |
-| 快速菜单 | `0x1c200-0x1f400` | `0x3c` | 相邻 `(英文指针, 日文指针)` |
-
-条目表的两种记法完全等价：基址 `0x2af58` 的 `+0x2c`/`+0x38`/`+0x40` 就是基址 `0x2af84` 的 `+0x00`/`+0x0c`/`+0x14`（`0x2af58 + 0x2c = 0x2af84`）。改字符串时按 `0x2af84` 记更方便。
-
-**语言步长 `0x0C`**：同一页、同一条目的日文指针记录位于英文记录之后 `0x0C`。1.27 页面表中的 386 个三元组组成 193 对。日文记录可以包含 ASCII 标题或空标题，也可以与英文共用文本槽。翻译筛选依据是文案用途与指针归属。
-
-**入口标签首字节是图标索引 `0x01..0x1f`**，不是文本。指针指在图标字节上，文本从 `+1` 开始；可写长度也要扣掉这 1 字节。
-
-条目表在第 311 条（`SKIP`）后 `+0x08` 不再是 `0x02000000`，表尾判定用这个固定标志，不要用「指针是否有效」猜。
-
-用本脚本定位：
-
-```bash
-uv run --locked python tools/id52.py dat strings build/127/component1.bin --filter "firmware" --limit 10
-# 0x0535da   0xffe535da  [ascii] Firmware Update   ← 与公开记录地址一致
-uv run --locked python tools/id52.py dat strings build/127/component1.bin --min 3 --limit 80
-```
-
-**四条硬约束**（否则会白屏、乱码或把英文界面一起改掉）：
+**四条写回硬约束**（否则会白屏、乱码或把英文界面一起改掉）：
 
 1. **不要动首字节 `0x01..0x1f`**：那是图标索引，不是文本。
 2. **字节预算**：新串 `len(编码后) + 1 <= 原槽位长度`（去掉图标字节）。中文通常比英文短（`Backlight`=10 B → `背光`=4 B），空间充足；超长只能重定位。全量清单里有 4 条因此缩短译文（见证据文档）。
@@ -533,33 +511,33 @@ uv run --locked python tools/id52.py frame-png build/scratch/fb.bin build/zh/sim
 
 ## 9. 离线汉化与验证
 
-全量词表的构建、结果目录和单页预览命令见 [README](../README.md)。`uv run --locked python tools/id52.py catalog` 直接从原厂 DAT 生成文案与地址清单。全量构建会核对清单的固件指纹、地址和槽位，可用 `--catalog` 指定生成的清单。译文单独保存在 `wordlists/zh_cn_menu.json`，通过原文键关联清单。
+全量构建（`uv run --locked id52 build --verify`）与虚拟机启动命令见 [README](../README.md)。`uv run --locked id52 catalog` 可从原厂 DAT 重新生成文案与地址清单；译文保存在 [zh_cn_menu.json](../wordlists/zh_cn_menu.json)（`id52-zh-menu-v2`，按 `component1` 十六进制偏移索引）。
 
 ### 9.1 全量包的 Display 首屏预览
 
-全量构建的 `pack_input/` 已按组件命名，可直接用于单页渲染。先按第 4 节拆出原厂组件到 `build/127/`。
+全量构建的 `pack_input/` 已按组件命名，可直接用于单页渲染（需先按第 4 节解包原厂组件到 `build/127/`）：
 
 ```sh
-uv run --locked python tools/id52.py preview render-real \
+uv run --locked id52 preview render-real \
   --patched-dir build/zh/menu/pack_input \
   --mapping build/zh/menu/glyphs.json \
   --out build/zh/menu/render
 ```
 
-预览从改后的槽位读取实际字节。`wordlists/zh_cn_display.json` 提供 Display 首屏的槽位定位与译文复核基准。预览报告逐条列出实际回读译文与单页基准译文。其余页面暂无对应的逐页预览定义。全量写回结果以 `build/zh/menu/wordlist.md` 为准。
+预览从改后的槽位读取实际字节；[zh_cn_display.json](../wordlists/zh_cn_display.json) 提供 Display 首屏的槽位定位与译文复核基准，全量写回结果以 `build/zh/menu/wordlist.md` 为准。
 
-### 9.2 单页像素复核
+### 9.2 文本测宽与双后端渲染复核
 
-单页原型构建完成后，可分别复跑测宽、字形绘制和整行调用循环。这组命令在可选分析环境里执行固件自身的绘制代码；不想装分析环境时，用 Python 虚拟机的 `uv run id52 text render-glyphs --backend emu` 得到同样的帧缓冲再比对。
+构建完成后，可单独复跑固件测宽与字形绘制校验（`--backend ghidra` 走可选分析环境 PCode，`--backend emu` 走内置 Python 虚拟机）：
 
 ```sh
 uv run --locked id52 text measure-width
+uv run --locked id52 text render-glyphs --backend emu
 uv run --locked id52 text render-glyphs --backend ghidra
 uv run --locked id52 text render-lines
-uv run id52 text render-glyphs --backend emu        # 纯 Python 虚拟机路径
 ```
 
-相关输入、输出和限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](evidence/display-coordinates.md) 与 [Bank 1 更新模拟](evidence/bank1-update-check.md)。
+相关坐标与更新限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](evidence/display-coordinates.md) 与 [Bank 1 更新模拟](evidence/bank1-update-check.md)。
 
 ## 附录 A：命令帮助
 
