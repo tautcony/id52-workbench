@@ -82,6 +82,22 @@ class CommandTests(unittest.TestCase):
             rom.write_bytes(bytes(0x1ffffc) + bytes.fromhex("ffe00000"))
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 ui_server.main(["--eeprom", str(clone), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--icf", str(clone), "--rom", str(rom), "--ext", str(rom)])
+            fw_dir = root / "fw"
+            fw_dir.mkdir()
+            (fw_dir / "component1.bin").write_bytes(rom.read_bytes())
+            (fw_dir / "component3.bin").write_bytes(bytes(0x40000))
+            (fw_dir / "component4.bin").write_bytes(rom.read_bytes())
+            with (
+                patch.object(ui_server, "ThreadingHTTPServer"),
+                patch.object(ui_server, "make_handler") as handler,
+                patch.object(ui_server, "sys") as runtime,
+                redirect_stdout(io.StringIO()),
+            ):
+                runtime.implementation.name = "cpython"
+                ui_server.main(["--icf", str(clone), "--dir", str(fw_dir)])
+                self.assertEqual(len(handler.call_args.args[0].dsp_rom), 0x40000)
             for flag, path in [("--icf", clone), ("--eeprom", raw)]:
                 with (
                     patch.object(ui_server, "ThreadingHTTPServer"),

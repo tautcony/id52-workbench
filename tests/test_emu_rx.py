@@ -1405,6 +1405,8 @@ class MemoryBusDeviceTests(unittest.TestCase):
     def test_unimplemented_mmio_stats_and_strict_device_mode(self):
         mem = MemoryBus(b"", diagnostics=True)
         mem.now_ms = lambda: 0
+        logs = []
+        mem.unimpl_log = logs.append
         mem.current_pc = 0xFFE96E41
         for _ in range(3):
             self.assertEqual(mem.read_u16(0x0008C050), 0)
@@ -1415,12 +1417,16 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(stat.consecutive_reads, 3)
         self.assertEqual(stat.same_value_reads, 3)
         self.assertEqual(mem.unmapped_accesses, [])
+        self.assertEqual(logs, [
+            "[MMIO-UNIMPL] addr=0x0008C050 op=read16 pc=0xFFE96E41 count=1"
+        ])
 
         mem.current_pc = 0xFFE96E45
         mem.write_u16(0x0008C050, 0xFFFF)
         self.assertEqual(stat.writes, 1)
         self.assertEqual(stat.last_pc, 0xFFE96E45)
         self.assertEqual(stat.consecutive_reads, 0)
+        self.assertEqual(logs[1], "[MMIO-UNIMPL] addr=0x0008C050 op=write16 pc=0xFFE96E45 count=1")
 
         mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
         self.assertEqual(mem.read_u8(0x0008003C), 0xFF)
@@ -1450,7 +1456,7 @@ class MemoryBusDeviceTests(unittest.TestCase):
         self.assertEqual(logs, [])
         mem.read_u8(0x0008C050)
         self.assertEqual(logs, [
-            "[MMIO-POLL] addr=0x0008C050 pc=0xFFE96E41 count=256"
+            "[MMIO-POLL] addr=0x0008C050 op=read8 pc=0xFFE96E41 count=256"
         ])
 
         for _ in range(256):

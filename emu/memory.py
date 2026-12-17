@@ -234,6 +234,7 @@ class MemoryBus:
         self.now_ms: Callable[[], int] | None = None
         self.current_tick = 0
         self.poll_log: Callable[[str], None] | None = None
+        self.unimpl_log: Callable[[str], None] | None = None
         self.diagnostic_context: Callable[[], dict] | None = None
         self.mmio_stats: dict[int, MmioAccessStat] = {}
         self.unimplemented_mmio: dict[int, MmioAccessStat] = {}
@@ -242,6 +243,7 @@ class MemoryBus:
         )
         self.poll_warnings: list[PollWarning] = []
         self._poll_state: dict[tuple[int | None, int, int], _PollState] = {}
+        self._unimpl_logged: set[tuple[int, bool]] = set()
         self._progress_epoch = 0
 
     # -- Register / region registration --------------------------------------
@@ -409,15 +411,29 @@ class MemoryBus:
         now = self.now_ms
         return int(now()) if now is not None else self.current_tick
 
-    def _emit_poll(self, warning: PollWarning) -> None:
-        message = (
-            f"[MMIO-POLL] addr=0x{warning.address:08X} "
-            f"pc=0x{(warning.pc or 0):08X} count={warning.count}"
-        )
+    def _emit_log(self, message: str) -> None:
         if self.poll_log is not None:
             self.poll_log(message)
         else:
             print(message, file=sys.stderr, flush=True)
+
+    def _emit_poll(self, warning: PollWarning) -> None:
+        self._emit_log(
+            f"[MMIO-POLL] addr=0x{warning.address:08X} "
+            f"op=read{warning.width * 8} "
+            f"pc=0x{(warning.pc or 0):08X} count={warning.count}"
+        )
+
+    def _emit_unimplemented(
+        self, addr: int, size: int, write: bool, pc: int | None, count: int
+    ) -> None:
+        if self.unimpl_log is None:
+            return
+        op = f"{'write' if write else 'read'}{size * 8}"
+        self.unimpl_log(
+            f"[MMIO-UNIMPL] addr=0x{addr:08X} op={op} "
+            f"pc=0x{(pc or 0):08X} count={count}"
+        )
 
     def _track_poll_read(self, pc: int | None, addr: int, size: int, value: int, now: int) -> None:
         key = (pc, addr, size)
@@ -495,6 +511,11 @@ class MemoryBus:
             stat.last_dir = "r"
         if not implemented:
             self.unimplemented_mmio[addr] = stat
+            key = (addr, write)
+            if key not in self._unimpl_logged:
+                self._unimpl_logged.add(key)
+                count = stat.writes if write else stat.reads
+                self._emit_unimplemented(addr, size, write, pc, count)
         self.recent_mmio.append((pc, addr, size, write, value, now))
         if not write:
             self._track_poll_read(pc, addr, size, value, now)
