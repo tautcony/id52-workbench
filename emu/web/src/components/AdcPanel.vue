@@ -1,20 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { NButton, NInputNumber, NSelect, NSlider, NTag } from 'naive-ui'
+import { NButton, NInputNumber, NSlider, NTag } from 'naive-ui'
 import { fmt, hex, useConsole } from '../console'
 import { ADC_CHANNEL_HINTS } from '../hardwareHints'
 
 const { state, apply } = useConsole()
-const unit = ref(0)
 const channel = ref(6)
 const value = ref(0)
 
-const currentHint = computed(() => ADC_CHANNEL_HINTS[`${unit.value}:${channel.value}`])
+const currentHint = computed(() => ADC_CHANNEL_HINTS[`0:${channel.value}`])
+const adcChannels = computed(() => (state.value?.devices.adc.channels[0] ?? []).slice(0, 8))
 
 watch(
-  [unit, channel],
+  channel,
   () => {
-    value.value = state.value?.devices.adc.channels[unit.value]?.[channel.value] ?? 0
+    value.value = state.value?.devices.adc.channels[0]?.[channel.value] ?? 0
   },
   { immediate: true },
 )
@@ -22,7 +22,7 @@ watch(
 function applyValue(next = value.value) {
   const clamped = Math.max(0, Math.min(4095, Math.round(next ?? 0)))
   value.value = clamped
-  apply({ type: 'adc', unit: unit.value, channel: channel.value, value: clamped })
+  apply({ type: 'adc', unit: 0, channel: channel.value, value: clamped })
 }
 
 function selectChannel(ch: number, sample: number) {
@@ -39,14 +39,8 @@ function selectChannel(ch: number, sample: number) {
 
   <div class="adc-editor">
     <div class="adc-row">
-      <n-select
-        size="small"
-        v-model:value="unit"
-        :options="[0, 1].map(v => ({ value: v, label: 'S12AD' + v }))"
-        style="width: 112px"
-      />
       <n-tag size="small" :type="currentHint ? 'info' : 'default'" :bordered="false" class="mono-val">
-        CH{{ channel }}{{ currentHint ? ` · ${currentHint.label}` : '' }}
+        S12AD0 · AN00{{ channel }}{{ currentHint ? ` · ${currentHint.label}` : '' }}
       </n-tag>
       <n-input-number
         size="small"
@@ -80,7 +74,7 @@ function selectChannel(ch: number, sample: number) {
 
   <div class="adc-grid">
     <button
-      v-for="(sample, i) in state?.devices.adc.channels[unit]"
+      v-for="(sample, i) in adcChannels"
       :key="i"
       type="button"
       class="adc-ch"
@@ -88,11 +82,11 @@ function selectChannel(ch: number, sample: number) {
       @click="selectChannel(i, sample)"
     >
       <span class="adc-ch-row">
-        <span class="adc-ch-name">CH{{ i }}</span>
+        <span class="adc-ch-name">AN00{{ i }}</span>
         <b>0x{{ hex(sample, 3) }}</b>
       </span>
       <span class="adc-ch-row adc-ch-sub">
-        <span class="adc-ch-tag">{{ ADC_CHANNEL_HINTS[`${unit}:${i}`]?.label ?? '' }}</span>
+        <span class="adc-ch-tag">{{ ADC_CHANNEL_HINTS[`0:${i}`]?.label ?? '' }}</span>
         <span class="legend">{{ sample }}</span>
       </span>
       <span class="adc-bar" aria-hidden="true">
@@ -163,6 +157,10 @@ function selectChannel(ch: number, sample: number) {
 }
 .adc-ch-sub {
   min-height: 16px;
+}
+.adc-ch-sub .legend {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .adc-ch-name {
   font-weight: 500;

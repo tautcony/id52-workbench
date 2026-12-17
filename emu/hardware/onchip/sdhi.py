@@ -229,6 +229,7 @@ class SdhiController:
 
     def __init__(self, card: SdCard | None = None) -> None:
         self.card = card
+        self.inserted = True
         self.mem: MemoryBus | None = None
         self.icu = None
         self.dmac: dict[int, int] = {}
@@ -371,7 +372,7 @@ class SdhiController:
 
     # -- status ---------------------------------------------------------
     def read_info1(self) -> int:
-        level = (INFO1_CD | INFO1_WP) if self.card is not None else 0
+        level = (INFO1_CD | INFO1_WP) if (self.card is not None and self.inserted) else 0
         return self.info1 | level
 
     def read_info2(self) -> int:

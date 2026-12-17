@@ -16,15 +16,15 @@ from emu.hardware.onchip.adc import (
 from emu.hardware.onchip.gpio import GpioController, PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.board.keypad import (
-    COL0_BIT,
-    COL1_BIT,
-    COL2_BIT,
     KeypadMatrix,
-    PIN_POWER,
+    PIN_CK,
+    PIN_DATA,
+    PIN_LIOSTB,
+    PIN_PWR_SW,
     PIN_SQL,
-    PIN_SR_CLK,
-    PIN_SR_DATA,
-    PIN_SR_LATCH,
+    SUBRXD_BIT,
+    SUBTXD_BIT,
+    SUB_YOBI2_BIT,
 )
 from emu.core.memory import MemoryBus
 from emu.hardware.board.spiflash import (
@@ -51,16 +51,16 @@ def _shift_out_16(mem: MemoryBus, value: int) -> None:
     """Shift a 16-bit row mask MSB-first into PORTC.bit6/bit5 and latch on PORTJ.bit3."""
     pdr_base = 0x0008C000
     podr_base = 0x0008C020
-    mem.write_u8(pdr_base + PORTC, (1 << PIN_SR_CLK) | (1 << PIN_SR_DATA))
-    mem.write_u8(pdr_base + PORTJ, 1 << PIN_SR_LATCH)
+    mem.write_u8(pdr_base + PORTC, (1 << PIN_CK) | (1 << PIN_DATA))
+    mem.write_u8(pdr_base + PORTJ, 1 << PIN_LIOSTB)
     mem.write_u8(podr_base + PORTJ, 0)
     for bit in range(15, -1, -1):
         data_bit = (value >> bit) & 1
-        base = (1 << PIN_SR_DATA) if data_bit else 0
+        base = (1 << PIN_DATA) if data_bit else 0
         mem.write_u8(podr_base + PORTC, base)
-        mem.write_u8(podr_base + PORTC, base | (1 << PIN_SR_CLK))
+        mem.write_u8(podr_base + PORTC, base | (1 << PIN_CK))
         mem.write_u8(podr_base + PORTC, base)
-    mem.write_u8(podr_base + PORTJ, 1 << PIN_SR_LATCH)
+    mem.write_u8(podr_base + PORTJ, 1 << PIN_LIOSTB)
     mem.write_u8(podr_base + PORTJ, 0)
 
 
@@ -163,62 +163,64 @@ class KeypadAndAdcTests(unittest.TestCase):
         keypad.install(gpio, subcpu)
 
         # Idle: PORT3 side keys HIGH, Sub-CPU key_columns 0xFF
-        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 1)
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
         self.assertEqual(subcpu.key_columns, 0xFF)
         self.assertEqual(subcpu.build_status_payload()[50], 0xFF)
 
         keypad.press("PTT")
         self.assertEqual(subcpu.build_status_payload()[51], 0)
-        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 1)
         keypad.release("PTT")
         self.assertEqual(subcpu.build_status_payload()[51], 1)
-        keypad.press("K0_8")
-        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 0)
-        keypad.release("K0_8")
+        keypad.press("PWR")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 0)
+        keypad.release("PWR")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 1)
 
-        # Press POWER (PORT3.bit1) and SQL (PORT3.bit5)
-        keypad.press("POWER")
-        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 0)
-        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
+        # Press PWR (PORT3.bit1) and SQL (PORT3.bit5)
+        keypad.press("PWR")
         keypad.press("SQL")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 0)
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 0)
-        keypad.release("POWER")
-        self.assertEqual(gpio.read_pin(PORT3, PIN_POWER), 1)
+
+        keypad.release("PWR")
+        self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 1)
+        self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 0)
         keypad.release("SQL")
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
 
-        # K1_4 is in row 1 on column 2.
-        keypad.press("K1_4")
+        # MENU is in KS0 (row 1) on SUB_YOBI2.
+        keypad.press("MENU")
         # Row 1 not active yet -> columns still 0xFF
         _shift_out_16(mem, 0xFFFF)
         self.assertEqual(subcpu.key_columns, 0xFF)
 
-        # Select row 1 by driving bit 4 LOW.
+        # Select row 1 (KS0) by driving bit 4 LOW.
         _shift_out_16(mem, 0xFFEF)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~COL2_BIT)
-        self.assertEqual(subcpu.build_status_payload()[50], 0xFF & ~COL2_BIT)
+        self.assertEqual(subcpu.key_columns, 0xFF & ~SUB_YOBI2_BIT)
+        self.assertEqual(subcpu.build_status_payload()[50], 0xFF & ~SUB_YOBI2_BIT)
 
-        # Drive row 2 LOW while K1_4 is held -> COL2 should return HIGH
+        # Drive row 2 (KS1) LOW while MENU is held -> SUB_YOBI2 should return HIGH
         _shift_out_16(mem, 0xFFF7)
         self.assertEqual(subcpu.key_columns, 0xFF)
 
-        # Press K2_1 (row 2, COL0) and K2_2 (row 2, COL1) simultaneously
-        keypad.press("K2_1")
-        keypad.press("K2_2")
-        self.assertEqual(subcpu.key_columns, 0xFF & ~(COL0_BIT | COL1_BIT))
+        # Press DOWN (KS1, SUBTXD) and ENT (KS1, SUBRXD) simultaneously
+        keypad.press("DOWN")
+        keypad.press("ENT")
+        self.assertEqual(subcpu.key_columns, 0xFF & ~(SUBTXD_BIT | SUBRXD_BIT))
 
         # All rows are active for key detection before scanning individual rows.
         _shift_out_16(mem, 0xFFE1)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~(COL0_BIT | COL1_BIT | COL2_BIT))
+        self.assertEqual(subcpu.key_columns, 0xFF & ~(SUBTXD_BIT | SUBRXD_BIT | SUB_YOBI2_BIT))
 
         # Selecting row 3 leaves row 4 unselected.
         keypad.release()
-        keypad.press("K4_1")
+        keypad.press("QUICK")
         _shift_out_16(mem, 0xFFFB)
         self.assertEqual(subcpu.key_columns, 0xFF)
         _shift_out_16(mem, 0xFFFD)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~COL0_BIT)
+        self.assertEqual(subcpu.key_columns, 0xFF & ~SUBTXD_BIT)
 
         keypad.reset()
         self.assertEqual(subcpu.key_columns, 0xFF)
@@ -258,18 +260,18 @@ class KeypadAndAdcTests(unittest.TestCase):
 
         # PMR=0 -> no IRQ even on falling edge
         icu.irqcr[1] = 0x04  # falling edge
-        gpio.set_external_input(PORT3, PIN_POWER, 0)
+        gpio.set_external_input(PORT3, PIN_PWR_SW, 0)
         self.assertFalse(icu.is_pending(65))
-        gpio.set_external_input(PORT3, PIN_POWER, 1)
+        gpio.set_external_input(PORT3, PIN_PWR_SW, 1)
 
         # Enable peripheral mode for P31 (IRQ1)
-        gpio.pmr[PORT3] = 1 << PIN_POWER
-        gpio.set_external_input(PORT3, PIN_POWER, 0)
+        gpio.pmr[PORT3] = 1 << PIN_PWR_SW
+        gpio.set_external_input(PORT3, PIN_PWR_SW, 0)
         self.assertTrue(icu.is_pending(65))
 
         # Rising edge ignored when IRQMD=1 (falling)
         icu.clear_irq(65)
-        gpio.set_external_input(PORT3, PIN_POWER, 1)
+        gpio.set_external_input(PORT3, PIN_PWR_SW, 1)
         self.assertFalse(icu.is_pending(65))
 
     def test_backlight_off_blanks_frame_output(self) -> None:
@@ -430,10 +432,10 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertTrue(session.backlight_on())
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
-        # Long-press POWER -> backlight turns off (screen goes black)
-        session.keypad.press("POWER")
+        # Long-press PWR -> backlight turns off (screen goes black)
+        session.keypad.press("PWR")
         session._advance_ticks(1500)
-        session.keypad.release("POWER")
+        session.keypad.release("PWR")
         # POWER OFF... stays visible while firmware finishes shutdown.
         self.assertTrue(session.backlight_on())
         self.assertTrue(any(session.frame_raw()))
@@ -443,10 +445,10 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertFalse(session.backlight_on())
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
-        # Press POWER again -> IRQ1 wakes CPU and boots back to standby
-        session.keypad.press("POWER")
+        # Press PWR again -> IRQ1 wakes CPU and boots back to standby
+        session.keypad.press("PWR")
         session._advance_ticks(500)
-        session.keypad.release("POWER")
+        session.keypad.release("PWR")
         session._advance_ticks(4500)
         self.assertFalse(session.cpu.waiting)
         self.assertTrue(session.backlight_on())

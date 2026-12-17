@@ -1,4 +1,4 @@
-"""Sub-CPU GPIO bit-bang wire protocol device for ID-52 emulator."""
+"""Sub-CPU (IC2: ST STM32L051R8H6) GPIO bit-bang wire protocol device for ID-52 emulator."""
 
 from __future__ import annotations
 

@@ -34,7 +34,7 @@ def main() -> None:
     )
     session._advance_ticks(6500)
     state = session.save_snapshot()
-    for case in ("idle", "PTT", "POWER", "SQL", 6, 7):
+    for case in ("idle", "PTT", "PWR", "SQL", 6, 7):
         session.load_snapshot(state)
         if isinstance(case, int):
             session.adc.set_channel(0, case, 0x600)

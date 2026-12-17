@@ -10,62 +10,48 @@ if TYPE_CHECKING:
     from emu.hardware.board.subcpu import SubCpuDevice
 
 # Side keys on PORT3 (active-LOW external inputs, idle HIGH = 1).
-PIN_POWER = 1   # PORT3.bit1 (0x02)
-PIN_SQL = 5   # PORT3.bit5 (0x20)
+PIN_PWR_SW = 1  # PORT3.bit1 (0x02), S13 [PWR]
+PIN_SQL = 5     # PORT3.bit5 (0x20), S14 [SQL]
 
-# 16-bit serial shift register pins for front-panel row scan.
-PIN_SR_CLK = 5    # PORTC.bit5 (0x20)
-PIN_SR_DATA = 6   # PORTC.bit6 (0x40)
-PIN_SR_LATCH = 3  # PORTJ.bit3 (0x08)
+# 16-bit serial shift register pins (IC37/IC38 SN74HC595BRWN) for front-panel row scan (KS0..KS3).
+PIN_CK = 5      # PORTC.bit5 (0x20)
+PIN_DATA = 6    # PORTC.bit6 (0x40)
+PIN_LIOSTB = 3  # PORTJ.bit3 (0x08)
 
 # Active-LOW column bits in SubCpuDevice status payload[50].
-COL0_BIT = 0x04  # payload[50] bit 2
-COL1_BIT = 0x08  # payload[50] bit 3
-COL2_BIT = 0x10  # payload[50] bit 4
+SUBTXD_BIT = 0x04     # payload[50] bit 2
+SUBRXD_BIT = 0x08     # payload[50] bit 3
+SUB_YOBI2_BIT = 0x10  # payload[50] bit 4
 
-# Side-key aliases -> PORT3 pin number.
+# Side-key IDs (Service Manual) -> PORT3 pin number.
 SIDE_KEYS: dict[str, int] = {
-    "K0_1": PIN_SQL,
-    "SQL": PIN_SQL,
-    "MONI": PIN_SQL,
-    "K0_8": PIN_POWER,
-    "POWER": PIN_POWER,
+    "SQL": PIN_SQL,  # S14 [SQL]
+    "PWR": PIN_PWR_SW,  # S13 [PWR]
 }
 
-# Active-LOW latch bits 4..1 select rows 1..4, respectively.
-ROW1_BIT = 1 << 4
-ROW2_BIT = 1 << 3
-ROW3_BIT = 1 << 2
-ROW4_BIT = 1 << 1
+# Active-LOW latch bits 4..1 select rows KS0..KS3, respectively.
+KS0_BIT = 1 << 4
+KS1_BIT = 1 << 3
+KS2_BIT = 1 << 2
+KS3_BIT = 1 << 1
 
-# Front-panel matrix keys -> (row bit, column bit).
+# Front-panel matrix keys (S1..S11, SKRBAAE010) -> (row bit, column bit).
 MATRIX_KEYS: dict[str, tuple[int, int]] = {
-    # Row 1
-    "K1_1": (ROW1_BIT, COL0_BIT),
-    "DR": (ROW1_BIT, COL0_BIT),
-    "K1_2": (ROW1_BIT, COL1_BIT),
-    "LEFT": (ROW1_BIT, COL1_BIT),
-    "K1_4": (ROW1_BIT, COL2_BIT),
-    "MENU": (ROW1_BIT, COL2_BIT),
-    # Row 2
-    "K2_1": (ROW2_BIT, COL0_BIT),
-    "DOWN": (ROW2_BIT, COL0_BIT),
-    "K2_2": (ROW2_BIT, COL1_BIT),
-    "ENT": (ROW2_BIT, COL1_BIT),
-    "K2_4": (ROW2_BIT, COL2_BIT),
-    "UP": (ROW2_BIT, COL2_BIT),
-    # Row 3
-    "K3_1": (ROW3_BIT, COL0_BIT),
-    "VM": (ROW3_BIT, COL0_BIT),
-    "K3_2": (ROW3_BIT, COL1_BIT),
-    "RIGHT": (ROW3_BIT, COL1_BIT),
-    "K3_4": (ROW3_BIT, COL2_BIT),
-    "BACK": (ROW3_BIT, COL2_BIT),
-    # Row 4
-    "K4_1": (ROW4_BIT, COL0_BIT),
-    "QUICK": (ROW4_BIT, COL0_BIT),
-    "K4_4": (ROW4_BIT, COL2_BIT),
-    "MAIN_DUAL": (ROW4_BIT, COL2_BIT),
+    # KS0
+    "MODE": (KS0_BIT, SUBTXD_BIT),     # S4 [MODE]
+    "LEFT": (KS0_BIT, SUBRXD_BIT),     # S7 [←]
+    "MENU": (KS0_BIT, SUB_YOBI2_BIT),  # S11 [MENU]
+    # KS1
+    "DOWN": (KS1_BIT, SUBTXD_BIT),     # S3 [↓]
+    "ENT": (KS1_BIT, SUBRXD_BIT),      # S6 [ENT]
+    "UP": (KS1_BIT, SUB_YOBI2_BIT),    # S10 [↑]
+    # KS2
+    "M_CALL": (KS2_BIT, SUBTXD_BIT),   # S2 [M/CALL]
+    "RIGHT": (KS2_BIT, SUBRXD_BIT),    # S5 [→]
+    "V_MHZ": (KS2_BIT, SUB_YOBI2_BIT), # S9 [V/MHz]
+    # KS3
+    "QUICK": (KS3_BIT, SUBTXD_BIT),    # S1 [QUICK]
+    "MAIN": (KS3_BIT, SUB_YOBI2_BIT),  # S8 [MAIN]
 }
 
 ALL_KEY_NAMES: frozenset[str] = frozenset(SIDE_KEYS) | frozenset(MATRIX_KEYS) | {"PTT"}
@@ -86,9 +72,9 @@ class KeypadMatrix:
         self._gpio = gpio
         self._subcpu = subcpu
 
-        gpio.set_default_pull(PORT3, (1 << PIN_POWER) | (1 << PIN_SQL), high=True)
-        gpio.watch_pin(PORTC, PIN_SR_CLK, self._on_sr_clk)
-        gpio.watch_pin(PORTJ, PIN_SR_LATCH, self._on_sr_latch)
+        gpio.set_default_pull(PORT3, (1 << PIN_PWR_SW) | (1 << PIN_SQL), high=True)
+        gpio.watch_pin(PORTC, PIN_CK, self._on_sr_clk)
+        gpio.watch_pin(PORTJ, PIN_LIOSTB, self._on_sr_latch)
 
         self._sync_outputs()
 
@@ -138,7 +124,7 @@ class KeypadMatrix:
         if self._gpio is None:
             return
         if old_lvl == 0 and new_lvl == 1:
-            data_bit = self._gpio.read_pin(PORTC, PIN_SR_DATA)
+            data_bit = self._gpio.read_pin(PORTC, PIN_DATA)
             self._shift_reg = ((self._shift_reg << 1) | data_bit) & 0xFFFF
 
     def _on_sr_latch(self, _port: int, _pin: int, old_lvl: int, new_lvl: int) -> None:
@@ -149,9 +135,9 @@ class KeypadMatrix:
     def _sync_outputs(self) -> None:
         if self._gpio is not None:
             sql_pressed = any(SIDE_KEYS.get(k) == PIN_SQL for k in self.pressed_keys)
-            power_pressed = any(SIDE_KEYS.get(k) == PIN_POWER for k in self.pressed_keys)
+            pwr_pressed = any(SIDE_KEYS.get(k) == PIN_PWR_SW for k in self.pressed_keys)
             self._gpio.set_external_input(PORT3, PIN_SQL, 0 if sql_pressed else 1)
-            self._gpio.set_external_input(PORT3, PIN_POWER, 0 if power_pressed else 1)
+            self._gpio.set_external_input(PORT3, PIN_PWR_SW, 0 if pwr_pressed else 1)
         self._sync_subcpu()
 
     def _sync_subcpu(self) -> None:

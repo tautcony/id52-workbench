@@ -24,7 +24,7 @@ class HoldTests(unittest.TestCase):
 
     def test_fast_taps_preserve_minimum_and_release_gap(self):
         self.send({"type": "run"}, {"type": "key_hold", "key": "MENU"},
-                  {"type": "key_release"}, {"type": "key_hold", "key": "MAIN_DUAL"})
+                  {"type": "key_release"}, {"type": "key_hold", "key": "MAIN"})
         s = self.session
         self.assertEqual(s.ticks, 0)
         s._advance_ticks(KEY_PRESS_TICKS)
@@ -32,7 +32,7 @@ class HoldTests(unittest.TestCase):
         s._advance_ticks(KEY_RELEASE_TICKS)
         self.assertIsNone(s._active_key)
         s._advance_ticks(1500)
-        self.assertEqual(s._active_key, "MAIN_DUAL")
+        self.assertEqual(s._active_key, "MAIN")
         self.send({"type": "key_release"})
         s._advance_ticks(1)
         self.assertIsNone(s._active_key)
@@ -58,12 +58,12 @@ class HoldTests(unittest.TestCase):
 
     def test_paused_replay_once_on_release(self):
         with patch("emu.server.stream.time.perf_counter", side_effect=[10, 11.5]):
-            self.send({"type": "key_hold", "key": "MAIN_DUAL"})
+            self.send({"type": "key_hold", "key": "MAIN"})
             self.assertEqual(self.session.ticks, 0)
             self.send({"type": "key_release"}, {"type": "key_release"})
         self.assertEqual(self.session.ticks, 0)
         self.session._advance_ticks(1500)
-        self.assertEqual(self.session._active_key, "MAIN_DUAL")
+        self.assertEqual(self.session._active_key, "MAIN")
         self.session._advance_ticks(1)
         self.assertIsNone(self.session._active_key)
 

@@ -91,9 +91,9 @@ export function useInputs(postAction: PostAction, setNote: Notify, busy: Ref<boo
   }
 
   const shortcuts: Record<string, string> = {
-    KeyM: 'K1_4', KeyD: 'K4_4', KeyQ: 'K4_1',
-    ArrowUp: 'K2_4', ArrowDown: 'K2_1', ArrowLeft: 'K1_2', ArrowRight: 'K3_2',
-    Enter: 'K2_2', Escape: 'K3_4',
+    KeyM: 'MENU', KeyD: 'MAIN', KeyQ: 'QUICK',
+    ArrowUp: 'UP', ArrowDown: 'DOWN', ArrowLeft: 'LEFT', ArrowRight: 'RIGHT',
+    Enter: 'ENT', Escape: 'V_MHZ',
   }
 
   function onKeyUp(e: KeyboardEvent) {

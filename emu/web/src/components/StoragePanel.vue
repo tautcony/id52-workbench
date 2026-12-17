@@ -33,7 +33,7 @@ interface SdEntry {
 
 const SD_STATES = ['IDLE', 'READY', 'IDENT', 'STBY', 'TRAN', 'DATA', 'RCV', 'PRG']
 
-const { state, notify, downloadSnapshot } = useConsole()
+const { state, running, notify, downloadSnapshot } = useConsole()
 const rows = ref<Record<string, string>>({})
 const warning = ref('')
 const loading = ref(false)
@@ -142,8 +142,12 @@ async function deleteSdFile(entry: SdEntry) {
     const response = await fetch(`/api/sd/file?path=${encodeURIComponent(entry.path)}`, { method: 'DELETE' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || response.statusText)
+    if (Array.isArray(data.entries)) {
+      sdEntries.value = data.entries
+    } else {
+      await refreshSdFiles()
+    }
     notify(`已删除 ${entry.name}`, 'info')
-    await refreshSdFiles()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   }
@@ -163,12 +167,20 @@ async function handleUpload(event: Event) {
     })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || response.statusText)
+    if (Array.isArray(data.entries)) {
+      sdEntries.value = data.entries
+    } else {
+      await refreshSdFiles()
+    }
     notify(`已上传 ${file.name}`, 'info')
-    await refreshSdFiles()
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   }
 }
+
+watch(running, (isRunning) => {
+  if (!isRunning && state.value?.devices.sd != null) refreshSdFiles()
+})
 
 watch(() => state.value?.devices.sd != null, (present) => {
   if (present) refreshSdFiles('/')
@@ -234,7 +246,7 @@ onActivated(() => {
               <template #icon><n-icon :component="RefreshOutline" /></template>
               刷新
             </n-button>
-            <n-button size="small" type="primary" secondary @click="fileInput?.click()">
+            <n-button size="small" type="primary" secondary :disabled="running" @click="fileInput?.click()">
               <template #icon><n-icon :component="CloudUploadOutline" /></template>
               上传
             </n-button>
@@ -242,6 +254,9 @@ onActivated(() => {
           </div>
         </div>
 
+        <n-alert v-if="running" type="info" style="margin-bottom: 8px">
+          模拟器运行中，请先暂停后再上传或删除 SD 卡文件
+        </n-alert>
         <n-alert v-if="sdError" type="warning" style="margin-top: 8px">{{ sdError }}</n-alert>
         <n-empty v-else-if="!sdEntries.length && !sdLoading" description="此目录为空" style="margin: 24px 0" />
         <div v-else class="sd-table-wrap">
@@ -276,7 +291,7 @@ onActivated(() => {
                     </n-button>
                     <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="deleteSdFile(entry)">
                       <template #trigger>
-                        <n-button size="tiny" quaternary type="error" title="删除">
+                        <n-button size="tiny" quaternary type="error" title="删除" :disabled="running">
                           <template #icon><n-icon :component="TrashOutline" /></template>
                         </n-button>
                       </template>

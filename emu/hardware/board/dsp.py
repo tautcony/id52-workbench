@@ -1,4 +1,4 @@
-"""SCI1 link between the RX main CPU and the DSP boot endpoint."""
+"""SCI1 link between the RX main CPU (IC1: R5F571MLDDBG) and the DSP (IC18: TMS320C5517AZCHA20) boot endpoint."""
 
 from __future__ import annotations
 

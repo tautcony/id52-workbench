@@ -1,4 +1,4 @@
-"""Epson RX-8130CE RTC (GPIO bit-bang I2C slave) and tick-driven calendar."""
+"""Epson RX8130CE RTC (IC6, GPIO bit-bang I2C slave) and tick-driven calendar."""
 
 from __future__ import annotations
 

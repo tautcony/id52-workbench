@@ -74,7 +74,7 @@ def create_server(port: int) -> FastMCP:
 
     @server.tool()
     def press_key(key: str, ticks: int = KEY_PRESS_TICKS) -> dict[str, Any]:
-        """Queue a press and release of one keypad or side key for 1..3000 guest ms, including long POWER presses."""
+        """Queue a press and release of one keypad or side key for 1..3000 guest ms, including long PWR presses."""
         if not 1 <= ticks <= 3000:
             raise ValueError("Expected 1..3000 ticks")
         return action("key", key=key, ticks=ticks)

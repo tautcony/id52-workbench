@@ -53,10 +53,10 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
    │  设置 INTB = 0xFFE00030 → 初始化 ICU.IER/IPR、TPU1 (1 ms)、TPU4 (10 ms)、TPU5 (RTOS)、CMTW0
    ▼
 4. 外部存储与协处理器自检
-   │  ├─ SCIFA10 读外部 SPI NOR (component3.bin) 校验 DSP 版本串 ("3.41/3.51/3.61-000")
-   │  ├─ SCI1 接收 23 字节 DSP 启动信息帧
-   │  ├─ PORT1 I2C 读取 256 KiB 页交织 EEPROM
-   │  └─ PORT7/PORT6 I2C 读取 Epson RX-8130CE 外部 RTC
+   │  ├─ SCIFA10 读外部 SPI NOR (IC20: EN25Q40B, component3.bin) 校验 DSP 版本串 ("3.41/3.51/3.61-000")
+   │  ├─ SCI1 接收 23 字节 DSP (IC18: TMS320C5517AZCHA20) 启动信息帧
+   │  ├─ PORT1 I2C 读取 256 KiB 页交织 EEPROM (IC31/IC32: GT24C1024 × 2)
+   │  └─ PORT7/PORT6 I2C 读取 IC6 (Epson RX8130CE) 外部 RTC
    ▼
 5. 显示初始化与开机按键注入
       ├─ 0x06000000 并行总线发送 ST7796S 初始化序列并开屏 (DISPON)
@@ -98,7 +98,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 ### 2. 显示控制器
 
 - **LcdController**（[lcd.py](../emu/hardware/board/lcd.py)）：
-  - 挂载在 `DISPLAY_IO`（`0x06000000..0x0601FFFF`），模拟 **ST7796S** 16-bit 8080 只写并行总线。
+  - 挂载在 `DISPLAY_IO`（`0x06000000..0x0601FFFF`），模拟 `DS12`（**ST7796S**）16-bit 8080 只写并行总线。
   - 通过地址位 `A16`（`0x0600FFFE` vs `0x0601FFFE`）区分命令口与数据口，解析 `CASET`（`0x2A`）、`RASET`（`0x2B`）、`RAMWR`（`0x2C`）、`RAMWRC`（`0x3C`）及 `MADCTL`/`COLMOD`/`DISPON` 等命令。
   - 内部维护 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）及递增版本号 `generation`，`frame_raw()`、`render_png()` 与 WebSocket 推流共享同一代快照。
 
@@ -107,16 +107,16 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 | 模块 | 实现文件 | 物理引脚 | 内部协议与状态机 |
 |---|---|---|---|
 | **SubCpuDevice** | [subcpu.py](../emu/hardware/board/subcpu.py) | `PORT6.4` (`CLK`), `PORT6.6` (`MOSI`), `PORT6.7` (`REQ`), `PORTG.1` (`ACK`), `PORTG.6` (`MISO`) | 监听 `REQ` 下降沿与 `CLK` 边沿执行 LSB-first 同步串行收发；载荷对 `0xFB..0xFF` 做 `0xFF, (b & 0x0F)` 转义。收到主控请求后，拉低 `MISO` 通知应答并返回 53 字节状态帧（含 `302E00` 版本、频段字、偏移 `48..49` 编码器计数值与偏移 `50` 按键矩阵列状态）。 |
-| **Eeprom24xxDevice** | [eeprom.py](../emu/hardware/board/eeprom.py) | `PORT1.15` (`SCL`), `PORT1.14` (`SDA`) | 监听开漏 I2C 时序（`START` / 重复 `START` / `STOP` / `ACK`/`NACK`）。固件将 256 KiB 线性空间按双 128 KiB 芯片 64 字节页交织重排后通过控制字 `0xA0`/`0xA2`/`0xA4`/`0xA6` 寻址；设备内部做逆映射还原线性偏移，页写仅在 `STOP` 时提交 64 字节缓冲并仅将修改区间写回 `--eeprom` 文件。 |
-| **CalendarClock** | [rtc.py](../emu/hardware/board/rtc.py) | `PORT7.0` (`SCL`), `PORT6.5` (`SDA`), `ICU.IR[64]` | 模拟 **Epson RX-8130CE** 独立 I2C（7 位地址 `0x32`）。读 `0x10..0x16` 时锁存时间快照防跨秒撕裂，写 `STOP` 提交校时；`advance(ticks)` 每 1,000 ms 推进虚拟时间并在使能 `UIE` 时置位 `ICU.IR[64]`。 |
+| **Eeprom24xxDevice** | [eeprom.py](../emu/hardware/board/eeprom.py) | `PORT1.15` (`ECK`/`SCL`), `PORT1.14` (`ESIO`/`SDA`) | 监听开漏 I2C 时序（`START` / 重复 `START` / `STOP` / `ACK`/`NACK`）。对应双 `GT24C1024`（`IC31`/`IC32`）：固件将 256 KiB 线性空间按双 128 KiB 芯片 64 字节页交织重排后通过控制字 `0xA0`/`0xA2`/`0xA4`/`0xA6` 寻址；设备内部做逆映射还原线性偏移，页写仅在 `STOP` 时提交 64 字节缓冲并仅将修改区间写回 `--eeprom` 文件。 |
+| **CalendarClock** | [rtc.py](../emu/hardware/board/rtc.py) | `PORT7.0` (`RTC_SCL`), `PORT6.5` (`RTC_SDA`), `ICU.IR[64]` (`RTC_IRQ`) | 模拟 `IC6` **Epson RX8130CE** 独立 I2C（7 位地址 `0x32`）。读 `0x10..0x16` 时锁存时间快照防跨秒撕裂，写 `STOP` 提交校时；`advance(ticks)` 每 1,000 ms 推进虚拟时间并在使能 `UIE` 时置位 `ICU.IR[64]`。 |
 
 ### 4. SPI、串口、输入与音频
 
 | 模块 | 实现文件 | 硬件接口 | 内部逻辑说明 |
 |---|---|---|---|
-| **ScifaSpiFlash** | [spiflash.py](../emu/hardware/board/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 256 KiB JEDEC SPI NOR Flash（挂载 `component3.bin`），响应 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
-| **DspSerial** | [dsp.py](../emu/hardware/board/dsp.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) + `ICU.IR[60]` | 复位时拉高 `PORT3.4` 提示有启动帧；当 `CS#` 为低且固件写 `TDR` 时，按字节返回 23 字节 DSP 启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`。 |
-| **KeypadMatrix** | [keypad.py](../emu/hardware/board/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`PTT` 经 Sub-CPU 状态帧偏移 51 的 bit0 低有效传递，`POWER`/`SQL` 直接驱动 `PORT3.1`/`PORT3.5`。 |
+| **ScifaSpiFlash** | [spiflash.py](../emu/hardware/board/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 `IC20` **Eon EN25Q40B** SPI NOR Flash（挂载 `component3.bin`），响应 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
+| **DspSerial** | [dsp.py](../emu/hardware/board/dsp.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) + `ICU.IR[60]` | 复位时拉高 `PORT3.4` 提示有启动帧；当 `CS#` 为低且固件写 `TDR` 时，按字节返回 `IC18`（**TMS320C5517AZCHA20**）23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`。 |
+| **KeypadMatrix** | [keypad.py](../emu/hardware/board/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 `IC37/IC38`（`SN74HC595BRWN`）16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的 `S1..S11` 按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`S15 [PTT]` 经 Sub-CPU 状态帧偏移 51 的 bit0 低有效传递，`S13 [PWR]`/`S14 [SQL]` 直接驱动 `PORT3.1`/`PORT3.5`。 |
 | **S12AdController** | [adc.py](../emu/hardware/onchip/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |
 | **AudioSink** | [audio.py](../emu/hardware/board/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | 两条独立路径：**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
 

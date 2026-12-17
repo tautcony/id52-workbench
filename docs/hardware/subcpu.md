@@ -1,6 +1,6 @@
 # Sub-CPU 协处理器与同步串行总线
 
-对象：`emu/hardware/board/subcpu.py`（`SubCpuDevice`），对应 ID-52 主控（Renesas RX）与副控（STM32L051R8H6（Cortex-M0+）, `3.02-E00`）之间的 5 线 GPIO Bit-Bang 同步串行接口。
+对象：`emu/hardware/board/subcpu.py`（`SubCpuDevice`），对应 ID-52 主控（`IC1: Renesas R5F571MLDDBG`）与副控（`IC2: STM32L051R8H6`，Cortex-M0+，`3.02-E00`）之间的 5 线 GPIO Bit-Bang 同步串行接口。
 
 ## 1. 物理引脚映射（`PORT6` / `PORTG`）
 
@@ -51,9 +51,9 @@
 | `36..37` | 2 | `04 78` | DC IN |
 | `38..39` | 2 | `06 58` | 电池检测 |
 | `40..41` | 2 | `06 37` | 电池电压采样 |
-| `48..49` | 2 | `encoders[0]`, `encoders[1]` | `DIAL`、`VOL` 编码器 8-bit 计数（`ENCODER_OFFSET = 48`） |
-| `50` | 1 | `key_columns`（默认 `0xFF`） | 前面板按键矩阵当前行选的列电平（低有效，由 `KeypadMatrix` 实时更新） |
-| `51` | 1 | `0x01` | 输入状态字（`0xFFEAF749..0xFFEAF76D` 采样：`bit0` 低有效 = `P-PTT`，经 `0xFFE97E3D`/`0xFFE7520F` 写入 `0x47665.bit7`；`bit1` 高有效 = `0x47665.bit6`；`bit2` 高有效 = 主频段条形表 8 格） |
+| `48..49` | 2 | `encoders[0]`, `encoders[1]` | `S12 [DIAL]`、`[VOL]` 双联编码器（`F082EN7510W-1`）8-bit 计数（`ENCODER_OFFSET = 48`） |
+| `50` | 1 | `key_columns`（默认 `0xFF`） | 前面板按键矩阵（`S1..S11`，`SKRBAAE010`）当前行选的列电平（低有效，由 `KeypadMatrix` 实时更新） |
+| `51` | 1 | `0x01` | 输入状态字（`0xFFEAF749..0xFFEAF76D` 采样：`bit0` 低有效 = `S15 [PTT]` / `P-PTT`，经 `0xFFE97E3D`/`0xFFE7520F` 写入 `0x47665.bit7`；`bit1` 高有效 = `0x47665.bit6`；`bit2` 高有效 = 主频段条形表 8 格） |
 | `52` | 1 | `0x0C` | 主/副接收机 PLL 锁定标志（bit3 主、bit2 副，高有效） |
 
 ## 5. 运行中切换电源（固件 1.27）

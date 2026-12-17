@@ -96,17 +96,17 @@ def _run_version_probe(spec):
 
     session.handle_action({"type": "key", "key": "MENU", "ticks": 120})
     tick(800)
-    session.handle_action({"type": "key", "key": "BACK", "ticks": 120})
+    session.handle_action({"type": "key", "key": "V_MHZ", "ticks": 120})
     tick(800)
     if standby_digest() != expected_digest:
-        raise AssertionError(f"Standby mismatch after MENU/BACK: {context}")
+        raise AssertionError(f"Standby mismatch after MENU/V_MHZ: {context}")
 
     inputs = [
         {"type": "encoder", "encoder": "DIAL", "delta": 2},
         {"type": "encoder", "encoder": "VOL", "delta": 1},
         *(
             {"type": "key", "key": key, "ticks": 120}
-            for key in ("MENU", "DOWN", "UP", "ENT", "BACK")
+            for key in ("MENU", "DOWN", "UP", "ENT", "V_MHZ")
         ),
     ]
     for action in inputs:

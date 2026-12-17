@@ -1,4 +1,4 @@
-"""ST7796S / MIPI DCS 16-bit 8080 parallel LCD controller model for ID-52."""
+"""ST7796S / MIPI DCS 16-bit 8080 parallel LCD controller model (DS12: LCD MODULE) for ID-52."""
 
 from __future__ import annotations
 

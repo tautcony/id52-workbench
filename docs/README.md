@@ -10,11 +10,11 @@
 - [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
 
 ### 2. 硬件与外设分析结论（`docs/hardware/`）
-- [rx-cpu.md](hardware/rx-cpu.md) — RX 主控 CPU 核心（`RxCpu`/`rxops`/`HookManager`）与内存总线（`MemoryBus`）
+- [rx-cpu.md](hardware/rx-cpu.md) — RX 主控 CPU 核心（`IC1: R5F571MLDDBG`，`RxCpu`/`rxops`/`HookManager`）与内存总线（`MemoryBus`）
 - [hardware-boot.md](hardware/hardware-boot.md) — 原生冷启动、早启动代码 Flash 空白检查、双接收链路与五版本实测校验
 - [onchip-peripherals.md](hardware/onchip-peripherals.md) — 片内基础外设（`SYSTEM`、`ICU`、定时器、`GPIO`）与五版本中断向量表
-- [lcd-controller.md](hardware/lcd-controller.md) — 并行 LCD 控制器（ST7796S）与五版本总线协议
-- [subcpu.md](hardware/subcpu.md) — Sub-CPU 协处理器（`3.02-E00`）5 线同步串行协议与 53 字节状态帧
+- [lcd-controller.md](hardware/lcd-controller.md) — 并行 LCD 控制器（`DS12`，ST7796S）与五版本总线协议
+- [subcpu.md](hardware/subcpu.md) — Sub-CPU 协处理器（`IC2: STM32L051R8H6`，`3.02-E00`）5 线同步串行协议与 53 字节状态帧
 - [side-keys.md](hardware/side-keys.md) — 1.27 侧键输入、诊断函数、ADC 对照与复现命令
 - [peripheral-audit.md](hardware/peripheral-audit.md) — 外设覆盖清单、MMIO 审计命令及 1.27 按键对照
 - [sd-card.md](hardware/sd-card.md) — TF 卡仿真设计、总线定位实验、镜像与快照验收
