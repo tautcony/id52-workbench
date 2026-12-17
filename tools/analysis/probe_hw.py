@@ -65,7 +65,7 @@ def rom_path(fw: str) -> Path:
     return Path("build") / fw / "component1.bin"
 
 
-def create_session(fw: str, eeprom_path: str, boot_ticks: int) -> EmuSession:
+def create_session(fw: str, eeprom_path: str, boot_ticks: int, *, diagnostics: bool = False) -> EmuSession:
     """Create and advance an EmuSession to the target boot tick."""
     base = Path("build") / fw
     dsp = base / "component3.bin"
@@ -73,6 +73,7 @@ def create_session(fw: str, eeprom_path: str, boot_ticks: int) -> EmuSession:
         (base / "component1.bin").read_bytes(),
         (base / "component4.bin").read_bytes(),
         dsp_rom=dsp.read_bytes() if dsp.exists() else b"",
+        diagnostics=diagnostics,
         eeprom=load_eeprom_file(Path(eeprom_path)),
     )
     if boot_ticks > 0:
@@ -399,6 +400,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ref.add_argument("--str", dest="strings", action="append", default=[], help="ASCII/UTF-8 string to search")
     p_ref.add_argument("--limit", type=int, default=20, help="Max hits per pattern (default: 20)")
 
+    audit = sub.add_parser("peripheral-audit", parents=[common], help="Audit MMIO coverage and compare held keys to idle")
+    audit.add_argument("--ticks", type=int, default=3000, help="Ticks per post-boot window")
+    audit.add_argument("--include-boot", action="store_true", help="Report reset through boot separately")
+    audit.add_argument("--key", action="append", choices=sorted(ALL_KEY_NAMES), default=[],
+                       help="Hold one key per snapshot comparison (repeatable)")
+
     p_trace = sub.add_parser("trace-io", parents=[common], help="Log GPIO port reads, ADC channels, and enabled IRQs")
     p_trace.add_argument("--ticks", type=int, default=50, help="Ticks to trace (default: 50)")
     p_trace.add_argument("--ports", default=None, help="Comma/range list of ports to trace (default: all)")
@@ -444,7 +451,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.cmd == "peripheral-audit":
+        from tools.analysis.peripheral_audit import run_audit
+
+        if args.boot_ticks < 0 or args.ticks < 1:
+            parser.error("--boot-ticks must be nonnegative and --ticks must be positive")
+        session = create_session(args.fw, args.eeprom, args.boot_ticks, diagnostics=args.include_boot)
+        run_audit(session, args)
+        return 0
     if args.cmd == "find-ref":
         cmd_find_ref(args)
         return 0
