@@ -54,4 +54,20 @@ interface Devices {
   rtc: string
   lcd: { total_frames: number; command_count: number; window: number[]; invalid_writes: number }
   sd: { size_bytes: number; blocks: number; state: number; commands: number; bus4: boolean } | null
+  gps: {
+    enabled: boolean
+    streaming: boolean
+    fix: boolean
+    lat: number
+    lon: number
+    alt_m: number
+    speed_knots: number
+    course_deg: number
+    satellites: number
+    version: string
+    tx_commands: number
+    rx_bytes: number
+    nmea_sentences: number
+    last_command: string
+  }
 }

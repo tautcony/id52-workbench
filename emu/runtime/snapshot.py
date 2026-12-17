@@ -274,6 +274,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
             "position": int(dsp._position),
         },
         "sdhi": session.sdhi.snapshot(),
+        "gps": session.gps.snapshot(),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
@@ -656,6 +657,8 @@ def apply_snapshot(
 
     if manifest.get("sdhi") is not None:
         session.sdhi.restore(manifest["sdhi"])
+    if manifest.get("gps") is not None:
+        session.gps.restore(manifest["gps"])
 
     # Apply SubCpuDevice.
     subcpu = session.subcpu

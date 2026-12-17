@@ -1,6 +1,6 @@
 # Sub-CPU 协处理器与同步串行总线
 
-对象：`emu/hardware/board/subcpu.py`（`SubCpuDevice`），对应 ID-52 主控（Renesas RX）与副控（ARM Cortex-M, `3.02-E00`）之间的 5 线 GPIO Bit-Bang 同步串行接口。
+对象：`emu/hardware/board/subcpu.py`（`SubCpuDevice`），对应 ID-52 主控（Renesas RX）与副控（STM32L051R8H6（Cortex-M0+）, `3.02-E00`）之间的 5 线 GPIO Bit-Bang 同步串行接口。
 
 ## 1. 物理引脚映射（`PORT6` / `PORTG`）
 

@@ -19,6 +19,7 @@ from emu.core.memory import MemoryBus, MemoryErrorTrap
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
 from emu.hardware.board.dsp import DspSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
+from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES, KeypadMatrix
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.rtc import CalendarClock
@@ -184,6 +185,8 @@ class EmuSession:
         self.spiflash.install(self.mem, self.gpio)
         self.dsp = DspSerial(self.dsp_rom)
         self.dsp.install(self.mem, self.gpio, self.icu)
+        self.gps = GpsSerial(time_source=lambda: self.rtc.now(self.ticks))
+        self.gps.install(self.mem, self.icu)
         self.adc = S12AdController()
         self.adc.install(self.mem)
         self.sdhi = SdhiController(
@@ -397,6 +400,7 @@ class EmuSession:
             self.mem.current_tick = self.ticks
             self.rtc.advance(self.ticks)
             self.sdhi.tick()
+            self.gps.tick()
             self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
@@ -498,7 +502,7 @@ class EmuSession:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
-            elif kind in ("power", "gpio", "rtc", "adc"):
+            elif kind in ("power", "gpio", "rtc", "adc", "gps"):
                 monitor.configure(self, payload)
                 self.seq += 1
             elif kind == "tick":
@@ -556,6 +560,7 @@ class EmuSession:
                 "writes": self.eeprom_dev.writes,
             }
             snapshot["dsp"] = extract_dsp_version(self.dsp_rom)
+            snapshot["gps"] = self.gps.diagnostics()
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
