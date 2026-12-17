@@ -1,6 +1,6 @@
 # RX 主控 CPU 与内存总线
 
-对象：`emu/cpu.py`（`RxCpu`）、`emu/rxops.py`、`emu/hooks.py`（`HookManager`）与 `emu/memory.py`（`MemoryBus`）。
+对象：`emu/core/cpu.py`（`RxCpu`）、`emu/core/rxops.py`、`emu/core/hooks.py`（`HookManager`）与 `emu/core/memory.py`（`MemoryBus`）。
 
 ## 1. RX CPU 核心（`RxCpu` / `rxops`）
 

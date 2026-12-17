@@ -5,8 +5,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
-    from .cpu import RxCpu
-    from .memory import MemoryBus
+    from emu.core.cpu import RxCpu
+    from emu.core.memory import MemoryBus
 
 HookFn = Callable[["RxCpu", "MemoryBus"], bool | None]
 

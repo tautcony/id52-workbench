@@ -5,7 +5,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from emu.adc import (
+from emu.hardware.onchip.adc import (
     ADCSR_ADST_BIT,
     ADDR_BASE_OFFSET,
     DEFAULT_CHANNEL_VALUE,
@@ -13,9 +13,9 @@ from emu.adc import (
     S12AD1_BASE,
     S12AdController,
 )
-from emu.gpio import GpioController, PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ
-from emu.icu import Icu
-from emu.keypad import (
+from emu.hardware.onchip.gpio import GpioController, PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ
+from emu.hardware.onchip.icu import Icu
+from emu.hardware.board.keypad import (
     COL0_BIT,
     COL1_BIT,
     COL2_BIT,
@@ -26,8 +26,8 @@ from emu.keypad import (
     PIN_SR_DATA,
     PIN_SR_LATCH,
 )
-from emu.memory import MemoryBus
-from emu.spiflash import (
+from emu.core.memory import MemoryBus
+from emu.hardware.board.spiflash import (
     DSP_VERSION_OFFSET_BACKUP,
     DSP_VERSION_OFFSET_PRIMARY,
     SCIFA10_FRDR,
@@ -38,8 +38,9 @@ from emu.spiflash import (
     ScifaSpiFlash,
     extract_dsp_version,
 )
-from emu.subcpu import SubCpuDevice
-from emu.ui_server import EmuSession, load_eeprom_file
+from emu.hardware.board.subcpu import SubCpuDevice
+from emu.runtime.session import EmuSession
+from emu.utils.icf import load_eeprom_file
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD_DIR = ROOT / "build"

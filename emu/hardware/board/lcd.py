@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from .memory import MemoryBus
+    from emu.core.memory import MemoryBus
 
 WIDTH = 320
 HEIGHT = 280

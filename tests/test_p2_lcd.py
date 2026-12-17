@@ -6,9 +6,9 @@ import struct
 import unittest
 from pathlib import Path
 
-from emu.lcd import FB_SIZE, HEIGHT, LcdController, WIDTH
-from emu.memory import MemoryBus
-from emu.ui_server import EmuSession
+from emu.hardware.board.lcd import FB_SIZE, HEIGHT, LcdController, WIDTH
+from emu.core.memory import MemoryBus
+from emu.runtime.session import EmuSession
 
 ROOT = Path(__file__).resolve().parents[1]
 COMP1 = ROOT / "build" / "127" / "component1.bin"

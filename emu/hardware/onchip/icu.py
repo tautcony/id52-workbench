@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Callable
 
-from .cpu import PSW_I
-from .gpio import PORT3, GpioController
-from .memory import MemoryBus
+from emu.core.cpu import PSW_I
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.gpio import PORT3, GpioController
 
 IRQ0_VECTOR = 64
 

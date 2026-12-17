@@ -10,10 +10,11 @@ import json
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from emu.cpu import RxCpu
-from emu.keypad import ALL_KEY_NAMES
-from emu.memory import MemoryBus
-from emu.ui_server import EmuSession, load_eeprom_file
+from emu.core.cpu import RxCpu
+from emu.hardware.board.keypad import ALL_KEY_NAMES
+from emu.core.memory import MemoryBus
+from emu.runtime.session import EmuSession
+from emu.utils.icf import load_eeprom_file
 
 ROM_BASE = 0xFFE00000
 

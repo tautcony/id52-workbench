@@ -6,7 +6,7 @@ import os
 from enum import Enum, auto
 from pathlib import Path
 
-from .gpio import PORT1, GpioController
+from emu.hardware.onchip.gpio import PORT1, GpioController
 
 EEPROM_SIZE = 256 * 1024
 CHIP_SIZE = 128 * 1024

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from .gpio import PORT4, PORT6, PORTG, GpioController
+from emu.hardware.onchip.gpio import PORT4, PORT6, PORTG, GpioController
 
 # Master -> Slave lines on PORT6 (all idle HIGH = 1).
 PIN_CLK = 4

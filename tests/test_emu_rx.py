@@ -13,13 +13,13 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu import HookManager, MemoryBus, RxCpu
-from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from emu.keypad import ROW1_BIT
-from emu.memory import MemoryErrorTrap
+from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
+from emu.hardware.board.keypad import ROW1_BIT
+from emu.core.memory import MemoryErrorTrap
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
-from emu.ui_server import EmuSession
-from emu.rtc import CalendarClock
+from emu.runtime.session import EmuSession
+from emu.hardware.board.rtc import CalendarClock
 
 
 class CalendarClockTests(unittest.TestCase):
@@ -551,7 +551,7 @@ class TestRxEmuCore(unittest.TestCase):
             self.skipTest("Firmware 1.27 components and 52_eeprom.bin required")
 
         rom, ext, dsp, eeprom = (path.read_bytes() for path in paths)
-        with patch("emu.ui_server.datetime") as clock:
+        with patch("emu.runtime.session.datetime") as clock:
             clock.now.return_value = datetime(2025, 9, 9, 12)
             session = EmuSession(rom, ext, eeprom=eeprom, dsp_rom=dsp)
         session._advance_ticks(7000)
@@ -675,7 +675,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertTrue(before != session.frame_raw(), "MENU should redraw after speech stops")
 
     def test_parse_icf_and_real_icf_if_present(self):
-        from emu.ui_server import parse_icf
+        from emu.utils.icf import parse_icf
 
         icf = "38670001\r\n#Comment=\r\n#MapRev=3\r\n0000001004DEADBEEF\r\n#CD=00\r\n"
         img = parse_icf(icf)
@@ -1144,7 +1144,7 @@ class DiagnosticsTests(unittest.TestCase):
         return session
 
     def test_image_diagnostics_validate_headers_without_version_gate(self):
-        from emu.ui_server import image_diagnostics
+        from emu.utils.firmware import image_diagnostics
 
         for firmware, rx in (("1.27-000", "V4.01"), ("1.22-000", "V3.55")):
             with self.subTest(firmware=firmware):
@@ -1172,13 +1172,13 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertTrue(session.status.startswith("trap:"))
 
     def test_stall_logs_pc_and_mmio_register_hint(self):
-        from emu.ui_server import STALL_TICKS
+        from emu.runtime.session import STALL_TICKS
 
         session = self._session()
         session.cpu.pc = 0xFFE96E45
         session.cpu.r[12] = 0x0008708A
         stderr = io.StringIO()
-        with redirect_stderr(stderr), patch("emu.ui_server.STEPS_PER_TICK", 1):
+        with redirect_stderr(stderr), patch("emu.runtime.session.STEPS_PER_TICK", 1):
             session._advance_ticks(STALL_TICKS)
         log = stderr.getvalue()
         self.assertIn("固件执行停滞", log)

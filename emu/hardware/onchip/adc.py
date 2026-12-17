@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from .memory import MemoryBus
+from emu.core.memory import MemoryBus
 
 S12AD0_BASE = 0x00089000
 S12AD1_BASE = 0x00089100

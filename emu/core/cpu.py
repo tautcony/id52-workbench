@@ -6,9 +6,9 @@ import math
 import os
 import struct
 
-from .hooks import HookManager
-from .memory import MemoryBus
-from .rxops import EXT_ALU, mov_imm_destination
+from emu.core.hooks import HookManager
+from emu.core.memory import MemoryBus
+from emu.core.rxops import EXT_ALU, mov_imm_destination
 
 
 class RxTrap(Exception):

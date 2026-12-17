@@ -4,14 +4,14 @@ The instruction fetch follows the same word-swapped model as the emulator
 (``fetch_u8(addr) == read_u8(addr ^ 3)``), so a :class:`MemoryBus` loaded with
 ``component1.bin`` decodes exactly the bytes the CPU executes.
 
-Only the encodings implemented by :class:`~.emu.cpu.RxCpu` are decoded;
+Only the encodings implemented by :class:`~.emu.core.cpu.RxCpu` are decoded;
 anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 """
 
 from __future__ import annotations
 
-from emu.memory import MemoryBus
-from emu.rxops import EXT_ALU, mov_imm_destination
+from emu.core.memory import MemoryBus
+from emu.core.rxops import EXT_ALU, mov_imm_destination
 
 CC = ("EQ", "NE", "GEU", "LTU", "GTU", "LEU", "PZ", "N",
       "GE", "LT", "GT", "LE", "O", "NO", "", "")

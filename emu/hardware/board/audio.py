@@ -9,11 +9,11 @@ running without a DMA feed.  The host receives 16-bit stereo PCM.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 import struct
+from dataclasses import dataclass
 
-from .memory import MemoryBus
+from emu.core.memory import MemoryBus
 
 # SSI master with CKDV=MCLK/48 and a 12.288 MHz audio clock:
 # 12.288 MHz / 48 / (16-bit stereo) = 8 kHz.

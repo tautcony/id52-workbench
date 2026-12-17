@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from .gpio import PORT2, PORT3, GpioController
-from .icu import Icu
-from .memory import MemoryBus
-from .spiflash import extract_dsp_version
+from emu.core.memory import MemoryBus
+from emu.hardware.board.spiflash import extract_dsp_version
+from emu.hardware.onchip.gpio import PORT2, PORT3, GpioController
+from emu.hardware.onchip.icu import Icu
 
 SCI1_BASE = 0x0008A020
 SCI1_RXI = 60

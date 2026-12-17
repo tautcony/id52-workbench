@@ -1,7 +1,8 @@
 """Run from repo root with PYTHONPATH=. uv run --locked --python pypy3.11 --isolated python tools/analysis/probe_vector144.py"""
 import argparse
 from pathlib import Path
-from emu.ui_server import EmuSession, load_eeprom_file
+from emu.runtime.session import EmuSession
+from emu.utils.icf import load_eeprom_file
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--start", type=int, default=0)

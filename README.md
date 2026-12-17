@@ -99,11 +99,14 @@ uv run --locked id52 icf build/eeprom.bin build/export.icf
 ```text
 .
 ├── emu/                        # Python RX 固件虚拟机（CLI: id52-emu）
-│   ├── cpu.py / rxops.py       # RXv1/v2/v3（大端 MDE=0）指令解码与执行
-│   ├── memory.py / rtc.py      # 内存总线映射与节拍驱动日历时钟
-│   ├── audio.py                # SSI/DMAC 语音 PCM 与 CMT1/DAC 提示音输出
-│   ├── hooks.py                # 函数级 Hook 与 CC-RX ABI 辅助
-│   ├── stream.py / ui_server.py# WebSocket 帧缓冲推流与本地 HTTP 服务
+│   ├── core/                   # RX 指令执行、内存总线与 Hook
+│   ├── hardware/
+│   │   ├── onchip/             # 片内寄存器、GPIO、ICU、定时器与 ADC
+│   │   └── board/              # 板级设备与接口，包括 LCD、音频、EEPROM 与 Sub-CPU
+│   ├── runtime/                # 会话装配、虚拟时间、监控与快照
+│   ├── utils/                  # 固件镜像诊断、ICF 与 EEPROM 文件处理
+│   ├── server/                 # WebSocket 推流与 MCP 桥接
+│   ├── ui_server.py            # 命令行入口与 HTTP 服务
 │   └── web/ & dist/            # Web 控制台前端源码与构建产物
 ├── tools/
 │   ├── _id52/                  # 固件解包、汉化构建与校验工具集（CLI: id52）

@@ -6,8 +6,8 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from enum import IntEnum
 
-from .gpio import PORT6, PORT7, GpioController
-from .memory import MemoryBus
+from emu.core.memory import MemoryBus
+from emu.hardware.onchip.gpio import PORT6, PORT7, GpioController
 
 SCL_PORT = PORT7
 SCL_PIN = 0

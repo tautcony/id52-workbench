@@ -16,6 +16,8 @@ export interface EmulatorState {
   tick_deferred: number
   tick_pending: boolean
   tick_merged: number
+  timer_irq?: number
+  timer_pending?: boolean
   run_ratio?: number
   steps_per_tick: number
   fb_nonzero: number

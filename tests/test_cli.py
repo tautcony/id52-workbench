@@ -109,8 +109,8 @@ class CommandTests(unittest.TestCase):
                     ui_server.main([flag, str(path), "--rom", str(rom), "--dsp", str(rom), "--ext", str(rom)])
                     session = handler.call_args.args[0]
                     # Write b"Z" to EEPROM physical address 0x00001 via real PORT1 I2C bit-bang.
-                    from emu.eeprom import SCL_PIN, SDA_PIN
-                    from emu.gpio import GPIO_BASE, PORT1
+                    from emu.hardware.board.eeprom import SCL_PIN, SDA_PIN
+                    from emu.hardware.onchip.gpio import GPIO_BASE, PORT1
                     def _scl(lvl):
                         podr = session.mem.read_u8(GPIO_BASE + 0x20 + PORT1)
                         podr = (podr | (1 << SCL_PIN)) if lvl else (podr & ~(1 << SCL_PIN))
