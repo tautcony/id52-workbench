@@ -16,6 +16,8 @@
 - [lcd-controller.md](hardware/lcd-controller.md) — 并行 LCD 控制器（ST7796S）与五版本总线协议
 - [subcpu.md](hardware/subcpu.md) — Sub-CPU 协处理器（`3.02-E00`）5 线同步串行协议与 53 字节状态帧
 - [side-keys.md](hardware/side-keys.md) — 1.27 侧键输入、诊断函数、ADC 对照与复现命令
+- [peripheral-audit.md](hardware/peripheral-audit.md) — 外设覆盖清单、MMIO 审计命令及 1.27 按键对照
+- [sd-card.md](hardware/sd-card.md) — TF 卡仿真设计、总线定位实验、镜像与快照验收
 - [external-peripherals.md](hardware/external-peripherals.md) — 外部外设与板级总线协议（I2C EEPROM、外部 RTC、SCIFA10 SPI Flash、SCI1 DSP、按键、ADC、音频）
 
 ## 二、证据类（`docs/evidence/`）
