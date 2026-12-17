@@ -32,7 +32,7 @@
 | `0x00000000..0x0007FFFF` | 512 KiB | 片内低地址 RAM (`ram_low`) | 读写（大端） |
 | `0x00080000..0x000FFFFF` | 512 KiB | 片内外设 MMIO | 寄存器/区间设备回调 |
 | `0x00FF0000..0x00FFFFFF` | 64 KiB | 片内高地址 RAM (`ram_high`) | 读写（大端） |
-| `0x05000000..` | 最大 16 MiB | 外部 NOR Flash（`IC27: ISSI IS29GL256`，实机 32 MiB，挂载 `component4.bin`） | 只读 |
+| `0x05000000..` | 最大 16 MiB | 外部 NOR Flash（`IC27: ISSI IS29GL256`，实机 32 MiB，挂载 `component4.bin`） | 基础资源只读，[尾部 256 KiB 支持擦写](sd-card.md#opening-picture) |
 | `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口（`DISPLAY_IO`，`DS12: LCD MODULE` / ST7796S） | 16-bit 写回调（`LcdController`） |
 | `0x07000000..0x077FFFFF` | 8 MiB | 外部 RAM（`ext_ram`，实机 `IC28: ISSI IS64WV51216EDBLL` 1 MiB SRAM） | 读写（大端） |
 | `0xFFC00000..0xFFDFFFFF` | 2 MiB | 代码 Flash 下半区（擦除态） | 只读恒返回 `0xFF` |
@@ -44,3 +44,75 @@
   - 记录当前访问指令 `current_pc` 与来源 `access_origin`（`cpu` / `dma`）；
   - 统计所有未实现或未映射 MMIO 的读写次数与最近 64 条访问历史（`RECENT_MMIO_LIMIT = 64`）；
   - **高频轮询告警（`[MMIO-POLL]`）**：在 `10 ms` 滑动窗口（`POLL_WINDOW_MS = 10`）内同 `(PC, 地址, 宽度, 方向)` 连续命中 `>= 256` 次（`POLL_THRESHOLD = 256`）且读值无变化时触发限频告警（`POLL_ALERT_INTERVAL_MS = 1000`），用于快速定位卡死在未建模硬件状态位的轮询循环。
+
+## CPython 主线程 CPU 采样（固件 1.27）
+
+从仓库根目录执行 `uv run --locked python -m tools.analysis.profile_emu`。使用
+`build/127` 的 component1、3、4 和根目录 `52_eeprom.bin`，关闭诊断，无 SD 镜像或输入。
+会话装配后连续运行 6500 ticks 和 5000 ticks。输出在 `build/127/profile/`，
+包括 boot、idle 各自的 SVG 火焰图、folded 调用栈和 lines 行采样。SVG 从底部向上读，
+宽度包含子调用，悬停可看函数名和样本数。
+
+CPython 3.12.9 复测分别收集 15448、10864 个样本。经过 RxCpu.run 的比例为
+95.46%、93.58%。栈顶为 run、step、_f8 的比例合计分别为 52.30%、49.46%。
+其中 step 内连续 NOP 扫描循环（cpu.py:630）占总样本的 7.68%、1.28%。
+优先用逐条执行对照测量分派和取指开销，单独评估启动期 NOP 扫描。
+
+Unix ITIMER_PROF 请求间隔 2 ms。Python 信号处理偏向函数入口和循环回边，
+行号只能定位候选路径，不能据此推算单行耗时或优化收益。未覆盖 PyPy JIT、Web 交互和真机。
+
+### 连续 NOP 与忙等待的区别
+
+上述采样来自优化前版本。RX 的 0x03 路径只扫描连续指令字节，每次迭代都向 ROM
+末尾推进。它不检查设备状态。固件用 NOP 延时的可能性仍然存在。模拟器沿用原有
+整段计一步的语义，不能据此推断真机周期。真正的轮询循环如 `_batch_startup_wait`
+需要考虑 IRQ 和事件预算，不能直接跳过。
+
+无断点和 Hook 时，RxCpu 按入口 PC 缓存不可变 ROM 中多条 NOP 的结束地址。
+首次进入仍扫描，单条直接前进。RAM、断点和 Hook 路径继续逐字节检查。
+
+在改动前后分别执行以下命令。微基准每个解释器各跑五次取中位数。
+整机计时关闭采样，固定 RTC 初值为 2026-12-17 12:00:00，比较两个阶段的
+PC、步数及片内 RAM SHA-256。
+
+```sh
+for py in 3.12 pypy3.11; do
+  uv run --locked --isolated --python "$py" python tools/profile_cpu_insns.py --filter 0x03_NOP --warmup 30000 --iterations 300000
+  uv run --locked --isolated --python "$py" python -m tools.analysis.profile_emu --benchmark
+done
+```
+
+16 字节 NOP 与 BRA.W 循环的 30 万步耗时中位数，CPython 从 200.86 ms 降到
+154.46 ms，PyPy 从 10.53 ms 降到 4.70 ms。单条 NOP 对照分别为
+159.57 → 149.75 ms 和 2.72 → 2.74 ms。PyPy 五次整机总耗时中位数
+12.70 → 12.64 s。测试期间有并行负载和外设代码变化，整机数据仅供参考。
+后续优先验证减少重复取指、解码及状态检查，分别测 CPython 和 PyPy，
+同时保留单条指令、调试路径及整机状态对照。
+
+固定 RTC 的 CPython 单次对照中，启动 63.48 → 63.25 s，空闲 44.41 → 47.74 s。
+两种解释器在 6500 和 11500 ticks 的 PC、步数、片内 RAM 摘要均与原实现一致。
+目前只能确认连续 NOP 微基准的收益，不能确认两个解释器的整机收益。
+
+### 固件 PC 和循环统计（1.27，NOP 缓存启用）
+
+```sh
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.profile_emu --guest \
+  --watch-reg 0xffe97461:8 --watch-reg 0xffeb823a:13 --watch-reg 0xfff14238:15
+```
+
+沿用上面的固定 RTC 和两段负载。输出到 `build/127/profile/{boot,idle}-{pc,edges}.csv`。
+PC 统计每次 step 的入口，边记录该步执行前后的 PC。短距离回跳可能包含函数返回，
+下表用反汇编核实。占比分母是逐步分派数，连续 NOP 算一次，已批处理的步数单列。
+启动 63,834,267 次分派，空闲 48,415,980 次。另有 1,165,733 和 1,584,020 步由
+0xFFF8BB0E 字节比较批处理完成。两次运行（带和不带寄存器观察）阶段末状态与基准一致。
+
+| 循环 PC 范围（含末条） | 启动回跳 / 区间分派占比 | 空闲回跳 / 区间分派占比 | 证据 |
+|---|---:|---:|---|
+| FFF14222..FFF1423A | 716800 / 13.49% | 0 | FFF14238 每次写 R15=0601FFFE，等于 8 屏像素量 |
+| FFE97461..FFE97463 | 323591 / 1.17% | 350646 / 1.67% | BTST + BEQ，R8 始终为 8708A，等待 ICU.IR[138].bit0 置位 |
+| FFEBF1B0..FFEBF1C5 | 64737 / 0.93% | 77736 / 1.47% | 两个递增指针逐字节比较，尚未确认缓冲区类型 |
+| FFEB823A..FFEB823E | 116445 / 0.55% | 0 | R13 始终为 4BE02，等待 RAM 字节归零 |
+
+优先评估 LCD 行内批处理，保留每次半字写、事件预算和半行截断，参见
+[硬件模型约束](../vm-hardware-model-plan.md)。IR 轮询必须受下次定时器事件约束。
+空闲时 404080 次测试中 53434 次退出，平均每次退出约 6.56 次回跳，须衡量批处理开销。

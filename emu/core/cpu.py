@@ -91,6 +91,7 @@ class RxCpu:
         if unknown:
             raise ValueError(f"Unknown fast path names: {sorted(unknown)}")
         self.disabled_fast_paths = set(disabled_fast_paths)
+        self._nop_ends: dict[int, int] = {}
         self._wait_loop_pcs = self._find_rom_pattern(_STARTUP_WAIT_CODE)
         self._compare_loop_pcs = self._find_rom_pattern(_BYTE_COMPARE_CODE)
         self.r = [0] * 16  # r[0] is SP (ISP or USP)
@@ -626,10 +627,18 @@ class RxCpu:
             if not self.breakpoints and not self.hooks._hooks and mem.ROM_BASE <= nxt < mem.code_end:
                 code = mem.code
                 off = nxt - mem.ROM_BASE
-                end = mem.code_end - mem.ROM_BASE
-                while off < end and code[off] == 0x03:
+                if code[off] != 0x03:
+                    self.pc = nxt
+                    return
+                cached = self._nop_ends.get(pc)
+                if cached is not None:
+                    self.pc = cached
+                    return
+                off += 1
+                while off < mem.code_len and code[off] == 0x03:
                     off += 1
                 self.pc = (mem.ROM_BASE + off) & 0xFFFFFFFF
+                self._nop_ends[pc] = self.pc
                 return
             while (
                 nxt not in self.breakpoints

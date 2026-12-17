@@ -9,6 +9,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal, overload
 
+from . import nor
+
 _U32_STRUCT = struct.Struct(">I")
 _U32_UNPACK_FROM = _U32_STRUCT.unpack_from
 _U32_PACK_INTO = _U32_STRUCT.pack_into
@@ -209,6 +211,7 @@ class MemoryBus:
         self.code_end = self.ROM_BASE + len(code)
         self.rom_end = self.ROM_BASE + len(self.rom)
         self.ext_flash = bytearray(ext_flash)
+        self.nor = nor.PictureNor(self.ext_flash) if len(ext_flash) == nor.END else None
         self.ext_flash_end = self.EXT_FLASH_BASE + len(self.ext_flash)
         self.ram_low = bytearray(self.RAM_LOW_SIZE)
         self.ram_high = bytearray(self.RAM_HIGH_SIZE)
@@ -801,6 +804,11 @@ class MemoryBus:
                     return
                 if region.write is not None:
                     region.write(addr, 2, val)
+            return
+        if self.nor is not None and self.EXT_FLASH_BASE <= addr < self.ext_flash_end and (
+            addr - self.EXT_FLASH_BASE in (0, 0x554, 0xAAA) or addr >= self.EXT_FLASH_BASE + nor.START
+        ):
+            self.nor.write(addr - self.EXT_FLASH_BASE, val)
             return
         self.unmapped_accesses.append(("w16", addr, val))
         if self.strict:
