@@ -8,7 +8,7 @@
 
 ### 主控、存储与音频
 
-从 RX 主控沿总线查找设备。片内代码 Flash 和 component4 走存储器映射，component3 经 SCIFA10 读取。TF 卡的控制器仍待定位。
+从 RX 主控沿总线查找设备。片内代码 Flash 和 component4 走存储器映射，component3 经 SCIFA10 读取。TF 卡的 SD 主机命令路径已由专项探针验证，运行时尚未接入。
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,7 @@ flowchart LR
     AUDIO --- BEEP["CMT1 → DMAC0 → DAC"] --> OUT
     AUDIO --- RXDMA["SSI / DMAC5 接收寄存器"]
     MIC["麦克风 / 外接耳麦"] -.-> RXDMA
-    CPU -.-> SD["TF 卡 · 总线待定"]
+    BUS -.-> SD["SD 主机 · 0x8AC00"] -.-> CARD["TF 卡"]
     CPU -.-> GPS["GPS · 接口待定"]
     CPU -.-> USB["USB"]
     CPU -.-> BT["蓝牙 / 无线耳机"]
@@ -36,7 +36,7 @@ flowchart LR
     classDef partial fill:#fff2d6,stroke:#b26700,color:#522e00
     classDef missing fill:#eef0f3,stroke:#687384,color:#263341
     class MEM,SYS,ADC,GPIO,SPI,SCI,DSP,AUDIO,RXDMA partial
-    class RF,MIC,SD,GPS,USB,BT,CIV missing
+    class RF,MIC,SD,CARD,GPS,USB,BT,CIV missing
 ```
 
 ### GPIO、面板与 Sub-CPU
@@ -81,7 +81,7 @@ flowchart LR
 
 | 待建模功能 | 入口或下一项证据 |
 | --- | --- |
-| [TF 卡](sd-card.md) | SD Card Info `0xFFE55356`，定位插卡检测及首条命令 |
+| [TF 卡](sd-card.md) | 已验证插卡检测、CMD0 和 CMD8，待补响应与块传输 |
 | GPS | GPS Select `0xFFE57522`，对照开关前后的串口接收和中断 |
 | 蓝牙及耳机 | Bluetooth Device Information `0xFFE55479`，查模块复位和握手 |
 | USB、CI-V | USB Connect `0xFFE5706F`、CI-V USB/Bluetooth `0xFFE57394`，分开验证传输和控制协议 |

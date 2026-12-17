@@ -4,7 +4,7 @@
 
 ## 先定位读卡路径
 
-1.27 的本地 component1 有以下静态线索。地址按 ROM 基址 `0xFFE00000` 计算，未运行固件，也未核验镜像是否打过补丁。
+1.27 的本地 component1 有以下静态线索。地址按 ROM 基址 `0xFFE00000` 计算，动态验证见下方 P0 记录。
 
 ```sh
 strings -t x build/127/component1.bin | grep -E 'SD Card Info|Mounting SD Card|FAT32'
@@ -16,18 +16,11 @@ uv run --locked python -m tools.analysis.probe_hw find-ref --fw 127 0xFFE5BDB3 0
 | SD Card Info | 0xFFE55356 | 0xFFE279D8 |
 | Mounting SD Card. | 0xFFE5BDB3 | 0xFFE4406C |
 
-直接搜索 `0xFFE4406C` 无命中。下一步在菜单操作期间记录读取这两个表项的 PC，沿调用链找到决定「无卡」或「挂载」的条件分支。绘制任务若只读缓存标志，则追踪写该标志的任务。已有 [SCIFA10](external-peripherals.md) 连接 SPI NOR，不能凭 SPI 名称将卡接到同一片选。
-
-### 实验与决策
-
-- 用确认未修改的 1.27、根目录 `52_eeprom.bin`、6500 ticks 建立基线。复用 `probe_hw` 的会话和快照，记录菜单按键序列。对照等时长空闲、进入卡菜单、选择卡信息三组，覆盖按下、释放及错误提示出现前后。若入口灰显，从刷新菜单使能状态处回溯。
-- 扩展 `trace-io`（现有选项只覆盖 GPIO、ADC 和 IRQ），在 MemoryBus 访问处按地址范围记录 tick、PC、地址、宽度、方向和值，含已绑定寄存器。合并重复轮询并保留次数和首末时间。另从复位开始采一次，避免漏掉只在启动时执行的检测。
-- 按分支来源分别试 GPIO 输入、Sub-CPU 状态位或控制器检测位，每次只改一项。要求同一起点翻转后出现初始化访问，撤销后恢复无卡分支。若检测只在复位时生效，改做两次相同条件的冷启动。记录实际极性和去抖时间。
-- 若观察到命令、参数、响应和数据口的独立寄存器访问，核对芯片手册后实现片内 SD 主机。若出现片选包围的串行命令帧，则实现 SPI 从设备。保留首条命令到超时的完整轨迹，区分轮询、IRQ 和 DMA。只有文本变化时，继续追踪任务间请求，不据此选总线。
+直接搜索 `0xFFE4406C` 无命中。通过追踪菜单状态和缓存写入已定位片内 SD 主机路径。已有 [SCIFA10](external-peripherals.md) 连接 SPI NOR。
 
 ### P0 实测（1.27，无卡路径）
 
-已确认选中 `SET > SD Card > SD Card Info` 后弹出 `No SD Card is found.`，且该路径不访问任何未实现 MMIO。该提示不是现场探测控制器寄存器得到的结果。
+已确认选中 `SET > SD Card > SD Card Info` 后弹出 `No SD Card is found.`，相对等时长空闲未新增未处理的 MMIO 地址。该提示不是现场探测控制器寄存器得到的结果。
 
 | 观察项 | 结果 |
 | --- | --- |
@@ -50,14 +43,49 @@ uv run --locked --isolated --python pypy3.11 id52-emu --dir build/127 --eeprom b
 
 上述按键序列每步之间需至少留 400 ms 让界面重绘，直接连续发键会读到过渡帧。保存的截图与诊断在 `build/p0-sd-detect/`（`mcp_04_sd_page.png` 页面、`s3_sdininfo2.png` 提示、`trace_start.png` 菜单快照）。
 
-**结论边界**：卡检测结果在按 `ENT` 时来自已缓存的 RAM 状态，而非当时读取 GPIO 或 Sub-CPU 状态；检测源可能是启动时采样的引脚、未扫描的复用引脚，或由其他外设中断写入的标志。下一步先用冷启动前设引脚排除启动采样，再在 `0xFFF2F4A0` 上层队列写入点定位该标志。
+补充冷启动扫描覆盖 7 个读取端口上的 31 个输入候选。28 个提示画面一致，另 3 个在按 ENT 前已有差异（EEPROM SDA、SQL、Sub-CPU ACK）。这一结果仅限上述采样条件。
+
+### P0 缓存写入与控制器对照（1.27）
+
+[专项探针](../../tools/analysis/probe_sd_card.py) 使用根目录 EEPROM，仅读入内存。component1 与解包清单一致，SHA-256 前缀为 `75bee0f8cd4ee512`，EEPROM 为 `e80726e899d0082c`。日志按阶段、PC、操作、地址和值聚合，记录首次 tick 和次数。截图与日志在同一目录。
+
+```sh
+mkdir -p build/127/sd-status
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_sd_card > build/127/sd-status/trace.txt
+uv run --locked id52 disasm --rom build/127/component1.bin 0xFFF68DAC 0xFFF68F07
+uv run --locked id52 disasm --rom build/127/component1.bin 0xFFEAAFFD 0xFFEAB098
+uv run --locked id52 disasm --rom build/127/component1.bin 0xFFF79D61 0xFFF79E41
+```
+
+**无卡基线**。冷启动 6500 ticks，依次 MENU、ENT、UP、ENT、DOWN × 5。tick 12580 首次停在 SD Card Info，保存快照。分别空闲 720 ticks 或按 ENT 100、松键 120、再等 500 ticks。两组在 tick 13300 采样。避免复用已经弹过提示的快照。
+
+| 写入位置 | 实测结果 |
+| --- | --- |
+| `0x4F9CC` | tick 1458 由 `0xFFF68FEE` 清零，1459 起由 `0xFFF68EB9` 周期写零，导航和首次 ENT 期间持续 |
+| `0x4F9CB` | 初始化 PC 为 `0xFFF68FF6 / 9000 / 9002 / 9005`（后 3 个共用前缀 `0xFFF6`）。周期路径 `0xFFF68EB4` 清 bit3，`0xFFF68F01 / 0xFFF68F04` 分别写入与 0x3F、0x1F 相与的结果 |
+| `0x3F4BC`（32 位）、`0xFF8942`（16 位） | 按键前和空闲均为 0。首次 ENT 后 `0xFFE821DD` 写描述符 26，`0xFFE824DA` 写索引 22。大端低字节分别在 `0x3F4BF` 和 `0xFF8943` |
+
+`0xFFEAAFFD` 在 CC 为 0 时返回 0，CC 为 1 时返回 CB.bit3 的反值，CC 为 2 时返回 3，CC 为 3 或 4 时返回 2。`0xFFEAB052` 将返回值 0、1、3 分别映射为描述符 26、27、28。实测无卡路径确认 26 → 22，尚未在界面验证另外两个提示。
+
+**控制器实验**。每组独立启动，在会话构造后、首个 tick 前绑定 32 位寄存器，运行至 tick 1500。只改变寄存器应答，不改 ROM 或缓存 RAM。
+
+| `0x8AC38` | `0x8AC3C` | 固件行为 |
+| --- | --- | --- |
+| 0 | 0x2000 | `0x4FAD3=1`，CC 保持 0，未发命令 |
+| 0x20 | 0 | `0x4FAD3=2`，CC 变 1，`0xFFF79BCD` 轮询第二寄存器 bit13，未发命令 |
+| 0x20 | 0x2000 | tick 1469，`0xFFF79DE9` 向 `0x8AC08` 写参数 0，`0xFFF79E17` 向 `0x8AC00` 写 0x300（CMD0） |
+| 0x20，首条命令后置 bit0 | 0x2000 | `0xFFF79DA1` 读到 0x21，`0xFFF79DC5` 写回 0x20。随后写参数 0x1AA 和命令 0x408（CMD8），等待第二次完成 |
+
+**状态链**。tick 1458，`0xFFF68DAE` 读取 `0x8AC38`，随后检查 bit5，`0xFFF68DD8` 更新 `0x4FAD3`。两组置位且固定应答的实验均在 tick 1460 由 `0xFFF79917` 将 `0x07087F24` 写成 0x40。`0xFFEF0E82` 读取该字节并提取 bit6。就绪组在 tick 1462 由 `0xFFF68E4B` 写 CC=1，`0xFFF68F1F` 写 CB=0xA0。由此确认 bit5 在当前启动条件下能触发插卡路径，bit13 允许推进至首条命令。
+
+下一步在 CMD8 完成后跟踪响应寄存器的读取，对照回显与不匹配值，确认固件进入下一条初始化命令的条件。尚未验证热插拔、真实时序、数据传输或文件系统挂载。
 
 ## 模型边界
 
 | 拟放置位置 | 职责 |
 | --- | --- |
 | `emu/runtime/session.py` | 接收可选 `--sd-image` 路径，构造介质，在 `_reset` 装配检测信号和总线。复位清协议状态，保留已写扇区 |
-| `emu/hardware/onchip/` 或现有串口 | 只实现实测路径。处理访问宽度、状态清除、数据就绪和完成事件，按虚拟时间推进，按需接 ICU 或 DMA |
+| `emu/hardware/onchip/sdhi.py` | 只实现实测路径。处理访问宽度、状态清除、数据就绪和完成事件，按虚拟时间推进，按需接 ICU 或 DMA |
 | `emu/hardware/board/sdcard.py` | 管理在位状态、初始化、卡身份、容量、命令响应、当前传输及错误。将总线参数换算成逻辑扇区号 |
 | `emu/hardware/board/sdimage.py` | 提供 `read_sector(lba)`、`write_sector(lba, data)`，隔离宿主文件操作与协议 |
 
