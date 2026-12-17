@@ -5,7 +5,7 @@
 ## 1. RX CPU 核心（`RxCpu` / `rxops`）
 
 ### 1.1 架构与字节序模型
-- **指令集**：Renesas RXv1 / RXv2 / RXv3（运行于 Big-Endian 模式 `MDE = 0`）。
+- **指令集**：模拟器覆盖 Renesas RXv1 / RXv2 / RXv3；实机 IC1 为 R5F571MLDDBG（RX71M，RXv2）（运行于 Big-Endian 模式 `MDE = 0`）。
 - **取指与数据分离**：
   - **数据读写**：`read_u8`/`u16`/`u32` 与 `write_u8`/`u16`/`u32` 均按大端字节序访问总线；
   - **取指令**：主控 ROM 在 Big-Endian 模式下按 32 位字内翻转存放，`MemoryBus` 构造时预生成 `self.code`（`addr ^ 3`），取指令直接读取字交换后的指令流，不经过数据端翻转。

@@ -11,6 +11,7 @@ import AudioPanel from './components/AudioPanel.vue'
 import SubCpuPanel from './components/SubCpuPanel.vue'
 import ClockPanel from './components/ClockPanel.vue'
 import StoragePanel from './components/StoragePanel.vue'
+import GpsPanel from './components/GpsPanel.vue'
 import type { EmulatorState } from './types'
 
 export interface DeviceNode {
@@ -83,6 +84,12 @@ export const DEVICE_TREE: DeviceGroup[] = [
         label: '存储',
         component: StoragePanel,
         active: s => s?.devices.sd != null,
+      },
+      {
+        id: 'gps',
+        label: 'GPS',
+        component: GpsPanel,
+        active: s => Boolean(s?.devices.gps?.streaming),
       },
     ],
   },

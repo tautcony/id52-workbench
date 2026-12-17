@@ -39,6 +39,14 @@ const details = computed(() => {
     { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
     { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
     { key: 'RTC', value: s.devices.rtc.replace('T', ' ') },
+    {
+      key: 'GPS',
+      value: !s.devices.gps?.enabled
+        ? '已禁用'
+        : s.devices.gps.fix
+          ? `${s.devices.gps.lat.toFixed(4)}, ${s.devices.gps.lon.toFixed(4)} (${s.devices.gps.satellites}星)`
+          : '未定位',
+    },
     { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B` },
   ]
 })

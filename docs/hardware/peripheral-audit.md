@@ -27,7 +27,7 @@ flowchart LR
     AUDIO --- RXDMA["SSI / DMAC5 接收寄存器"]
     MIC["麦克风 / 外接耳麦"] -.-> RXDMA
     BUS --- SD["SD 主机 · 0x8AC00 / DMAC2"] --- CARD["TF 卡"]
-    CPU -.-> GPS["GPS · 接口待定"]
+    BUS --- SCI2["SCI2"] --- GPS["GPS · Sony GNSS"]
     CPU -.-> USB["USB"]
     CPU -.-> BT["蓝牙 / 无线耳机"]
     USB -.-> CIV["CI-V 控制协议"]
@@ -35,8 +35,8 @@ flowchart LR
 
     classDef partial fill:#fff2d6,stroke:#b26700,color:#522e00
     classDef missing fill:#eef0f3,stroke:#687384,color:#263341
-    class MEM,SYS,ADC,GPIO,SPI,SCI,DSP,AUDIO,RXDMA,SD,CARD partial
-    class RF,MIC,GPS,USB,BT,CIV missing
+    class MEM,SYS,ADC,GPIO,SPI,SCI,SCI2,DSP,AUDIO,RXDMA,SD,CARD,GPS partial
+    class RF,MIC,USB,BT,CIV missing
 ```
 
 ### GPIO、面板与 Sub-CPU
@@ -77,18 +77,18 @@ flowchart LR
 | SYSTEM、GPIO、ICU、定时器 | [片内外设](onchip-peripherals.md) 覆盖启动和部分调度路径 | 引脚复用、时钟门控、其他通道及中断源需按访问核实 |
 | 片内代码 Flash | [内存映射](rx-cpu.md) 有 ROM 和擦除态低 Bank | 未见完整编程控制器 |
 | [TF 卡（SDHI + DMAC2）](sd-card.md) | [SDHI 模型](../../emu/hardware/onchip/sdhi.py) 覆盖插卡检测、SDHC 初始化、块读写、设备内 `Format` 与镜像落盘 | 尚未验证热插拔、真实总线超时及卡写入保护切换 |
+| GPS（SCI2 + Sony GNSS） | [GPS 模型](../../emu/hardware/board/gps.py) 绑定 `SCI2`（`0x0008A040`，`RXI2=62`/`TXI2=63`），响应 `@GSTP`/`@GVI`/`@GSOP`/`@BSSL`/`@GNS`/`@GSP`/`@GCD`/`@BUP` 并以 1 Hz 发送 NMEA 0183 句 | 尚未验证外接 GPS、热启动星历缓存及完整 AGPS 流程 |
 
 以下功能未找到对应的独立设备或完整链路。1.27 文本地址仅用于反查入口，不能证明芯片型号、物理连接或协议归属。
 
 | 待建模功能 | 入口或下一项证据 |
 | --- | --- |
-| GPS | GPS Select `0xFFE57522`，对照开关前后的串口接收和中断 |
 | 蓝牙及耳机 | Bluetooth Device Information `0xFFE55479`，查模块复位和握手 |
 | USB、CI-V | USB Connect `0xFFE5706F`、CI-V USB/Bluetooth `0xFFE57394`，分开验证传输和控制协议 |
 | 外接耳麦、附件 | 查插拔检测和音频路由，尚未确认引脚 |
 | RF 收发、数字语音 | 跟踪 PTT、SQL 及 DV 模式下的 DSP 交互，尚未确认编解码归属 |
 
-建议先验证 GPS，再补音频输入、CI-V 和 DSP 运行期通信。USB、蓝牙、射频与数字语音需要先确定设备边界。
+建议先补音频输入、CI-V 和 DSP 运行期通信。USB、蓝牙、射频与数字语音需要先确定设备边界。
 
 ## 复现
 

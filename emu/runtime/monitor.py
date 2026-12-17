@@ -37,6 +37,12 @@ def configure(session, payload):
         if not fields or fields.keys() - allowed or any(v is None for v in fields.values()):
             raise ValueError("无效电源参数")
         session.subcpu.set_power(**fields, notify=session.ticks > 0)
+    elif kind == "gps":
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {"enabled", "fix", "lat", "lon", "alt_m", "speed_knots", "course_deg", "satellites", "nmea"}
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效 GPS 参数")
+        session.gps.configure(**fields)
     else:
         raise ValueError("未知硬件输入")
 
@@ -84,4 +90,5 @@ def telemetry(session):
             "commands": len(sdhi.commands),
             "bus4": sd_card.bus4,
         },
+        "gps": session.gps.diagnostics(),
     }
