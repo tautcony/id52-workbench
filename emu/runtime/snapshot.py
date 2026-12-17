@@ -710,8 +710,11 @@ def apply_snapshot(
     lcd = session.lcd
     _copy_into_bytearray(lcd._gram, lcd_gram, "lcd_gram.bin")
     lcd._cached_frame = bytes(lcd._gram)
+    lcd._committed_frame = lcd._cached_frame
     lcd._dirty = False
+    lcd._committed_dirty = False
     lcd.generation = int(lcd_d["generation"])
+    lcd.committed_generation = lcd.generation
     lcd.display_on = bool(lcd_d["display_on"])
     lcd.sleep_out = bool(lcd_d["sleep_out"])
     lcd.madctl = int(lcd_d["madctl"])

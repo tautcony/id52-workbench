@@ -212,6 +212,27 @@ class LcdControllerUnitTests(unittest.TestCase):
         self.assertEqual(lcd.generation, gen_before + 1)
         self.assertEqual(lcd.frame_bytes(), bytes(FB_SIZE))
 
+    def test_ramwr_frame_boundary_commit(self) -> None:
+        mem, lcd = _make_bus()
+        _set_window(mem, 0, 0, 1, 1)  # 2x2 = 4 pixels
+        _write_cmd(mem, 0x2C)
+        _write_data(mem, 0x1111)
+        _write_data(mem, 0x2222)
+        cgen_mid = lcd.committed_generation
+        # Mid-transfer: committed_snapshot() must remain at the previous committed frame.
+        cgen, craw = lcd.committed_snapshot()
+        self.assertEqual(cgen, cgen_mid)
+        self.assertEqual(craw, bytes(FB_SIZE))
+
+        # Complete the remaining 2 pixels of the 2x2 window.
+        _write_data(mem, 0x3333)
+        _write_data(mem, 0x4444)
+        self.assertEqual(lcd.committed_generation, cgen_mid + 1)
+        cgen, raw = lcd.committed_snapshot()
+        self.assertEqual(cgen, cgen_mid + 1)
+        self.assertEqual(raw[_pixel_offset(0, 0) : _pixel_offset(0, 0) + 2], _rgb565_be(0x1111))
+        self.assertEqual(raw[_pixel_offset(1, 1) : _pixel_offset(1, 1) + 2], _rgb565_be(0x4444))
+
     def test_invalid_write_width(self) -> None:
         mem, lcd = _make_bus()
         _set_window(mem, 0, 0, 0, 0)

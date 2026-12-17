@@ -21,8 +21,11 @@ class LcdController:
     def __init__(self) -> None:
         self._gram = bytearray(FB_SIZE)
         self._cached_frame: bytes = bytes(FB_SIZE)
+        self._committed_frame: bytes = self._cached_frame
         self._dirty: bool = False
+        self._committed_dirty: bool = False
         self.generation: int = 0
+        self.committed_generation: int = 0
 
         self.display_on: bool = False
         self.sleep_out: bool = False
@@ -81,8 +84,11 @@ class LcdController:
         self.command_count = 0
         self.invalid_writes = 0
         self._dirty = False
+        self._committed_dirty = False
         self._cached_frame = bytes(FB_SIZE)
+        self._committed_frame = self._cached_frame
         self.generation += 1
+        self.committed_generation += 1
 
     def write(self, addr: int, size: int, val: int) -> None:
         if size != 2:
@@ -92,6 +98,8 @@ class LcdController:
         is_data = bool((addr - DISPLAY_IO_BASE) & 0x10000)
         if not is_data:
             cmd = val & 0xFF
+            if self._in_ramwr and self._committed_dirty and cmd not in (0x2C, 0x3C):
+                self._commit_frame()
             self.command_count += 1
             self._cmd = cmd
             self._params.clear()
@@ -133,6 +141,7 @@ class LcdController:
                 gram[off] = (val >> 8) & 0xFF
                 gram[off + 1] = val & 0xFF
                 self._dirty = True
+                self._committed_dirty = True
             cx += 1
             if cx > self._x1:
                 cx = self._x0
@@ -145,6 +154,7 @@ class LcdController:
             self._ramwr_pixels += 1
             if self._ramwr_expected > 0 and self._ramwr_pixels == self._ramwr_expected:
                 self.total_frames += 1
+                self._commit_frame()
             return
 
         byte = val & 0xFF
@@ -171,6 +181,13 @@ class LcdController:
             if len(self._params) < _MAX_PARAMS:
                 self._params.append(byte)
 
+    def _commit_frame(self) -> None:
+        """Promote the completed GRAM contents to the front committed snapshot."""
+        if self._committed_dirty:
+            self._committed_frame = self.frame_bytes()
+            self._committed_dirty = False
+            self.committed_generation += 1
+
     def frame_bytes(self) -> bytes:
         """Return a snapshot of the 179,200-byte big-endian RGB565 GRAM."""
         if self._dirty:
@@ -178,6 +195,15 @@ class LcdController:
             self._dirty = False
             self.generation += 1
         return self._cached_frame
+
+    def committed_snapshot(self) -> tuple[int, bytes]:
+        """Return (committed_generation, frame_bytes) at frame boundaries only."""
+        if self._committed_dirty and (
+            not self._in_ramwr
+            or (self._ramwr_expected > 0 and self._ramwr_pixels >= self._ramwr_expected)
+        ):
+            self._commit_frame()
+        return (self.committed_generation, self._committed_frame)
 
     def snapshot(self) -> tuple[int, bytes]:
         """Return (generation, frame_bytes) atomically."""
