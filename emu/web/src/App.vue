@@ -10,6 +10,7 @@ import {
   NGlobalStyle,
   NIcon,
   NSelect,
+  NInputNumber,
   NTag,
   NText,
 } from 'naive-ui'
@@ -49,6 +50,7 @@ const {
   tick,
   keyBindings,
   sendEncoder,
+  setPower,
   doReset,
   downloadSnapshot,
   uploadSnapshot,
@@ -73,6 +75,17 @@ function onEncoderWheel(encoder: 'DIAL' | 'VOL', e: WheelEvent) {
   void sendEncoder(encoder, delta)
 }
 
+const powerOptions = [
+  { label: '锂电池', value: 'lithium' },
+  { label: '干电池', value: 'dry' },
+  { label: '外部供电', value: 'external' },
+]
+const powerRange = computed(() => state.value?.power_presets?.[state.value.power_source])
+
+function changeVoltage(volts: number | null) {
+  if (volts != null && state.value) setPower(state.value.power_source, volts)
+}
+
 const chunkOptions = [
   { label: '1 tick', value: 1 },
   { label: '2 tick', value: 2 },
@@ -83,6 +96,11 @@ const chunkOptions = [
 const intervalOptions = [50, 100, 120, 250, 500, 1000].map(value => ({
   label: `${value} ms`, value,
 }))
+const screenBrightness = computed(() => {
+  const dac = state.value?.backlight_dac
+  return dac ? Math.sqrt(Math.min(1, dac / 0x0bff)) : 1
+})
+
 const checkRate = computed(() => Number((1000 / refreshInterval.value).toFixed(2)))
 const audioRateLabel = computed(() => `${((state.value?.audio_rate ?? 16000) / 1000).toFixed(0)} kHz`)
 
@@ -132,6 +150,7 @@ const details = computed(() => {
     { key: 'tick 中断', value: `${fmt(s.tick_irq)} / ${fmt(s.ticks)}` },
     { key: '延迟 / 挂起 / 合并', value: `${fmt(s.tick_deferred)} / ${Number(s.tick_pending)} / ${fmt(s.tick_merged)}` },
     { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}` },
+    { key: 'LCD 背光', value: s.backlight_on === false ? '关闭' : '开启' },
     { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B` },
   ]
 })
@@ -173,8 +192,16 @@ const details = computed(() => {
             <n-button type="error" secondary :disabled="busy && !keyQueueActive" v-bind="keyBindings('POWER')">电源 POWER</n-button>
           </div>
 
-          <div class="bezel">
-            <canvas ref="canvasRef" class="screen" width="320" height="280" />
+          <div class="bezel" :class="{ 'backlight-off': state?.backlight_on === false }">
+            <canvas ref="canvasRef" class="screen" width="320" height="280"
+                    :style="{ filter: `brightness(${screenBrightness})` }" />
+            <div v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
+                 class="power-off-hint">
+              已关机 · 请长按「电源 POWER」开机
+            </div>
+            <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
+              背光关闭
+            </span>
             <button v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
                     class="start" @click="toggleRun">
               <n-icon :size="18"><Play /></n-icon>启动仿真
@@ -293,6 +320,20 @@ const details = computed(() => {
                   <n-select v-model:value="refreshInterval" :options="intervalOptions" :disabled="!autoRefresh" size="small" />
                 </label>
               </div>
+            </div>
+            <div v-if="state && powerRange" class="supply">
+              <label>电源类型
+                <n-select size="small" :value="state.power_source" :options="powerOptions"
+                          @update:value="source => setPower(source)" />
+              </label>
+              <label>电压
+                <n-input-number size="small" :value="state.power_mv / 1000"
+                                :min="powerRange[1] / 1000" :max="powerRange[2] / 1000"
+                                :step="0.1" :precision="1" :update-value-on-input="false"
+                                @update:value="changeVoltage">
+                  <template #suffix>V</template>
+                </n-input-number>
+              </label>
             </div>
             <div class="audio-line">
               <n-icon :size="17"><VolumeHighOutline /></n-icon>
@@ -451,6 +492,33 @@ dd { margin: 0; overflow-wrap: anywhere }
   background: #000;
   border-radius: 6px;
   padding: 2px;
+  transition: opacity .2s;
+}
+.bezel.backlight-off .screen {
+  opacity: .35;
+}
+.backlight-badge {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #cbd5e1;
+  background: rgba(15, 23, 42, .82);
+  border: 1px solid rgba(148, 163, 184, .28);
+  pointer-events: none;
+}
+.power-off-hint {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: rgba(226, 232, 240, .82);
+  pointer-events: none;
 }
 .screen {
   width: 100%;
@@ -690,6 +758,20 @@ kbd {
 .snapshot-actions :deep(.n-button) {
   height: 38px;
   border-radius: 6px;
+}
+.supply {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 12px 20px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+.supply label {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
 }
 .settings {
   grid-template-columns: repeat(2, minmax(0, 1fr));

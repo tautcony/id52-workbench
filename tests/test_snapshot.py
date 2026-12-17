@@ -41,6 +41,22 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(EmuSession, "_run_steps"):
             return EmuSession(rom or _make_rom(), ext, dsp_rom=dsp)
 
+    def test_power_roundtrip_and_reset(self):
+        session = self._new_session()
+        session.handle_action({"type": "power", "source": "dry", "mv": 7600})
+        for source, mv in (("dry", -1), ("lithium", 9000), ("unknown", 1), ("dry", 7.6)):
+            with self.assertRaises(ValueError):
+                session.handle_action({"type": "power", "source": source, "mv": mv})
+        payload = session.subcpu.build_status_payload()
+        snapshot = session.save_snapshot()
+        session.handle_action({"type": "reset"})
+        self.assertEqual(session.subcpu.build_status_payload(), payload)
+        session.handle_action({"type": "power", "source": "external"})
+        session.load_snapshot(snapshot)
+        self.assertEqual(session.state_dict()["power_source"], "dry")
+        self.assertEqual(session.state_dict()["power_mv"], 7600)
+        self.assertEqual(session.subcpu.build_status_payload(), payload)
+
     def test_ptt_roundtrip(self):
         session = self._new_session()
         session._set_key("PTT")
@@ -138,6 +154,7 @@ class SnapshotTests(unittest.TestCase):
         session.rtc.epoch_ms = 500
         session.rtc._regs[0x10] = 0x59
 
+        session.mem.write_u16(0x88042, 0x017F)
         session.audio.frames_consumed = 320
         session.audio.beeps_played = 4
         session.audio._pending.extend(b"\x01\x02\x03\x04")
@@ -207,6 +224,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(restored.lcd.snapshot()[0], 15)
         self.assertEqual(restored.lcd._gram[100:104], b"\x12\x34\x56\x78")
         self.assertEqual(restored.rtc.start, datetime(2025, 6, 1, 12, 30, 0))
+        self.assertEqual(restored.state_dict()["backlight_dac"], 0x017F)
         self.assertEqual(restored.audio.frames_consumed, 320)
         self.assertEqual(restored.audio.take(), b"\x01\x02\x03\x04")
         self.assertEqual(restored.audio.dmac0.source, 0x00004000)

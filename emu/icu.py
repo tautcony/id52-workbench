@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Callable
 
 from .cpu import PSW_I
+from .gpio import PORT3, GpioController
 from .memory import MemoryBus
+
+IRQ0_VECTOR = 64
 
 ICU_BASE = 0x00087000
 IR_BASE = 0x00087000
@@ -101,6 +104,34 @@ class Icu:
             write=self._write_irq_ctrl,
             name="icu.irqcr",
         )
+
+    def install_gpio(self, gpio: GpioController) -> None:
+        """Watch PORT3 pins 0..7 as external IRQ0..IRQ7 inputs."""
+        for pin in range(8):
+            gpio.watch_pin(PORT3, pin, self._make_irq_watcher(gpio, pin))
+
+    def _make_irq_watcher(
+        self, gpio: GpioController, irq_idx: int
+    ) -> Callable[[int, int, int, int], None]:
+        mask = 1 << irq_idx
+        vector = IRQ0_VECTOR + irq_idx
+
+        def _on_pin_change(port: int, pin: int, old: int, new: int) -> None:
+            if not (gpio.pmr[port] & mask):
+                return
+            irqmd = (self.irqcr[irq_idx] >> 2) & 0x03
+            if irqmd == 0:
+                triggered = new == 0
+            elif irqmd == 1:
+                triggered = old == 1 and new == 0
+            elif irqmd == 2:
+                triggered = old == 0 and new == 1
+            else:
+                triggered = old != new
+            if triggered:
+                self.raise_irq(vector)
+
+        return _on_pin_change
 
     # -- Big-endian multi-byte helpers ---------------------------------------
 

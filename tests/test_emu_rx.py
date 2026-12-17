@@ -584,7 +584,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertIn(rtc_4f1da[0:3], valid_ymd)
         self.assertIn(rtc_4f1da[4:7], valid_hms)
         self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
-        self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
+        self.assertEqual(session.mem.read_bytes(0x4B23E, 6), bytes.fromhex("0400 0602 0519"))
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
         self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), b"\x00\x00\x00\x00\x00")
         session.handle_action({"type": "key_hold", "key": "K3_1"})

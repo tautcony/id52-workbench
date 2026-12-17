@@ -26,7 +26,7 @@ from .audio import AudioSink, AUDIO_CHANNELS
 from .cpu import RxCpu, RxTrap
 from .dsp import DspSerial
 from .eeprom import Eeprom24xxDevice
-from .gpio import GpioController, PORT3, PORTG
+from .gpio import GpioController, PORT3, PORTF, PORTG
 from .icf import EEPROM_SIZE, parse_icf
 from .hooks import HookManager
 from .icu import Icu
@@ -37,7 +37,7 @@ from .rtc import CalendarClock
 from .snapshot import SnapshotError, load_snapshot_bytes, load_snapshot_file, save_snapshot_bytes
 from .spiflash import ScifaSpiFlash, extract_dsp_version
 from .stream import EmulatorStream
-from .subcpu import SubCpuDevice
+from .subcpu import POWER_PRESETS, SubCpuDevice
 from .system import SystemController
 from .timers import TimerUnit
 
@@ -46,6 +46,9 @@ FB_WIDTH = 320
 FB_HEIGHT = 280
 FB_STRIDE = 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
+_PORTF_POWER_MASK = 1 << 5
+_PORTG_BACKLIGHT_MASK = 1 << 7
+_BLACK_FRAME = bytes(FB_SIZE)
 
 STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
 MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
@@ -165,7 +168,7 @@ class EmuSession:
         self.status = "init"
         self.snapshot_epoch = 0
         self._png: bytes | None = None
-        self._png_gen = -1
+        self._png_key: tuple[int, bool] | None = None
         self._stall_anchor: int | None = None
         self._stall_lo = 0
         self._stall_hi = 0
@@ -220,6 +223,7 @@ class EmuSession:
         self.gpio.install(self.mem)
         self.gpio.set_default_pull(PORT3, 0xFF, True)
         self.gpio.set_default_pull(PORTG, 0xFF, True)
+        self.icu.install_gpio(self.gpio)
 
         self.spiflash = ScifaSpiFlash(self.dsp_rom)
         self.spiflash.install(self.mem, self.gpio)
@@ -228,8 +232,11 @@ class EmuSession:
         self.adc = S12AdController()
         self.adc.install(self.mem)
 
+        previous = getattr(self, "subcpu", None)
         self.subcpu = SubCpuDevice()
         self.subcpu.install(self.gpio)
+        if previous is not None:
+            self.subcpu.set_power(previous.power_source, previous.power_mv, notify=False)
         self.keypad = KeypadMatrix()
         self.keypad.install(self.gpio, self.subcpu)
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
@@ -264,7 +271,7 @@ class EmuSession:
         self.mem.current_tick = 0
         self.exec_wall_ms = 0.0
         self._png = None
-        self._png_gen = -1
+        self._png_key = None
         self._stall_anchor = None
         self._stall_lo = 0
         self._stall_hi = 0
@@ -484,24 +491,45 @@ class EmuSession:
         img.save(buf, format="PNG")
         return buf.getvalue()
 
+    def panel_powered(self) -> bool:
+        return not (self.gpio.pdr[PORTF] & _PORTF_POWER_MASK) or bool(
+            self.gpio.podr[PORTF] & _PORTF_POWER_MASK
+        )
+
+    def backlight_on(self) -> bool:
+        if not self.panel_powered():
+            return False
+        if not self.gpio.pdr[PORTG] & _PORTG_BACKLIGHT_MASK:
+            return True
+        return bool(self.gpio.podr[PORTG] & _PORTG_BACKLIGHT_MASK)
+
+    def display_visible(self) -> bool:
+        if not self.backlight_on():
+            return False
+        if not self.gpio.pdr[PORTF] & _PORTF_POWER_MASK:
+            return True
+        return self.lcd.display_on and self.lcd.sleep_out
+
     def render_png(self) -> bytes:
         with self.lock:
-            raw = self.lcd.frame_bytes()
+            raw = self.lcd.frame_bytes() if self.display_visible() else _BLACK_FRAME
         return self._render_png_from_raw(raw)
 
     def frame_raw(self) -> bytes:
         """Return raw 179,200-byte big-endian RGB565 framebuffer without PNG encoding."""
         with self.lock:
-            return self.lcd.frame_bytes()
+            return self.lcd.frame_bytes() if self.display_visible() else _BLACK_FRAME
 
     def frame_png(self) -> bytes:
-        """同一 LCD generation 下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
+        """同一 LCD generation 与可见状态下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
         with self.lock:
             gen, raw = self.lcd.snapshot()
-            if self._png is not None and self._png_gen == gen:
+            visible = self.display_visible()
+            key = (gen, visible)
+            if self._png is not None and self._png_key == key:
                 return self._png
-            self._png = self._render_png_from_raw(raw)
-            self._png_gen = gen
+            self._png = self._render_png_from_raw(raw if visible else _BLACK_FRAME)
+            self._png_key = key
             return self._png
 
     def take_audio(self) -> bytes:
@@ -515,6 +543,8 @@ class EmuSession:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
+            elif kind == "power":
+                self.subcpu.set_power(payload.get("source", ""), payload.get("mv"), notify=self.ticks > 0)
             elif kind == "tick":
                 self._advance_ticks(_clamp_int(payload.get("count"), 1, MAX_TICK_BATCH, 1))
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
@@ -575,6 +605,9 @@ class EmuSession:
     def state_dict(self) -> dict[str, Any]:
         with self.lock:
             gen, fb = self.lcd.snapshot()
+            backlight = self.backlight_on()
+            visible = self.display_visible()
+            visible_fb = fb if visible else _BLACK_FRAME
             return {
                 "seq": self.seq,
                 "pc": f"{self.cpu.pc:08X}",
@@ -594,9 +627,16 @@ class EmuSession:
                 "timer_deferred": 0,
                 "timer_merged": 0,
                 "steps_per_tick": STEPS_PER_TICK,
-                "fb_nonzero": len(fb) - fb.count(0),
+                "fb_nonzero": len(visible_fb) - visible_fb.count(0),
                 "fb_total": FB_SIZE,
                 "lcd_generation": gen,
+                "backlight_on": backlight,
+                "backlight_dac": self.audio.backlight_dac,
+                "power_source": self.subcpu.power_source,
+                "power_mv": self.subcpu.power_mv,
+                "power_presets": POWER_PRESETS,
+                "panel_powered": self.panel_powered(),
+                "display_on": bool(self.lcd.display_on),
                 "eeprom_writes": self.eeprom_writes,
                 "audio_rate": self.audio.rate,
                 "audio_channels": AUDIO_CHANNELS,

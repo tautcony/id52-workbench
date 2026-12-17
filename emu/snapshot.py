@@ -278,6 +278,8 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
         },
         "subcpu": {
             "connected": bool(subcpu.connected),
+            "power_source": subcpu.power_source,
+            "power_mv": subcpu.power_mv,
             "encoders": [int(x) for x in subcpu.encoders],
             "key_columns": int(subcpu.key_columns),
             "tx_frames": int(subcpu.tx_frames),
@@ -377,6 +379,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
             "dma_tx": _capture_dma(audio._dma_tx),
             "dma_rx": _capture_dma(audio._dma_rx),
             "dac_dadr0": int(audio._dac_dadr0),
+            "dac_dadr1": int(audio.backlight_dac),
             "dac_dacr": int(audio._dac_dacr),
             "cmstr0": int(audio._cmstr0),
             "cmt1_cmcr": int(audio._cmt1_cmcr),
@@ -520,7 +523,7 @@ def apply_snapshot(
     session._stall_hi = int(sess_d["stall_hi"])
     session._stall_ticks = int(sess_d["stall_ticks"])
     session._png = None
-    session._png_gen = -1
+    session._png_key = None
 
     # Apply CPU state.
     cpu = session.cpu
@@ -595,6 +598,7 @@ def apply_snapshot(
         setattr(timers._cmtw, field, int(cmtw_d[field]))
 
     # Apply GPIO (direct copy without firing watchers).
+    session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
     gpio = session.gpio
     for attr, key in (
         ("pdr", "pdr"), ("podr", "podr"), ("pmr", "pmr"), ("odr", "odr"),
@@ -748,6 +752,7 @@ def apply_snapshot(
     _restore_dma(audio._dma_tx, aud_d["dma_tx"])
     _restore_dma(audio._dma_rx, aud_d["dma_rx"])
     audio._dac_dadr0 = int(aud_d["dac_dadr0"])
+    audio.backlight_dac = int(aud_d.get("dac_dadr1", 0))
     audio._dac_dacr = int(aud_d["dac_dacr"])
     audio._cmstr0 = int(aud_d["cmstr0"])
     audio._cmt1_cmcr = int(aud_d["cmt1_cmcr"])
