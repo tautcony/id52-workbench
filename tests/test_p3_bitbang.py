@@ -248,6 +248,25 @@ class SubCpuBitBangTests(unittest.TestCase):
         self.assertEqual(subcpu.tx_frames, 0)
         self.assertEqual(gpio.read_pin(PORTG, PIN_ACK), 1)
 
+    def test_coalesces_pending_status_frames_keeping_latest_key_columns(self) -> None:
+        mem, gpio, subcpu = self._make_bus()
+        subcpu.adjust_encoder(0, 1)
+        subcpu.key_columns = 0xF7
+        self.assertTrue(self._master_tx(mem, gpio, encode_frame(0x29, b"\x01")))
+        subcpu.key_columns = 0xFB
+        self.assertTrue(self._master_tx(mem, gpio, encode_frame(0x29, b"\x02")))
+        self.assertEqual(len(subcpu._rx_queue), 2)
+
+        enc_raw = self._master_rx(mem, gpio)
+        self.assertEqual(enc_raw[1], ENCODER_OFFSET)
+        self.assertEqual(unescape_payload(enc_raw[2:-1]), bytes([1, 0]))
+
+        status_raw = self._master_rx(mem, gpio)
+        self.assertEqual(status_raw[1], 0x00)
+        payload = unescape_payload(status_raw[2:-1])
+        self.assertEqual(payload[50], 0xFB)
+        self.assertEqual(gpio.read_pin(PORTG, PIN_MISO), 1)
+
 
 class Eeprom24xxTests(unittest.TestCase):
     def _make_eeprom(
