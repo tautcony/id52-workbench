@@ -38,6 +38,7 @@ DMAC4_BASE = 0x00082100
 DMAC5_BASE = 0x00082140
 
 DAC_DADR0 = 0x00088040
+DAC_DADR1 = 0x00088042
 DAC_DACR = 0x00088044
 
 SSICR_TEN = 1 << 1
@@ -147,6 +148,7 @@ class AudioSink:
         self._dma_tx = _DmaChannel()
         self._dma_rx = _DmaChannel()
         self._dac_dadr0 = 0
+        self.backlight_dac = 0
         self._dac_dacr = 0
 
         self._cmstr0 = 0
@@ -291,6 +293,8 @@ class AudioSink:
             self._icu.on_dma_request(0, self._handle_dmac0_request)
         self._bind(DAC_DADR0, 2, lambda: self._dac_dadr0,
                    lambda value: setattr(self, "_dac_dadr0", value & 0xFFFF))
+        self._bind(DAC_DADR1, 2, lambda: self.backlight_dac,
+                   lambda value: setattr(self, "backlight_dac", value & 0xFFFF))
         self._bind(DAC_DACR, 1, lambda: self._dac_dacr,
                    lambda value: setattr(self, "_dac_dacr", value & 0xFF))
         if self._timers is not None and self._icu is not None:

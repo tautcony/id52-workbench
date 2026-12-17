@@ -47,8 +47,27 @@
 | --- | ---: | --- | --- |
 | `0..5` | 6 | `"302E00"` | Sub-CPU 固件版本串（对应 `3.02-E00`） |
 | `6..11` | 6 | `"010000"` | 副控子状态标识 |
-| `32..47` | 16 | `\x0C\x00 * 8` | 频段/通道状态字 |
+| `32..35`、`42..47` | 10 | 每对 `0C 00` | 其余模拟采样 |
+| `36..37` | 2 | `04 00` | DC IN |
+| `38..39` | 2 | `06 02` | 电池检测 |
+| `40..41` | 2 | `05 19` | 电池电压采样 |
 | `48..49` | 2 | `encoders[0]`, `encoders[1]` | `DIAL`、`VOL` 编码器 8-bit 计数（`ENCODER_OFFSET = 48`） |
 | `50` | 1 | `key_columns`（默认 `0xFF`） | 前面板按键矩阵当前行选的列电平（低有效，由 `KeypadMatrix` 实时更新） |
 | `51` | 1 | `0x01` | 输入状态字（`0xFFEAF749..0xFFEAF76D` 采样：`bit0` 低有效 = `P-PTT`，经 `0xFFE97E3D`/`0xFFE7520F` 写入 `0x47665.bit7`；`bit1` 高有效 = `0x47665.bit6`；`bit2` 高有效 = 主频段条形表 8 格） |
 | `52` | 1 | `0x0C` | 主/副接收机 PLL 锁定标志（bit3 主、bit2 副，高有效） |
+
+## 5. 运行中切换电源（固件 1.27）
+
+控制台的电源类型和电压经 `power` 动作送入 Sub-CPU，例如 `{"type":"power","source":"lithium","mv":7800}`。运行中排入状态帧，暂停时在恢复执行后采样。复位保留输入，快照恢复输入及原有帧队列。切换类型时使用该类型的预设电压，默认外部 12.0 V，锂电池 7.4 V，干电池 7.5 V。外部供电时假设同时装有 7.4 V 锂电池。
+
+- `0xFFE97D93 / 0xFFE97DA4 / 0xFFE97DB5` 分别读取偏移 36、38、40 开始的两个字节，按 `(hi << 7) + lo` 重组。模型按外部 12 V 对应 512、检测通道约 9.61 mV/计数、电池通道约 11.13 mV/计数换算。参考 `0xFFEC765D`、`0xFFEC7C36` 的比例计算，绝对电压和电池包识别尚未经实机校准。
+- `0xFFEC7A80` 取 DC 采样右移两位，与 `0x4C` 等阈值比较。识别外接后 `0xFFEC7B4F` 写入状态 6，最终反映在 `0x41BE7`。详见[待机背光](lcd-controller.md#5-待机背光与供电127)。
+- 干电池使用低检测采样并拉高 P4.0，锂电池恢复检测采样并拉低 P4.0。`0xFFEC7BD1` 检测引脚变化后请求刷新，`0xFFEC7BF5` 读取采样，`0x403BE` 随两种预设分别变为 0、1。该映射模拟检测输入，不能据此推断所有电池型号、充电行为或真实欠压阈值。
+
+复现命令使用原厂组件和 `52_JPN_250909.icf`，启动 6500 ticks，缩短计时并关闭 Dim Screen 以隔离背光开关。
+
+```sh
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_power_action_drives_firmware_and_dc_backlight tests.test_snapshot.SnapshotTests.test_power_roundtrip_and_reset
+```
+
+保持原始 `52_eeprom.bin` 设置（内存副本），tick 6500 从外部切到锂电池，tick 7300 时 `0x41BE7 = 0`，tick 78300 时 PG7 低、PF5 高。切回外部后 tick 79100 时状态恢复 6、PG7 高。浏览器用原始 ICF 连续运行，外部 12.0 V 调至 6.0 V 后待机约 10 秒，背光 DAC 从 3071 降至 383，调回 12.0 V 后恢复 3071。

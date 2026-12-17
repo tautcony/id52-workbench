@@ -13,7 +13,8 @@ from emu.adc import (
     S12AD1_BASE,
     S12AdController,
 )
-from emu.gpio import GpioController, PORT1, PORT3, PORTC, PORTJ
+from emu.gpio import GpioController, PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ
+from emu.icu import Icu
 from emu.keypad import (
     COL0_BIT,
     COL1_BIT,
@@ -245,6 +246,58 @@ class KeypadAndAdcTests(unittest.TestCase):
         self.assertEqual(adc.conversions, 2)
         self.assertEqual(mem.read_u16(S12AD1_BASE), 0x0040)
 
+    def test_icu_port3_irq_triggers_on_configured_edge(self) -> None:
+        mem = MemoryBus(b"\x00" * 0x100, b"\x00" * 0x100)
+        gpio = GpioController()
+        icu = Icu()
+        gpio.install(mem)
+        icu.install(mem)
+        gpio.set_default_pull(PORT3, 0xFF, True)
+        icu.install_gpio(gpio)
+
+        # PMR=0 -> no IRQ even on falling edge
+        icu.irqcr[1] = 0x04  # falling edge
+        gpio.set_external_input(PORT3, PIN_POWER, 0)
+        self.assertFalse(icu.is_pending(65))
+        gpio.set_external_input(PORT3, PIN_POWER, 1)
+
+        # Enable peripheral mode for P31 (IRQ1)
+        gpio.pmr[PORT3] = 1 << PIN_POWER
+        gpio.set_external_input(PORT3, PIN_POWER, 0)
+        self.assertTrue(icu.is_pending(65))
+
+        # Rising edge ignored when IRQMD=1 (falling)
+        icu.clear_irq(65)
+        gpio.set_external_input(PORT3, PIN_POWER, 1)
+        self.assertFalse(icu.is_pending(65))
+
+    def test_backlight_off_blanks_frame_output(self) -> None:
+        rom = bytearray(0x4000)
+        rom[0] = 0x2E
+        rom[1] = 0x00
+        rom[-4:] = (0xFFFFC000).to_bytes(4, "little")
+        session = EmuSession(bytes(rom), b"")
+
+        # Write a pixel and enable panel + backlight
+        session.mem.write_u16(0x0600FFFE, 0x11)  # SLPOUT
+        session.mem.write_u16(0x0600FFFE, 0x29)  # DISPON
+        session.mem.write_u16(0x0600FFFE, 0x2C)  # RAMWR
+        session.mem.write_u16(0x0601FFFE, 0xF800)
+
+        session.gpio.pdr[PORTF] = 1 << 5
+        session.gpio.podr[PORTF] = 1 << 5
+        self.assertTrue(session.backlight_on())
+        self.assertTrue(session.state_dict()["backlight_on"])
+        png_on = session.frame_png()
+        self.assertNotEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+
+        # Turn off backlight via PORTF.5 = 0 -> frame_raw becomes black and frame_png updates
+        session.gpio.podr[PORTF] = 0
+        self.assertFalse(session.backlight_on())
+        self.assertFalse(session.state_dict()["backlight_on"])
+        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+        self.assertNotEqual(session.frame_png(), png_on)
+
 
 class EndToEndHardwareDspTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -287,6 +340,78 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertEqual(dsp_ver, b"3.41-000\x00")
         diag = session.device_diagnostics()
         self.assertEqual(diag["dsp"]["version"], "3.41-000")
+
+    def test_power_action_drives_firmware_and_dc_backlight(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        session._advance_ticks(6500)
+        self.assertEqual(session.mem.read_u8(0x41BE7), 6)
+        self.assertEqual(session.mem.read_u8(0x41F70), 3)
+        session.mem.write_u8(0x3D677, 0)
+        session.mem.write_u8(0x3D712, 0)
+        for source, sense in (("dry", 0), ("lithium", 1)):
+            session.handle_action({"type": "power", "source": source})
+            session._advance_ticks(800)
+            self.assertEqual(session.mem.read_u8(0x41BE7), 0)
+            self.assertEqual(session.mem.read_u8(0x403BE), sense)
+            self.assertTrue(session.backlight_on())
+        session.handle_action({"type": "power", "source": "lithium", "mv": 7800})
+        session._advance_ticks(4500)
+        self.assertEqual(session.mem.read_bytes(0x4B242, 2), bytes(divmod(701, 128)))
+        self.assertFalse(session.backlight_on())
+        self.assertTrue(session.panel_powered())
+        session.handle_action({"type": "power", "source": "external"})
+        session._advance_ticks(800)
+        self.assertEqual(session.mem.read_u8(0x41BE7), 6)
+        self.assertTrue(session.backlight_on())
+
+    def test_build_127_auto_backlight_timeout_and_wake(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        session._advance_ticks(6500)
+        session.mem.write_u8(0x3D678, 2)  # Auto
+        session.mem.write_u8(0x3D677, 0)  # 5 seconds
+        session.mem.write_u8(0x3D712, 0)  # Dim Screen off
+        session.keypad.press("SQL")
+        session._advance_ticks(200)
+        session.keypad.release("SQL")
+        session._advance_ticks(4500)
+        self.assertTrue(session.backlight_on())
+        session._advance_ticks(1000)
+        self.assertTrue(session.state_dict()["panel_powered"])
+        self.assertFalse(session.gpio.podr[PORTG] & 0x80)
+        self.assertFalse(session.backlight_on())
+        self.assertTrue(any(session.lcd.frame_bytes()))
+        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+        session.keypad.press("SQL")
+        session._advance_ticks(200)
+        session.keypad.release("SQL")
+        self.assertTrue(session.backlight_on())
+        self.assertGreater(session.state_dict()["fb_nonzero"], 0)
+
+    def test_build_127_power_off_and_wake(self) -> None:
+        session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
+        session._advance_ticks(6500)
+        self.assertTrue(session.backlight_on())
+        self.assertGreater(session.state_dict()["fb_nonzero"], 0)
+
+        # Long-press POWER -> backlight turns off (screen goes black)
+        session.keypad.press("POWER")
+        session._advance_ticks(1500)
+        session.keypad.release("POWER")
+        self.assertFalse(session.backlight_on())
+        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+
+        # Wait for shutdown sequence to enter CPU WAIT
+        session._advance_ticks(12000)
+        self.assertTrue(session.cpu.waiting)
+
+        # Press POWER again -> IRQ1 wakes CPU and boots back to standby
+        session.keypad.press("POWER")
+        session._advance_ticks(500)
+        session.keypad.release("POWER")
+        session._advance_ticks(4500)
+        self.assertFalse(session.cpu.waiting)
+        self.assertTrue(session.backlight_on())
+        self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
 
 if __name__ == "__main__":

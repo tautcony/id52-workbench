@@ -34,7 +34,7 @@
 
 - **整帧逐像素一致**：`build/127` + `52_JPN_250909.icf` 待机画面（82,126 个非零像素）与 `VOL+1` 重绘后画面（81,612 个非零像素），`LcdController.frame_bytes()`（179,200 字节大端 RGB565）与固件源缓冲 `0x0000B8DC` 均达到 **0 / 89,600 像素差异**。
 - **局部窗口更新**：在实机待机 GRAM 上写入 `10×10` 局部窗口（`x=10..19, y=20..29`），窗口内全部 100 像素精确更新，窗口外全部像素零改动。
-- **同代快照**：`frame_raw()`、`render_png()`、`frame_png()`（按 `lcd.generation` 缓存）、`state_dict()`（暴露 `lcd_generation`）及 `emu/stream.py` 统一读取 `LcdController.snapshot()`。
+- **同代快照**：`frame_raw()`、`render_png()`、`frame_png()`（按 `lcd.generation` 和可见状态缓存）、`state_dict()`（暴露 `lcd_generation`）及 `emu/stream.py` 统一读取 `LcdController.snapshot()`。
 
 ## 4. 模拟器内部实现与验证
 
@@ -43,3 +43,26 @@
 ```sh
 uv run --locked python -m unittest tests/test_p2_lcd.py -v
 ```
+
+## 5. 待机背光与供电（1.27）
+
+原厂 ROM、`52_JPN_250909.icf`，启动 6500 ticks。复现用例直接修改设置 RAM，保留固件同步、计时和 GPIO 输出路径，不修改 EEPROM 文件。
+
+```sh
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_build_127_auto_backlight_timeout_and_wake
+```
+
+| 设置 | RAM | 运行时副本 | 取值或用途 |
+| --- | --- | --- | --- |
+| Backlight | `0x3D678` | `0x41F70` | `0xFFEFD9E7` 根据运行状态调整模式 |
+| Backlight Timer | `0x3D677` | `0x41F72` | `0xFFEFDA31` 查 `0x9CEC`，25/50/150 个 200 ms 周期 |
+| Brightness | `0x3D67A` | `0x41F71` | 档位加一，0 档留给熄灭 |
+| Dim Screen | `0x3D712` | `0x41F73` | 1 时进入调暗阶段 |
+| Dim Timer | `0x3D713` | `0x41F75` | `0xFFEFDA4D` 查 `0x9C58` |
+| Brightness (Dim) | `0x3D714` | `0x41F74` | 档位加一 |
+
+模式指针表（组件文件偏移 `0x2A918`）依次为 OFF、ON、Auto、Auto (DC IN:ON)。原始 ICF 和本次根目录 `52_eeprom.bin` 均为模式 3。空闲至 tick 18500 时，`0x41BE7` 为 6（来自 `0x403B3`），`0xFFEFDAB4` 起的分支持续清零 `0x4BA45`。该条件下保持常亮，未验证真实电源输入检测。
+
+改为 Auto (2)、5sec (0)、Dim Screen OFF 后，按 SQL 200 ticks 再释放。释放后 4500 ticks 仍亮，5500 ticks 时熄灭，再按 SQL 200 ticks 恢复。期间 `PORTF.5` 保持高，`PORTG.PODR`（`0x8C030`）从 `88` 变为 `08` 再恢复 `88`。`0xFFEFDC58` 选择档位，`0xFFEFDB58` 查 `0xFFE06A07`，`0xFFEFDB95` 写 bit 7。模拟器按该输出控制可见帧，保留 GRAM。`0xFFEFDC53` 写 DAC 通道 1（`0x88042`）。Web 画布用 `sqrt(DAC / 0x0BFF)` 近似显示亮度，上限为 1。原始 RGB565 和 PNG 不做调光，熄灭时输出黑帧。快照保留 DAC 值，旧快照没有此字段时沿用全亮显示，开关仍由 GPIO 决定。
+
+调暗对照可在上述用例中保留 ICF 的 `0x3D712 = 1`，其余设置不变。tick 6500 时 DAC 为 `0x0BFF`，tick 12200 时为 `0x017F`，PG7 仍高。此时按 SQL 可恢复最高档。另一次持续空闲时，Dim Timer 首档为 300 个 200 ms 周期，tick 76700 时 PG7 已低，再按 SQL 200 ticks 恢复。未校准实机亮度曲线。

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 
-from .gpio import PORT6, PORTG, GpioController
+from .gpio import PORT4, PORT6, PORTG, GpioController
 
 # Master -> Slave lines on PORT6 (all idle HIGH = 1).
 PIN_CLK = 4
@@ -21,6 +21,11 @@ FRAME_END = 0xFE
 FRAME_ESC = 0xFF
 
 STATUS_PAYLOAD_LEN = 53
+POWER_PRESETS = {
+    "external": (12000, 0, 16000),
+    "lithium": (7400, 0, 8400),
+    "dry": (7500, 0, 9000),
+}
 ENCODER_OFFSET = 48
 INPUT_STATUS_OFFSET = 51
 PLL_LOCK_OFFSET = 52
@@ -72,6 +77,8 @@ class SubCpuDevice:
         self.encoders: list[int] = [0, 0]
         self.key_columns: int = 0xFF
         self.ptt_pressed = False
+        self.power_source = "external"
+        self.power_mv = POWER_PRESETS["external"][0]
 
         # Diagnostic counters.
         self.tx_frames: int = 0
@@ -130,12 +137,37 @@ class SubCpuDevice:
         self._set_ack(1)
         self._set_miso(1)
 
+    def set_power(self, source: str, mv: int | None = None, *, notify: bool = True) -> None:
+        if not isinstance(source, str) or source not in POWER_PRESETS:
+            raise ValueError("未知电源类型")
+        default, low, high = POWER_PRESETS[source]
+        if mv is None:
+            mv = default
+        if type(mv) is not int or not low <= mv <= high:
+            raise ValueError(f"电压范围为 {low}–{high} mV")
+        self.power_source, self.power_mv = source, mv
+        if self._gpio is not None:
+            self._gpio.set_external_input(PORT4, 0, int(source == "dry"))
+        if notify:
+            self.queue_status_frame()
+
+    def _power_samples(self) -> tuple[int, int, int]:
+        # Approximate ADC scales. DC-IN retains the original 128 counts at 12 V
+        # after the firmware shifts the 10-bit sample right by two.
+        dc = round(self.power_mv * 512 / 12000) if self.power_source == "external" else 0
+        battery_mv = 7400 if self.power_source == "external" else self.power_mv
+        battery = round(battery_mv / 11.13)
+        sense = 0 if self.power_source == "dry" else round(battery_mv / 9.61)
+        return dc, sense, battery
+
     def build_status_payload(self) -> bytes:
         """Build the 53-byte Sub-CPU status payload."""
         buf = bytearray(STATUS_PAYLOAD_LEN)
         buf[0:6] = b"302E00"
         buf[6:12] = b"010000"
         buf[32:48] = b"\x0C\x00" * 8
+        for offset, sample in zip((36, 38, 40), self._power_samples()):
+            buf[offset:offset + 2] = bytes(divmod(sample, 128))
         buf[48] = self.encoders[0] & 0xFF
         buf[49] = self.encoders[1] & 0xFF
         buf[50] = self.key_columns & 0xFF  # active-LOW key-matrix columns (bits 0..4 idle HIGH)

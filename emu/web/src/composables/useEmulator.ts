@@ -350,6 +350,12 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     })
   }
 
+  function setPower(source: string, volts?: number) {
+    const mv = volts == null ? undefined : Math.round(volts * 1000)
+    void postAction({ type: 'power', source, mv })
+      .catch(err => setNote(err.message, 'error'))
+  }
+
   function toggleRun() {
     setNote('')
     void postAction({ type: running.value ? 'pause' : 'run' })
@@ -602,8 +608,13 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
   })
 
   const statusMeta = computed<{ label: string; kind: 'run' | 'idle' | 'bad' | '' }>(() => {
-    if (running.value) return { label: '运行中', kind: 'run' }
     const st = state.value?.status ?? ''
+    if (running.value) {
+      if (st === 'waiting' && state.value?.panel_powered === false) {
+        return { label: '已关机', kind: 'idle' }
+      }
+      return { label: '运行中', kind: 'run' }
+    }
     if (!st) return { label: '连接中…', kind: '' }
     if (st.startsWith('trap')) return { label: st, kind: 'bad' }
     if (st === 'max_steps') return { label: '已暂停', kind: 'idle' }
@@ -632,6 +643,7 @@ export function useEmulator(canvasRef: { value: HTMLCanvasElement | null }) {
     tick,
     keyBindings,
     sendEncoder,
+    setPower,
     doReset,
     downloadSnapshot,
     uploadSnapshot,

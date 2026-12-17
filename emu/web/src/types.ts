@@ -16,6 +16,14 @@ export interface EmulatorState {
   steps_per_tick: number
   fb_nonzero: number
   fb_total: number
+  lcd_generation?: number
+  backlight_on?: boolean
+  backlight_dac?: number
+  panel_powered?: boolean
+  power_source: string
+  power_mv: number
+  power_presets: Record<string, [number, number, number]>
+  display_on?: boolean
   eeprom_writes: number
   audio_rate?: number
   audio_channels?: number
