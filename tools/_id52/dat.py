@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ID-52A/E DAT 编解码、字库查询和字符串扫描。"""
+"""ID-50 DAT 只读解包、ID-52A/E DAT 编解码、字库查询和字符串扫描。"""
 from __future__ import annotations
 
 import argparse
@@ -12,6 +12,13 @@ from functools import partial
 from pathlib import Path
 
 MAGIC = bytes.fromhex("33886677")
+ID50_MAGIC = bytes.fromhex("44338899")
+ID50_HEADER_SIZE = 0x24
+ID50_EXTRAS = (0x100, 0x200)
+ID50_ROLES = (
+    ("Renesas RX 主控", "程序及菜单文案", (1,)),
+    ("TI C55x DSP", "数字信号处理引导镜像", (2,)),
+)
 TRAILER = bytes.fromhex("3867")
 HEADER_SIZE = 0x5C
 FIELD_COUNT = 7
@@ -29,22 +36,22 @@ FONT_RECORD = struct.Struct(">BBBBHHHHIII")
 GLYPH_RECORD = struct.Struct(">BBBBI")
 
 
-def autokey_decode(block: bytes, feedback: int) -> bytes:
-    """自反馈异或还原。counter 从 0x43(=67) 起，逐字节与 feedback 累加。"""
+def autokey_decode(block: bytes, feedback: int, counter: int = 0x43) -> bytes:
+    """自反馈异或还原。ID-52 从 0x43 起，ID-50 从 0x59 起，逐字节与 feedback 累加。"""
     out = bytearray(len(block))
     prev = feedback & 0xFF
     for pos, cipher in enumerate(block):
-        plain = cipher ^ ((prev + 0x43 + pos) & 0xFF)
+        plain = cipher ^ ((prev + counter + pos) & 0xFF)
         out[pos] = plain
         prev = plain
     return bytes(out)
 
 
-def autokey_encode(data: bytes, feedback: int) -> bytes:
+def autokey_encode(data: bytes, feedback: int, counter: int = 0x43) -> bytes:
     out = bytearray(len(data))
     prev = feedback & 0xFF
     for pos, plain in enumerate(data):
-        out[pos] = plain ^ ((prev + 0x43 + pos) & 0xFF)
+        out[pos] = plain ^ ((prev + counter + pos) & 0xFF)
         prev = plain
     return bytes(out)
 
@@ -162,21 +169,42 @@ def header_feedbacks(fields: list[bytes]) -> list[int]:
 
 
 def parse_header(raw: bytes) -> dict:
-    if len(raw) < HEADER_SIZE or raw[:4] != MAGIC:
-        raise ValueError("不是 ID-52 DAT：magic 不符")
-    fields = [raw[4 + i * 8: 12 + i * 8] for i in range(FIELD_COUNT)]
-    sizes = [struct.unpack_from(">II", raw, 0x3C + i * 8) for i in range(4)]
+    id50 = raw.startswith(ID50_MAGIC)
+    if not id50 and not raw.startswith(MAGIC):
+        raise ValueError("未知 DAT：magic 不符")
+    header_size = ID50_HEADER_SIZE if id50 else HEADER_SIZE
+    if len(raw) < header_size:
+        raise ValueError("DAT 文件头截断")
+    roles = ID50_ROLES if id50 else COMPONENT_ROLES
+    extras = ID50_EXTRAS if id50 else (16,) * len(roles)
+    table = header_size - 8 * len(roles)
+    fields = [raw[i:i + FIELD_SIZE] for i in range(4, table, FIELD_SIZE)]
+    sizes = list(struct.iter_unpack(">II", raw[table:header_size]))
+    if id50:
+        if any(not stored or not 0 < decoded <= 32 * 1024 * 1024 for stored, decoded in sizes):
+            raise ValueError("ID-50 组件长度非法")
+        if header_size + sum(n for n, _ in sizes) + sum(extras) + 2 != len(raw):
+            raise ValueError("ID-50 DAT 长度与组件布局不符")
     return {
+        "model": "ID-50" if id50 else "ID-52",
         "versions": [f.decode("ascii").strip() for f in fields],
         "fields_raw": fields,
         "sizes": sizes,
-        "feedbacks": header_feedbacks(fields),
+        "feedbacks": [sum(f) & 255 for f in fields] if id50 else header_feedbacks(fields),
+        "header_size": header_size,
+        "roles": roles,
+        "extras": extras,
+        "counter": 0x59 if id50 else 0x43,
     }
 
 
-def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
+def unpack(raw: bytes, *, allow_id50: bool = False) -> tuple[list[tuple[str, bytes]], dict]:
+    """仅只读提取入口允许两组件布局，避免写回等流程误用 ID-52 映射。"""
+    id50 = raw.startswith(ID50_MAGIC)
+    if id50 and not allow_id50:
+        raise ValueError("ID-50 仅支持 info 和 unpack，请使用 id52 unpack")
     header = parse_header(raw)
-    pos = HEADER_SIZE
+    pos = header["header_size"]
     images: list[tuple[str, bytes]] = []
     report = {
         "input_size": len(raw),
@@ -184,23 +212,26 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
         "header_versions": header["versions"],
         "components": [],
     }
+    if id50:
+        report.update(model="ID-50", header_hex=raw[:pos].hex(), integrity_verified=False)
     for index, (stored_size, decoded_size) in enumerate(header["sizes"]):
-        if not stored_size or pos + stored_size + 16 > len(raw):
+        extra_size = header["extras"][index]
+        if not stored_size or pos + stored_size + extra_size > len(raw):
             raise ValueError(f"component{index + 1}: 长度域非法")
         block = raw[pos:pos + stored_size]
-        stored_md5 = raw[pos + stored_size:pos + stored_size + 16]
+        extra = raw[pos + stored_size:pos + stored_size + extra_size]
         if not 0 < decoded_size <= 32 * 1024 * 1024:
             raise ValueError(f"component{index + 1}: 解码长度异常")
-        if hashlib.md5(block).digest() != stored_md5:
+        if not id50 and hashlib.md5(block).digest() != extra:
             raise ValueError(f"component{index + 1}: MD5 不符（文件被改动或损坏）")
         feedback = header["feedbacks"][index]
-        compressed = autokey_decode(block, feedback)
+        compressed = autokey_decode(block, feedback, header["counter"])
         if compressed[0] != 0xFF:
             raise ValueError(f"component{index + 1}: Autokey feedback 推导失败（首 flag != 0xFF）")
         image = lzss_decompress(compressed, decoded_size)
         name = f"component{index + 1}.bin"
         images.append((name, image))
-        role, purpose, fields = COMPONENT_ROLES[index]
+        role, purpose, fields = header["roles"][index]
         report["components"].append({
             "role": role,
             "purpose": purpose,
@@ -211,13 +242,14 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
             "stored_size": stored_size,
             "decoded_size": decoded_size,
             "autokey_feedback": feedback,
-            "stored_md5": stored_md5.hex(),
+            "extra_hex" if id50 else "stored_md5": extra.hex(),
             "decoded_sha256": hashlib.sha256(image).hexdigest(),
         })
-        pos += stored_size + 16
+        pos += stored_size + extra_size
     report["trailer_hex"] = raw[pos:].hex()
     # Plus 固件的尾部为 258 字节（签名/校验数据），不再强制 38 67，原样记录。
-    report["trailer_standard"] = raw[pos:] == TRAILER
+    if not id50:
+        report["trailer_standard"] = raw[pos:] == TRAILER
     return images, report
 
 
@@ -426,9 +458,9 @@ def scan_strings(data: bytes, min_len: int = 5) -> list[dict]:
 
 
 def cmd_info(args) -> int:
-    raw = Path(args.dat).read_bytes()
+    raw = read_source(Path(args.dat))
     header = parse_header(raw)
-    pos = HEADER_SIZE
+    pos = header["header_size"]
     details = (("文件", f"{args.dat}  ({len(raw)} 字节)"),
                ("SHA-256", hashlib.sha256(raw).hexdigest()),
                ("版本字段", str(header["versions"])),
@@ -438,10 +470,10 @@ def cmd_info(args) -> int:
         print(f"{label}{' ' * (label_width - _display_width(label))} : {value}")
     rows = []
     for i, (stored, decoded) in enumerate(header["sizes"]):
-        role, purpose, _ = COMPONENT_ROLES[i]
+        role, purpose, _ = header["roles"][i]
         rows.append((str(i + 1), f"{pos:#x}", str(stored), str(decoded),
                      str(header["feedbacks"][i]), role, purpose))
-        pos += stored + 16
+        pos += stored + header["extras"][i]
     headers = ("组件", "偏移", "存储字节", "解码字节", "Feedback", "硬件", "用途")
     for line in _format_info_table(headers, rows):
         print(line)
@@ -473,9 +505,13 @@ def _format_info_table(headers: tuple[str, ...], rows: list[tuple[str, ...]]) ->
 
 
 def cmd_unpack(args) -> int:
-    raw = Path(args.dat).read_bytes()
-    images, report = unpack(raw)
-    outdir = Path(args.outdir)
+    return extract_bins(read_source(Path(args.dat)), Path(args.outdir))
+
+
+def extract_bins(raw: bytes, outdir: Path) -> int:
+    images, report = unpack(raw, allow_id50=True)
+    if report.get("model") == "ID-50":
+        print("ID-50 仅提取裸组件，附加区已保留，未验证完整性。")
     outdir.mkdir(parents=True, exist_ok=True)
     for name, data in images:
         (outdir / name).write_bytes(data)
@@ -488,7 +524,29 @@ def cmd_unpack(args) -> int:
 
 
 def cmd_verify(args) -> int:
-    raw = Path(args.dat).read_bytes()
+    raw = read_source(Path(args.dat))
+    header = parse_header(raw)
+    if header["model"] == "ID-50":
+        images, report = unpack(raw, allow_id50=True)
+        rebuilt = bytearray(raw[:header["header_size"]])
+        for (name, data), comp, extra_size in zip(images, report["components"], header["extras"], strict=True):
+            compressed = lzss_compress(data)
+            block = autokey_encode(compressed, comp["autokey_feedback"], header["counter"])
+            struct.pack_into(">II", rebuilt, 4 + len(header["versions"]) * FIELD_SIZE + (int(name[9]) - 1) * 8,
+                             len(block), len(data))
+            rebuilt.extend(block)
+            rebuilt.extend(bytes.fromhex(comp["extra_hex"]))
+        rebuilt.extend(bytes.fromhex(report["trailer_hex"]))
+        decoded_again, _ = unpack(bytes(rebuilt), allow_id50=True)
+        ok = True
+        for (name, data), (_, again) in zip(images, decoded_again):
+            same = data == again
+            ok &= same
+            print(f"{name}: 重压缩回读 {'一致' if same else '不一致'}  ({len(data)} 字节)")
+        print("说明: ID-50 附加区与 trailer 已原样保留，未验证密码学签名。")
+        print("结论:", "通过（容器可解码、可重压缩且内容无损）" if ok else "失败")
+        return 0 if ok else 1
+
     images, report = unpack(raw)
     rebuilt = pack([d for _, d in images], report["header_versions"])
     ok = True
@@ -585,9 +643,10 @@ def cmd_strings(args) -> int:
         hits = [h for h in hits if key in h["text"].lower()]
     hits.sort(key=lambda h: h["offset"])
     print(f"共 {len(hits)} 条匹配")
+    base = 0x100000000 - len(data) if len(data) in (0x1F8000, 0x200000) else 0xFFE00000
     for h in hits[: args.limit]:
         off = f"0x{h['offset']:06x}"
-        va = f"0x{0xFFE00000 + h['offset']:08x}" if args.file.endswith("component1.bin") else ""
+        va = f"0x{base + h['offset']:08x}" if args.file.endswith("component1.bin") else ""
         print(f"{off} {va:>12}  [{h['kind']}] {h['text']}")
     return 0
 
@@ -623,7 +682,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("dat")
     p.set_defaults(func=cmd_info)
 
-    p = sub.add_parser("unpack", help="解包为 4 个 component*.bin + manifest.json")
+    p = sub.add_parser("unpack", help="解包为 ID-50 两个或 ID-52 四个 component*.bin + manifest.json")
     p.add_argument("dat")
     p.add_argument("outdir")
     p.set_defaults(func=cmd_unpack)

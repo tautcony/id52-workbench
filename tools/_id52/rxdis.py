@@ -460,7 +460,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.rom.exists():
         print(f"缺少固件镜像：{args.rom}")
         return 2
-    print("\n".join(disasm_range(MemoryBus(args.rom.read_bytes()), args.start, args.end)))
+    rom = args.rom.read_bytes()
+    if 0x100000 <= len(rom) < 0x200000:
+        rom = rom.rjust(0x200000, b"\xff")
+    print("\n".join(disasm_range(MemoryBus(rom), args.start, args.end)))
     return 0
 
 

@@ -24,6 +24,7 @@
 ## 二、证据类（`docs/evidence/`）
 
 ### 1. 解码审计与系统逆向
+- [ID-50 1.05](evidence/id50-dat.md) — 两段 DAT 解码与兼容边界
 - [rx-decode-audit.md](evidence/rx-decode-audit.md) — RX 指令解码器对照校验（以 `rx-elf-objdump` 为基准）
 - [rtos-task-model.md](evidence/rtos-task-model.md) — 1.27 固件 RTOS 任务模型与调度逆向记录
 
