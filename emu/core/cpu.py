@@ -261,7 +261,6 @@ class RxCpu:
         mem = self.mem
         off = pc - mem.ROM_BASE
         if 0 <= off < mem.code_len:
-            mem.code_chip.record_read(1)
             return mem.code[off]
         return mem.fetch_u8(pc)
 
@@ -621,7 +620,6 @@ class RxCpu:
             if 0 <= off and pc + 6 <= mem.code_end:
                 b1 = mem.code[off + 1]
                 if (b1 & 0x0F) == 0x02:
-                    mem.code_chip.record_read(5)
                     self.r[(b1 >> 4) & 0xF] = (
                         mem.code[off + 2]
                         | (mem.code[off + 3] << 8)

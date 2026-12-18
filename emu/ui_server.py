@@ -349,13 +349,13 @@ def main(argv: list[str] | None = None) -> int:
         from emu.server.mcp_server import serve
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            print(f"ID-52 UI Emulator listening at {url}", file=sys.stderr)
+            print(f"ICOM Emulator listening at {url}", file=sys.stderr)
             serve(server.server_port)
         finally:
             server.shutdown()
             server.server_close()
         return 0
-    print(f"ID-52 UI Emulator listening at {url}")
+    print(f"ICOM Emulator listening at {url}")
     if not args.no_browser:
         webbrowser.open(url)
     try:

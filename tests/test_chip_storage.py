@@ -90,12 +90,12 @@ class ChipStorageTests(unittest.TestCase):
         session.cpu.step()
         session.mem.read_u16(CODE)
         session.mem.read_u32(DATA)
-        self.assertEqual((code.reads, data.reads), (initial + 3, 4))
+        self.assertEqual((code.reads, data.reads), (initial + 2, 4))
         session._reset(boot_steps=0)
         rows = {row["id"]: row for row in storage_map(session)}
-        self.assertEqual(rows["rx-code"]["read"], initial + 7)
+        self.assertEqual(rows["rx-code"]["read"], initial + 6)
         self.assertEqual(rows["rx-data"]["read"], 4)
-        self.assertEqual(code.reads, initial + 7)
+        self.assertEqual(code.reads, initial + 6)
 
     def test_topology_uses_whole_parallel_chip(self):
         session = self.make(ext=b"\xff" * 0x1000000)
