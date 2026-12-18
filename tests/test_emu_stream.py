@@ -1,12 +1,22 @@
 import json
+import random
+import struct
 import threading
 import unittest
+import zlib
 from unittest.mock import Mock, patch
 
 from wsproto import events
 
 from emu.runtime.session import KEY_PRESS_TICKS, KEY_RELEASE_TICKS, EmuSession
-from emu.server.stream import EmulatorStream, FrameCommitter, RealtimePacer
+from emu.server.stream import (
+    FRAME_DEFLATE_MARKER,
+    FRAME_MARKER,
+    EmulatorStream,
+    FrameCommitter,
+    FrameEncoder,
+    RealtimePacer,
+)
 
 
 class HoldTests(unittest.TestCase):
@@ -156,6 +166,24 @@ class StreamTests(unittest.TestCase):
         self.assertEqual([r["running"] for r in replies], [False, True, True, True, False])
         self.assertEqual(sum(isinstance(e, events.BytesMessage) for e in sent), 1)
 
+    def test_canonical_frames_are_encoded_unless_raw_requested(self):
+        frame = b"\x12\x34" * (320 * 280)
+        for raw_frames, expected in ((False, FRAME_DEFLATE_MARKER), (True, FRAME_MARKER)):
+            session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
+            session.state_dict.return_value = {}
+            session.frame_raw.return_value = frame
+            stream = EmulatorStream(session)
+            ws = Mock()
+            with patch.object(stream, "messages", return_value=[]), \
+                    patch("emu.server.stream.time.monotonic", return_value=0):
+                stream.serve(Mock(), ws, raw_frames=raw_frames)
+            sent = [call.args[0] for call in ws.send.call_args_list]
+            binary = [e.data for e in sent if isinstance(e, events.BytesMessage)]
+            self.assertEqual(len(binary), 1)
+            self.assertEqual(binary[0][:1], expected)
+            payload = zlib.decompress(binary[0][1:]) if expected == FRAME_DEFLATE_MARKER else binary[0][1:]
+            self.assertEqual(payload, frame)
+
     def test_audio_chunks_and_reset_marker_use_separate_binary_types(self):
         session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
         session.state_dict.return_value = {}
@@ -230,3 +258,27 @@ class StreamTests(unittest.TestCase):
             stream.serve(Mock(), ws)
         session.handle_action.assert_not_called()
         self.assertEqual([c.args[0]["encoder"] for c in session.schedule_encoder.call_args_list], ["DIAL", "VOL"])
+
+
+class FrameEncoderTests(unittest.TestCase):
+    WIDTH = 320
+    HEIGHT = 280
+
+    def frame(self, fill=0xFFFF):
+        return struct.pack(">H", fill) * (self.WIDTH * self.HEIGHT)
+
+    def test_short_frames_keep_raw_marker(self):
+        self.assertEqual(FrameEncoder().encode(b"A"), FRAME_MARKER + b"A")
+
+    def test_full_frame_is_compressed_and_round_trips(self):
+        frame = self.frame()
+        message = FrameEncoder().encode(frame)
+        self.assertEqual(message[:1], FRAME_DEFLATE_MARKER)
+        self.assertEqual(zlib.decompress(message[1:]), frame)
+        self.assertLess(len(message), len(frame) // 100)
+
+    def test_incompressible_frame_falls_back_to_raw(self):
+        frame = random.Random(0).randbytes(self.WIDTH * self.HEIGHT * 2)
+        message = FrameEncoder().encode(frame)
+        self.assertEqual(message[:1], FRAME_MARKER)
+        self.assertEqual(message[1:], frame)

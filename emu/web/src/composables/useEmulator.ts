@@ -27,6 +27,22 @@ export function useEmulator() {
   }>()
 
   const { canvasRef, renderRawFrame, startDrawing, stopDrawing, drawFps } = useDisplay()
+  let decodeChain: Promise<void> = Promise.resolve()
+
+  async function inflate(payload: Uint8Array): Promise<Uint8Array> {
+    const buffer = new ArrayBuffer(payload.byteLength)
+    new Uint8Array(buffer).set(payload)
+    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('deflate'))
+    return new Uint8Array(await new Response(stream).arrayBuffer())
+  }
+
+  function enqueue(task: () => void | Promise<void>) {
+    decodeChain = decodeChain.then(task).catch((err) => {
+      console.error('帧解码失败，重新连接', err)
+      socket?.close()
+    })
+  }
+
   const { audioEnabled, flushAudio, feedAudio } = useAudio(state, running, realtime, setNote)
   const { pressed, keyBindings, cancelPress, sendEncoder, queuedKeyCount, keyQueueActive } =
     useInputs(postAction, setNote, busy, running, toggleRun, tick, doReset)
@@ -59,9 +75,11 @@ export function useEmulator() {
 
   function connect() {
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-    socket = new WebSocket(`${scheme}://${location.host}/api/ws`)
+    const rawFrames = typeof DecompressionStream === 'undefined' ? '?frames=raw' : ''
+    socket = new WebSocket(`${scheme}://${location.host}/api/ws${rawFrames}`)
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
+      decodeChain = Promise.resolve()
       startDrawing()
       setNote('')
       configure()
@@ -70,9 +88,12 @@ export function useEmulator() {
       if (data instanceof ArrayBuffer) {
         const bytes = new Uint8Array(data)
         if (!bytes.byteLength) return
-        if (bytes[0] === 1) renderRawFrame(bytes.subarray(1))
-        else if (bytes[0] === 2) feedAudio(bytes.subarray(1))
-        else if (bytes[0] === 3) flushAudio()
+        const marker = bytes[0]
+        const payload = bytes.subarray(1)
+        if (marker === 2) feedAudio(payload)
+        else if (marker === 3) flushAudio()
+        else if (marker === 1) enqueue(() => renderRawFrame(payload))
+        else if (marker === 4) enqueue(async () => renderRawFrame(await inflate(payload)))
         return
       }
       const message = JSON.parse(data)
