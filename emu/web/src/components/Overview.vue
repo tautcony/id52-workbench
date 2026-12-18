@@ -36,6 +36,10 @@ const details = computed(() => {
     { key: '定时器中断 (V144)', value: `${fmt(s.timer_irq ?? 0)} · 挂起 ${s.tick_pending ? '是' : '否'}` },
     { key: '帧非零字节', value: `${fmt(s.fb_nonzero)} / ${fmt(s.fb_total)}` },
     { key: 'LCD 背光', value: backlightText },
+    {
+      key: 'TX/BUSY 灯',
+      value: s.tx_led_on ? 'TX（红）' : s.busy_led_on ? 'BUSY（绿）' : '灭',
+    },
     { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
     { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
     { key: 'RTC', value: s.devices.rtc.replace('T', ' ') },

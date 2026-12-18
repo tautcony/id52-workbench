@@ -39,25 +39,37 @@ const screenBrightness = computed(() => {
     </div>
 
     <div class="bezel" :class="{ 'backlight-off': state?.backlight_on === false }">
-      <canvas
-        ref="canvasRef" class="screen" width="320" height="280"
-        :style="{ filter: `brightness(${screenBrightness})` }"
-      />
-      <div
-        v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
-        class="power-off-hint"
-      >
-        已关机 · 请长按「电源 PWR」开机
+      <div class="bezel-top" aria-label="TX / BUSY 状态指示灯">
+        <span
+          class="led-indicator"
+          :class="{ 'is-tx-on': state?.tx_led_on, 'is-busy-on': !state?.tx_led_on && state?.busy_led_on }"
+          :title="state?.tx_led_on ? 'TX / BUSY 指示灯：TX 发射中（红灯，PG0 高电平）' : state?.busy_led_on ? 'TX / BUSY 指示灯：BUSY 接收中（绿灯，PF5 高电平）' : 'TX / BUSY 指示灯：灭'"
+        >
+          <i class="led-lamp" aria-hidden="true" />
+          <span>TX / BUSY</span>
+        </span>
       </div>
-      <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
-        背光关闭
-      </span>
-      <button
-        v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
-        class="start" @click="toggleRun"
-      >
-        <n-icon :size="18"><Play /></n-icon>启动仿真
-      </button>
+      <div class="screen-wrap">
+        <canvas
+          ref="canvasRef" class="screen" width="320" height="280"
+          :style="{ filter: `brightness(${screenBrightness})` }"
+        />
+        <div
+          v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
+          class="power-off-hint"
+        >
+          已关机 · 请长按「电源 PWR」开机
+        </div>
+        <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
+          背光关闭
+        </span>
+        <button
+          v-if="state && !state.ticks && !state.fb_nonzero && !running && statusMeta.kind === 'idle'"
+          class="start" @click="toggleRun"
+        >
+          <n-icon :size="18"><Play /></n-icon>启动仿真
+        </button>
+      </div>
     </div>
 
     <fieldset class="keypad" aria-label="正面按键" :disabled="busy && !keyQueueActive">
@@ -126,11 +138,22 @@ const screenBrightness = computed(() => {
 }
 .start:hover { border-color: #65dfbd }
 .bezel {
-  position: relative;
-  background: #000;
+  background: #0b0d10;
   border-radius: 6px;
   padding: 2px;
   transition: opacity .2s;
+}
+.bezel-top {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 3px 6px 4px;
+}
+.screen-wrap {
+  position: relative;
+  background: #000;
+  border-radius: 2px;
+  overflow: hidden;
 }
 .bezel.backlight-off .screen {
   opacity: .35;
@@ -320,6 +343,41 @@ const screenBrightness = computed(() => {
 }
 .mb-10 {
   margin-bottom: 8px;
+}
+
+.led-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: #64748b;
+  user-select: none;
+}
+.led-lamp {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #1e293b;
+  border: 1px solid #334155;
+  transition: background .12s, box-shadow .12s, border-color .12s;
+}
+.led-indicator.is-tx-on {
+  color: #f87171;
+}
+.led-indicator.is-tx-on .led-lamp {
+  background: #ef4444;
+  border-color: #fca5a5;
+  box-shadow: 0 0 8px rgba(239, 68, 68, .85), 0 0 2px rgba(254, 202, 202, .9);
+}
+.led-indicator.is-busy-on {
+  color: #4ade80;
+}
+.led-indicator.is-busy-on .led-lamp {
+  background: #22c55e;
+  border-color: #86efac;
+  box-shadow: 0 0 8px rgba(34, 197, 94, .85), 0 0 2px rgba(187, 247, 208, .9);
 }
 
 .encoder-box {

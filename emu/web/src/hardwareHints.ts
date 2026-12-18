@@ -46,6 +46,8 @@ export const GPIO_PIN_HINTS: Record<string, HardwareHint> = {
   '12:1': { label: 'BNOISE', desc: 'B 频段噪声静噪' },
   '12:5': { label: 'CK', desc: 'IC37/IC38 SN74HC595 移位时钟' },
   '12:6': { label: 'DATA', desc: 'IC37/IC38 SN74HC595 串行数据' },
+  '15:5': { label: 'BLED', desc: 'DS7 接收指示灯（绿），高电平有效' },
+  '16:0': { label: 'TXLED', desc: 'DS7 发射指示灯（红），高电平有效' },
   '16:1': { label: 'SCACK', desc: 'IC2 Sub-CPU 应答 ACK' },
   '16:6': { label: 'SCRXD', desc: 'IC2 Sub-CPU 同步 MISO' },
   '16:7': { label: 'KEY_LIGHT', desc: '按键背光控制' },

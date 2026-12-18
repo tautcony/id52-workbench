@@ -288,20 +288,40 @@ class KeypadAndAdcTests(unittest.TestCase):
 
         session.gpio.pdr[PORTG] = 1 << 7
         session.gpio.podr[PORTG] = 1 << 7
+        self.assertFalse(session.tx_led_on())
+        self.assertFalse(session.busy_led_on())
+        self.assertFalse(session.state_dict()["tx_led_on"])
+        self.assertFalse(session.state_dict()["busy_led_on"])
+
         session.gpio.pdr[PORTF] = 1 << 5
         session.gpio.podr[PORTF] = 1 << 5
         self.assertTrue(session.backlight_on())
         self.assertTrue(session.state_dict()["backlight_on"])
+        self.assertFalse(session.tx_led_on())
+        self.assertTrue(session.busy_led_on())
+        self.assertTrue(session.state_dict()["busy_led_on"])
         png_on = session.frame_png()
         self.assertNotEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
         session.gpio.podr[PORTF] = 0
+        self.assertFalse(session.busy_led_on())
+        session.gpio.pdr[PORTG] |= 1 << 0
+        session.gpio.podr[PORTG] |= 1 << 0
         self.assertTrue(session.panel_powered())
         self.assertTrue(session.backlight_on())
+        self.assertTrue(session.tx_led_on())
+        self.assertTrue(session.state_dict()["tx_led_on"])
         self.assertEqual(session.frame_png(), png_on)
         session.gpio.podr[PORTG] = 0
         self.assertFalse(session.backlight_on())
         self.assertFalse(session.state_dict()["backlight_on"])
+        self.assertFalse(session.tx_led_on())
+        session.gpio.podr[PORTF] = 1 << 5
+        session.cpu.waiting = True
+        self.assertFalse(session.panel_powered())
+        self.assertFalse(session.tx_led_on())
+        self.assertFalse(session.busy_led_on())
+        session.cpu.waiting = False
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
         self.assertNotEqual(session.frame_png(), png_on)
 
@@ -415,12 +435,23 @@ class EndToEndHardwareDspTests(unittest.TestCase):
     def test_build_127_ptt_keeps_display_visible(self) -> None:
         session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=self.dsp_127)
         session._advance_ticks(6500)
+        self.assertFalse(session.busy_led_on())
+        self.assertFalse(session.tx_led_on())
+        session.gpio.set_external_input(PORTC, 0, 0)
+        session._advance_ticks(200)
+        self.assertTrue(session.busy_led_on())
+        self.assertFalse(session.tx_led_on())
+        session.gpio.set_external_input(PORTC, 0, 1)
+        session._advance_ticks(200)
+        self.assertFalse(session.busy_led_on())
         session.begin_hold({"key": "PTT"})
         for ticks, pressed in ((300, True), (900, True), (600, False)):
             if not pressed:
                 session.end_hold()
             session._advance_ticks(ticks)
             self.assertEqual(bool(session.mem.read_u8(0x47665) & 0x80), pressed)
+            self.assertEqual(session.tx_led_on(), pressed)
+            self.assertFalse(session.busy_led_on())
             self.assertTrue(session.panel_powered())
             self.assertTrue(session.backlight_on())
             self.assertTrue(any(session.frame_raw()))
@@ -437,11 +468,15 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         session.keypad.release("PWR")
         # POWER OFF... stays visible while firmware finishes shutdown.
         self.assertTrue(session.backlight_on())
+        self.assertFalse(session.tx_led_on())
+        self.assertFalse(session.busy_led_on())
         self.assertTrue(any(session.frame_raw()))
         session._advance_ticks(12000)
         self.assertTrue(session.cpu.waiting)
         self.assertFalse(session.panel_powered())
         self.assertFalse(session.backlight_on())
+        self.assertFalse(session.tx_led_on())
+        self.assertFalse(session.busy_led_on())
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
         # Press PWR again -> IRQ1 wakes CPU and boots back to standby
