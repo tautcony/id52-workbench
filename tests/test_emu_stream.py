@@ -23,7 +23,8 @@ class HoldTests(unittest.TestCase):
     def setUp(self):
         with patch.object(EmuSession, "_run_steps"):
             self.session = EmuSession(bytes(0x200000), b"")
-        self.session._run_steps = Mock()
+        self.run_steps_mock = Mock()
+        self.session._run_steps = self.run_steps_mock
         self.stream = EmulatorStream(self.session)
         self.ws = Mock()
 
@@ -68,7 +69,7 @@ class HoldTests(unittest.TestCase):
             now.return_value = 50_000_000
             stream._dispatch()
             self.assertEqual(s.ticks, 50)
-            self.assertEqual(s._run_steps.call_count, 50)
+            self.assertEqual(self.run_steps_mock.call_count, 50)
             now.return_value = 67_000_000
             self.send({"type": "key_hold", "key": "PWR"})
             self.assertEqual(s._hold_start, 67)

@@ -39,7 +39,7 @@ VERSION_LENGTH = 8
 _VERSION_RE = re.compile(rb"\d\.\d\d-E\d\d")
 
 
-def find_version(sub_code: bytes | None) -> bytes:
+def find_version(sub_code: bytes | bytearray | None) -> bytes:
     """读取副控固件在固定偏移处的版本，返回其状态帧 0..5 字节上报的格式。
 
     2.20-E00 去掉 `.` 与 `-` 后为 b"220E00"。没有副控镜像（如仅有 RX 组件的测试夹具）
@@ -92,7 +92,7 @@ def encode_frame(offset: int, payload: bytes, start: int = FRAME_START) -> bytes
 class SubCpuDevice:
     """Emulates the ID-52 Sub-CPU attached via GPIO bit-bang on PORT6/PORTG."""
 
-    def __init__(self, connected: bool = True, firmware: bytes | None = None) -> None:
+    def __init__(self, connected: bool = True, firmware: bytes | bytearray | None = None) -> None:
         """firmware 为副控固件镜像（component2），版本从中识别。"""
         self.version = find_version(firmware)
         self.connected: bool = connected

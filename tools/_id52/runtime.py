@@ -9,7 +9,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from emu.core.storage import PARTS, Mounts
-from emu.runtime.images import COMPONENTS, COMPONENT_SIZES, EEPROM, IMAGES, MANIFEST, SD, read_eeprom, validate_sd
+from emu.runtime.images import COMPONENT_SIZES, COMPONENTS, EEPROM, IMAGES, MANIFEST, SD, read_eeprom, validate_sd
 from emu.utils.icf import EEPROM_SIZE, parse_icf
 
 from . import dat
