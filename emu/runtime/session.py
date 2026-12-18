@@ -28,7 +28,7 @@ from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.board.subcpu import POWER_PRESETS, SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
-from emu.hardware.onchip.gpio import PORT3, PORTG, GpioController
+from emu.hardware.onchip.gpio import PORT3, PORTC, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
@@ -48,6 +48,8 @@ FB_HEIGHT = 280
 FB_STRIDE = 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
 _PORTG_BACKLIGHT_MASK = 1 << 7
+_PORTG_TXLED_MASK = 1 << 0
+_PORTF_BLED_MASK = 1 << 5
 _BLACK_FRAME = bytes(FB_SIZE)
 
 STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
@@ -224,6 +226,7 @@ class EmuSession:
         self.gpio = GpioController()
         self.gpio.install(self.mem)
         self.gpio.set_default_pull(PORT3, 0xFF, True)
+        self.gpio.set_default_pull(PORTC, 0x03, True)
         self.gpio.set_default_pull(PORTG, 0xEF, True)
         self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
         self.icu.install_gpio(self.gpio)
@@ -632,6 +635,20 @@ class EmuSession:
             return True
         return bool(self.gpio.podr[PORTG] & _PORTG_BACKLIGHT_MASK)
 
+    def tx_led_on(self) -> bool:
+        if not self.panel_powered() or self._deep_standby:
+            return False
+        if not (self.gpio.pdr[PORTG] & _PORTG_TXLED_MASK):
+            return False
+        return bool(self.gpio.podr[PORTG] & _PORTG_TXLED_MASK)
+
+    def busy_led_on(self) -> bool:
+        if not self.panel_powered() or self._deep_standby:
+            return False
+        if not (self.gpio.pdr[PORTF] & _PORTF_BLED_MASK):
+            return False
+        return bool(self.gpio.podr[PORTF] & _PORTF_BLED_MASK)
+
     def display_visible(self) -> bool:
         if not self.gpio.pdr[PORTG] & _PORTG_BACKLIGHT_MASK:
             return True
@@ -764,6 +781,8 @@ class EmuSession:
                 "lcd_generation": gen,
                 "backlight_on": backlight,
                 "backlight_dac": self.audio.backlight_dac,
+                "tx_led_on": self.tx_led_on(),
+                "busy_led_on": self.busy_led_on(),
                 **self.subcpu.power_state(),
                 "power_source": self.subcpu.power_source,
                 "power_mv": self.subcpu.power_mv,

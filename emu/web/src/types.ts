@@ -25,6 +25,8 @@ export interface EmulatorState {
   lcd_generation?: number
   backlight_on?: boolean
   backlight_dac?: number
+  tx_led_on?: boolean
+  busy_led_on?: boolean
   panel_powered?: boolean
   battery_type: 'lithium' | 'dry'
   battery_mv: number

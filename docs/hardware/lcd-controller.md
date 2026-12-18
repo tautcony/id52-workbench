@@ -72,3 +72,27 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 使用根目录 `52_eeprom.bin` 启动 6500 ticks 后按住 PTT，`0xFFF0144F` 写 PF5，tick 6524 时 PF5 拉低。期间 PG7 保持高，DAC 为 3071，LCD 仍处于 DISPON 和 SLPOUT 状态。松键后 PF5 恢复高电平。PF5 的实际板级用途待确认，不能用它单独判断面板断电。
 
 使用 `52_JPN_250909.icf` 在 tick 6500 长按 POWER 1500 ticks 后释放，tick 8000 背光仍亮，tick 20000 已进入 WAIT，PG7 拉低且 DAC 为 0。模拟器用 PG7 判断背光，以 WAIT 且背光关闭推断关机。待机超时仅关闭背光。回归用例见 `tests.test_p4_peripherals.EndToEndHardwareDspTests` 的 `test_build_127_ptt_keeps_display_visible` 和 `test_build_127_power_off_and_wake`。
+
+### TXLED 与 BLED（1.27，已确认）
+
+板级框图显示 DS7 双色指示灯由 LED SW 驱动，输入为主 CPU 的 `TXLED`（红）和 `BLED`（绿）。以下基于原厂 ROM、默认 EEPROM 夹具（`build/tests/fixtures/eeprom.bin`）在启动 6500 ticks 后对照 `ANOISE`/`BNOISE`（`PORTC.0`/`PORTC.1`）、待机与 PTT 确认：
+
+- **`BLED`（绿灯，高电平有效）= `PF5`（`PORTF.PODR` `0x8C02F` bit5）**
+  - `0xFFF0155B` 读取 `PORTC.PIDR`（`0x8C04C`）的 `bit0`（`ANOISE`）和 `bit1`（`BNOISE`），`0` 表示无噪声（静噪打开），`1` 表示有噪声（静噪关闭）。
+  - `0xFFEB8840` 刷新函数查询两路静噪状态 `0xFFEB5295(0/1)`，任一路打开时调用 `0xFFF01431(1)` 将 `PF5` 置高，两路都关闭（含发射和关机）时调用 `0xFFF01431(0)` 将 `PF5` 拉低；关机路径 `0xFFEB8E15` 也会清零 `PF5`。
+  - 模拟器初始化已为 `PORTC` bit0/bit1 设置默认上拉 `1`（待机无信号），此前因无上拉默认呈 `0`（静噪常开）导致开机后 `PF5` 一直保持高电平。
+  - `Busy LED` 设置项在 RAM `0x3D67B`（descriptor 位于文件偏移 `0x2E1B8`，英文串 `0xFFE57B47`），运行时结构体副本位于 `0x41F73`（`0x41B18 + 1115`），并在 `0xFFE866AB`（`0x3BBD4 + 6823`）直接读取。
+- **`TXLED`（红灯，高电平有效）= `PG0`（`PORTG.PODR` `0x8C030` bit0）**
+  - 发射状态机在进入发射时由 `0xFFEFE9CB` 对 `PG0` 置位（`0→1`），结束发射时由 `0xFFEFE815` 清零（`1→0`）；待机、Busy（`ANOISE=0`）、`SQL` 和关机下均为 `0`。
+- **模拟器与 UI 映射**
+  - `EmuSession.tx_led_on()` 读取 `PG0`、`EmuSession.busy_led_on()` 读取 `PF5`（均在 `panel_powered()` 且非 `deep_standby` 下有效），在 `state_dict()` 中导出 `tx_led_on` 与 `busy_led_on`，Web UI 在同一颗 `TX / BUSY` 双色灯珠上呈现红/绿状态。
+
+### 主→Sub-CPU TX 命令与 STM32 GPIO 附记（1.27 / 3.02-E00）
+
+- 主 CPU → Sub-CPU 的命令帧在 `0xFFE97223..0xFFE97265` 读取影子缓冲 `0x3F808` 打包为 `fc <偏移> <长度> <字节…> fe`（`0x29` 对应 `0x3F831`），其中 `+42.0/+42.1/+43.1` 随 PTT/按键事件置位，属于按键/发射控制命令，不是 LED 驱动。
+- Sub-CPU 固件（`build/tests/fixtures/127/component2.bin`，基址 `0x08000000`）中，`0x08003814` 将主 CPU 下发的偏移 `0x23..0x27` 映射到 STM32L051 的 PA/PB 引脚（多为发射时切换的射频通路/PA 控制线）：
+  - `0x23` bit0..2 → `PA8 / PA15 / PB9`
+  - `0x24` bit0..3 → `PA7 / PB12 / PA6 / PA5`
+  - `0x25` bit0..1 → `PB11 / PB10`
+  - `0x26` bit0..3 → `PB13 / PB1 / PB0 / pin10`
+  - `0x27` bit0..3 → 打包后交由 `0x08003DF8`
