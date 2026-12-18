@@ -281,7 +281,7 @@ class ScifaSpiFlash:
                 data = self.data[start:start+256]
                 for i, value in enumerate(self.page):
                     data[(addr+i) & 255] &= value
-                self.chip.commit(start, bytes(data))
+                self.chip.commit(start, bytes(data), programmed=len(self.page))
             elif self._cmd != 2:
                 size = 4096 if self._cmd == 0x20 else 65536
                 self.chip.commit(addr & -size, b"\xff"*size)
@@ -359,6 +359,7 @@ class ScifaSpiFlash:
 
         if self._cmd == _CMD_READ and len(self._addr_bytes) == 3:
             val = self.data[self._read_addr]
+            self.chip.record_read(1)
             self._read_addr = (self._read_addr + 1) % len(self.data)
             return val
 

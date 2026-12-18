@@ -33,11 +33,16 @@
 | `0x00080000..0x000FFFFF` | 512 KiB | 片内外设 MMIO | 寄存器/区间设备回调 |
 | `0x00100000..0x0010FFFF` | 64 KiB | IC1 Data Flash | FACI 擦写 |
 | `0x007E0000`、`0x007FE000` | 命令口及寄存器 | IC1 FACI | 同步命令子集 |
-| `0x00FF0000..0x00FFFFFF` | 64 KiB | 模拟高地址 RAM 窗口 | 物理归属待确认 |
+| `0x00FF0000..0x00FF7FFF` | 32 KiB | 实机保留区 | 模拟器仍允许读写 |
+| `0x00FF8000..0x00FFFFFF` | 32 KiB | 片内 ECCRAM | 模拟普通 RAM 读写，未模拟纠错 |
 | `0x05000000..0x05FFFFFF` | 16 MiB 窗口 | IC27 IS29GL256 32 MiB | PG4 选页、缓冲编程、扇区擦除 |
 | `0x06000000..0x0601FFFF` | 128 KiB | 并行显示接口（DS12 / ST7796S） | 16-bit 写回调 |
 | `0x07000000..0x071FFFFF` | 2 MiB | IC28 IS66WVE1M16EBLL | 读写（大端） |
 | `0xFFC00000..0xFFFFFFFF` | 4 MiB | IC1 Code Flash，component1 在高 2 MiB | FACI 擦写 |
+
+[瑞萨 RX71M 硬件手册第 4 章](https://www.renesas.com/en/document/mah/rx71m-group-users-manual-hardware-rev120?r=1054476#page=173)标明了保留区与 ECCRAM 的边界。[瑞萨 RAM 规格补充](https://www.renesas.com/en/document/tcu/adds-function-rx64m-group-rx71m-group-users-manualhardware)说明 ECCRAM 支持单比特纠错、双比特检错。模拟器的 `ram_high` 和快照仍覆盖整个 64 KiB 窗口。
+
+1.27 固件用 ECCRAM 保存[系统语言和显示语言状态](../evidence/menu-text-callchain.md#解码模式来源与未决项)。在 `build/127/component1.bin` 上用 `uv run --locked id52 disasm --rom build/127/component1.bin 0xFFE8B2A3 0xFFE8B2B6` 核对写入，将地址换成 `0xFFF2285A 0xFFF228F8` 核对菜单读取。这两处访问不能说明整段用途或 ECC 是否启用。
 
 器件接线、升级组件偏移和未覆盖行为见[运行目录与物理存储](storage.md)。
 

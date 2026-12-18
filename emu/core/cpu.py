@@ -261,6 +261,7 @@ class RxCpu:
         mem = self.mem
         off = pc - mem.ROM_BASE
         if 0 <= off < mem.code_len:
+            mem.code_chip.record_read(1)
             return mem.code[off]
         return mem.fetch_u8(pc)
 
@@ -589,11 +590,7 @@ class RxCpu:
         mem = self.mem
         mem.current_pc = pc
         mem.access_origin = "cpu"
-        off = pc - mem.ROM_BASE
-        if 0 <= off < mem.code_len:
-            op = mem.code[off]
-        else:
-            op = mem.fetch_u8(pc)
+        op = self._f8(pc)
         self.steps += 1
 
         # Decode common polling-loop instructions before the general decoder.
@@ -624,6 +621,7 @@ class RxCpu:
             if 0 <= off and pc + 6 <= mem.code_end:
                 b1 = mem.code[off + 1]
                 if (b1 & 0x0F) == 0x02:
+                    mem.code_chip.record_read(5)
                     self.r[(b1 >> 4) & 0xF] = (
                         mem.code[off + 2]
                         | (mem.code[off + 3] << 8)
@@ -1548,6 +1546,15 @@ class RxCpu:
         self.r[rd] = res
         self._set_zs(res)
 
+    def _divu32(self, rd: int, divisor: int) -> None:
+        if divisor == 0:
+            # RXv2 leaves the destination undefined. Model a zero quotient.
+            self.r[rd] = 0
+            self.psw |= PSW_O
+        else:
+            self.r[rd] = (self.r[rd] & 0xFFFFFFFF) // divisor
+            self.psw &= ~PSW_O
+
     def _div32(self, rd: int, val: int) -> None:
         dividend, divisor = _s32(self.r[rd]), _s32(val)
         if divisor == 0 or (dividend == -0x80000000 and divisor == -1):
@@ -1581,11 +1588,7 @@ class RxCpu:
         elif subop == 0x08:  # DIV
             self._div32(rd, val)
         elif subop == 0x09:  # DIVU
-            if val == 0:
-                self.psw |= PSW_O
-            else:
-                self.r[rd] //= val
-                self.psw &= ~PSW_O
+            self._divu32(rd, val)
         elif subop == 0x0C:  # TST
             self._set_zs(self.r[rd] & val)
         elif subop == 0x0D:  # XOR (0xFC 0x34..0x37)
@@ -1884,11 +1887,7 @@ class RxCpu:
                 return
             if op_hi == 0x9:  # DIVU #imm, Rd
                 uimm = self._f8(pc + 3) if li == 1 else (imm & 0xFFFFFFFF)
-                if uimm == 0:
-                    self.psw |= PSW_O
-                else:
-                    self.r[rd] = ((self.r[rd] & 0xFFFFFFFF) // uimm) & 0xFFFFFFFF
-                    self.psw &= ~PSW_O
+                self._divu32(rd, uimm)
                 self.pc = (pc + 3 + ilen) & 0xFFFFFFFF
                 return
             if op_hi == 0xC:  # TST #imm, Rd

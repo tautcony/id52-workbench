@@ -45,3 +45,15 @@ uv run --locked --isolated --python pypy3.11 python -m unittest discover -s test
 ```
 
 五版在 7000 ticks 采样时，去掉顶部 24 行后的 RGB565 SHA-256 前缀均为 `e4d44dc54bbb`，DIAL +2 并再推进至 7550 ticks 后为 `0068e707b3c4`。两次分别显示 146.010 和 146.020 MHz。五版的 SWRR 计数及注册 Hook 数均为零。旧版菜单传输可能跨越多个采样点。诊断中应区分已实现的 ICU.IR[138]（`0x8708A`）等待与未实现 MMIO 轮询。
+
+### 1.27 同版本升级的检查、编程和软件复位
+
+用原厂 1.27 生成的设备目录副本、52_eeprom.bin 副本、带 52E127.dat 的 128 MiB SD 镜像副本启动。菜单依次选 SET → SD Card → Firmware Update，同意提示，备份选 NO，选择 52E127 并确认。仅在副本上复现，固件会实际擦写 Flash。可用 `curl -s localhost:8520/api/snapshot -o build/127/checkfile/live.id52snap` 取现场，检查 manifest.json 和 ram_low.bin。以下 tick 取自一次按键重放，随操作时机变化。
+
+- 冷启动 tick 444 和升级 tick 45073 均执行 0xFFEFE499 的 SSTR.B，清空 0x41B18 起 0x4B0 字节。启动时 tick 1482 由 0xFFF00D5D 从 0x42810 复制 0x37C 字节到 0x41BF0。升级清零后 0x4F131.bit7 为零，0xFFF00D43 的 BTST 后走 0xFFF00D46，未复制。源表 0x4298F 仍有 39 3E 4E 重复三次。监测块写入需覆盖 MemoryBus._resolve，单看 write_u8 会漏掉 SSTR 和 SMOVF。
+- 0xFFEFE00C 调用插值函数前，0xFFEFDF57 经 0xFFEFDD7B 调用 0xFFF8BD39 做长除法。0xFFF8BDC5、0xFFF8BDD6 和 0xFFF8BDE5 的 DIVU 除数 R3 为零。原模型保留目的寄存器，返回 R2:R1 = 00000004:5A018C00，0x2416 起三个大端断点都是 0x8C00。用 `uv run --locked id52 disasm --rom build/127/component1.bin 0xFFEBF0F3 0xFFEBF125` 查看循环。0xFFEBF108..110 比较 R7=0 和 R4=0x8C00，每轮减去 R15=0，无法退出。
+- [RXv2 指令手册 DIVU](https://www.renesas.com/en/document/mas/rx-family-rxv2-instruction-set-architecture-users-manual-software?r=1531576#page=78) 规定除零置 O，目的值未定义。模拟器统一选零，实机结果未测。此时校准区仍为零，原厂代码自行进入 LOADING。不能从这项实验推断实机需要补写校准表。
+- RAM 中的升级程序在 0x7D4FB 用 BTST 读 0x007FE082.bit7，即大端 FSTATR.bit15。只提供 32 位状态会导致字节轮询超时。0x7D500 是超时计数递减。0x7D342 和 0x7D37D 向 SWRR 写 0xA501，随后原地等待。会话在指令结束后处理复位，从现有 Flash 重新取复位向量。
+- 从 tick 44700 的检查阶段快照恢复，不改 PC、RAM 或 ROM。观察到 RX Code 擦写累计 3375104 字节、一次软件复位、复位后 tick 12623 回到主屏。快照 chips/rx-code.bin 上半区等于原厂 component1.bin，下半区前 0x1F8000 字节与上半区相同，最后 0x8000 字节为 FF。另从冷启动按菜单重放，复位后 tick 11097 返回主屏，完整 4 MiB Code Flash 与快照重放结果逐字节一致。同版本会跳过相同块，未验证跨版本改写上半区、断电恢复或实机时序。
+
+回归用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_chip_storage tests.test_emu_rx.TestRxDecodeFixes`。

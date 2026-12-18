@@ -18,6 +18,7 @@ from unittest.mock import Mock, patch
 from wsproto import events
 
 from emu.runtime.session import EmuSession
+from tests.runtime_fixture import write_runtime
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
 from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
 from emu.ui_server import make_handler
@@ -339,16 +340,10 @@ class SnapshotTests(unittest.TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            rom_path = root / "component1.bin"
-            dsp_path = root / "component3.bin"
-            ext_path = root / "component4.bin"
             snap_path = root / "booted.id52snap"
-            rom_bytes = _make_rom()
-            rom_path.write_bytes(rom_bytes)
-            dsp_path.write_bytes(b"")
-            ext_path.write_bytes(b"")
-
-            s = EmuSession(rom_bytes, b"", dsp_rom=b"")
+            write_runtime(root)
+            device = ui_server.open_directory(root)
+            s = EmuSession(b"", b"", eeprom=device.eeprom, mounts=device.mounts)
             s.ticks = 321
             s.mem.ram_low[0x20] = 0x5A
             s.save_snapshot(snap_path)

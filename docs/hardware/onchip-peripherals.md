@@ -51,6 +51,29 @@ RX64M / RX71M ICU 采用如下寻址规则：
 | `125` | `FFECAB73` | `FFE9F370` | `FFEA4F35` | `FFE01C14` |
 | `126` / `127` | `FFECABDB` | `FFE9F3A3` | `FFEA4F70` | `FFE01C14` |
 
+### 2.2 中断面板命名依据（1.27）
+
+原厂组件、根目录 EEPROM、无 SD 卡，空闲启动到 6500 ticks。按面板条件取使能、挂起或已投递的并集，得到 16 项，其中 V63、V139 在采样时未使能。复现并核对入口及外设地址：
+
+```sh
+uv run --locked --isolated --python pypy3.11 python - <<'PY'
+from tools.analysis.probe_hw import create_session
+s = create_session("127", "52_eeprom.bin", 6500)
+i, read = s.icu, s.mem.read_u32
+for v in range(256):
+    if i.is_enabled(v) or i.is_pending(v) or i.delivered[v]:
+        print(v, i.is_enabled(v), i.delivered[v], hex(read(0xffe00030 + 4*v)))
+for a in (0x9704, 0x9728, 0x974c):
+    print(hex(a), hex(read(read(a))))
+print(hex(read(0x981c)))
+PY
+```
+
+- V58/60/62 分别传入上述三个描述符，公共入口 `0xFFECC638` 读取基址 +5，基址依次为 `0x8A000/20/40`，对应 SCI0/1/2 接收。模型将 SCI1 接到 DSP，SCI2 接到 GPS，V63 为 GPS 发送。
+- V86 在 `0xFFE84242` 读取 SCI6 的 `0x8A0C5`，V87 在 `0xFFE841DE` 操作发送中断使能位。SCI0、SCI6 的外接设备及 V67 的信号来源待核对原理图。
+- V94 经 `0xFFEADE24` 调用 `0xFFF7A51D`，从 `0x981C` 取 USB 基址 `0xD0400`，访问 +0x40 和 +0x30。V110 在 `0xFFFFEEBA` 逐位检查 `0x87630`，按 [GROUPBL0 组中断](https://www.renesas.com/en/document/apn/rx-family-sci-module-using-firmware-integration-technology#page=11) 标记。两者本次投递均为零，未验证实际事件。
+- 定时器见上表。V144 和 V164 分别投递 6487、15793 次，不能把 V164 次数当作毫秒数。
+
 ## 3. GPIO 与 Sub-CPU 握手 / 延迟函数核对
 
 - **GPIO 端口布局（`0x0008C000..0x0008C0FF`）**：`PDR`（`+0x00`）、`PODR`（`+0x20`）、`PIDR`（`+0x40`）、`PMR`（`+0x60`）、`ODR0/1`（`+0x80`）、`PCR`（`+0xC0`）、`DSCR`（`+0xE0`）。其中 `PORT3=3`（`PIDR=0x8C043`）、`PORT6=6`（`PODR=0x8C026`）、`PORTG=16`（`PIDR=0x8C050`）。

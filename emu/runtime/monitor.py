@@ -119,34 +119,35 @@ def storage_bytes(session, key):
 def storage_map(session):
     rows = []
     for key, part in PARTS.items():
+        if key in ("ic31", "ic32"):
+            continue
         chip = session.chips.get(key)
         src = session.mounts.sources.get(key)
         output = chip.path.name if chip and chip.path else None
-        if key in session.eeprom_dev.split_paths:
-            output = session.eeprom_dev.split_paths[key].name
-        if key in ("ic31","ic32") and session.eeprom_path:
-            output = session.eeprom_path.name + " · 交织"
-        mapping = part.mapping
         override = None
         if key in session.mounts.overrides:
             path, length = session.mounts.overrides[key]
             override = {"file": path.name, "start": part.offset, "end": part.offset + length - 1}
-        if key == "parallel" and chip:
-            mapping += f" = {session.mem.nor_page}"
-            if session.nor_path:
-                output = session.nor_path.name + " · 仅图片区"
-        rows.append(dict(id=key, owner=part.owner, name=part.name, size=part.size, mapping=mapping,
+        rows.append(dict(id=key, owner=part.owner, name=part.name, size=part.size, mapping=part.mapping,
                          payload=part.payload, offset=part.offset, override=override,
-                         access=part.access, source=src, output=output, written=chip.written if chip else 0,
+                         access=part.access, source=src, output=output,
+                         read=chip.reads if chip else None,
+                         written=chip.written if chip else 0,
                          present=chip is not None or part.access in ("RAM","I²C")))
+    split_names = [p.name for p in session.eeprom_dev.split_paths.values()]
+    eeprom_output = session.eeprom_path.name if session.eeprom_path else (
+        " + ".join(split_names) + " · 交织" if split_names else None
+    )
+    sd_card = session.sdhi.card
     rows.extend([
-        dict(id="eeprom",owner="IC31 + IC32 · GT24C1024",name="合并逻辑视图",size=len(session.eeprom),
-             mapping="RX P14/P15 · 两片各 128 KiB，按 64 B 交织",access="I²C",source=session.mounts.sources.get("eeprom"),
-             output=session.eeprom_path.name if session.eeprom_path else None,written=session.eeprom_writes,present=True),
-        dict(id="lcd",owner="DS12 · ST7796S",name="LCD GRAM",size=len(session.lcd._gram),
-             mapping="RX 06000000 · 320 × 280 RGB565 显示区",access="RAM",present=True),
+        dict(id="eeprom",owner="IC31 + IC32 · GT24C1024",name="EEPROM",size=len(session.eeprom),
+             mapping="RX P14/P15 · I²C · 64 B 交织",access="I²C",source=session.mounts.sources.get("eeprom"),
+             output=eeprom_output,read=session.eeprom_dev.reads,written=session.eeprom_writes,present=True),
         dict(id="sd",owner="microSD",name="可移除存储",size=len(session.sd_image or b""),
              mapping="RX SDHI ↔ DMAC2 · 512 B 扇区",access="SDHI",present=session.sd_image is not None,
-             output=session.sd_path.name if session.sd_path else None),
+             output=session.sd_path.name if session.sd_path else None,
+             read=sd_card.reads if sd_card else 0,written=sd_card.writes if sd_card else 0),
+        dict(id="lcd",owner="DS12 · ST7796S",name="LCD GRAM",size=len(session.lcd._gram),
+             mapping="RX 06000000 · 320 × 280 RGB565 显示区",access="RAM",present=True),
     ])
     return rows

@@ -53,6 +53,26 @@ export const GPIO_PIN_HINTS: Record<string, HardwareHint> = {
 }
 
 export const IRQ_VECTOR_HINTS: Record<number, HardwareHint> = {
+  29: { label: 'CMT1 提示音', desc: '比较匹配驱动 DMA 向 DAC 送样' },
+  44: { label: 'SDHI 传输请求', desc: 'SD 卡数据传输，触发 DMAC2' },
+  58: { label: 'SCI0 接收', desc: '串口 0 接收数据，外接设备待确认' },
+  60: { label: 'SCI1 DSP 接收', desc: '接收 DSP 返回的帧数据' },
+  62: { label: 'SCI2 GPS 接收', desc: '接收 GPS 模块数据' },
+  63: { label: 'SCI2 GPS 发送', desc: '发送数据寄存器空，可写入下一字节' },
+  64: { label: 'IRQ0 实时时钟', desc: 'RTC 外部中断请求' },
+  67: { label: 'IRQ3 外部中断', desc: '调用已注册的回调，信号来源待确认' },
+  86: { label: 'SCI6 接收', desc: '读取接收数据寄存器并写入缓冲区' },
+  87: { label: 'SCI6 发送', desc: '发送数据寄存器空，可写入下一字节' },
+  94: { label: 'USB 中断', desc: '根据 USB 控制器状态分派事件' },
+  110: { label: 'GROUPBL0 组中断', desc: '读取组状态，按请求位分派多个中断源' },
+  122: { label: 'DMAC2 传输完成', desc: 'SDHI 数据块传输完成' },
+  135: { label: 'TPU1 比较 B', desc: '处理后更新 TGRB 比较值' },
+  138: { label: 'TPU2 比较 A', desc: 'Sub-CPU 握手超时计时，可轮询请求标志' },
+  139: { label: 'TPU2 比较 B', desc: '与比较 A 共用处理入口' },
+  142: { label: 'TPU3 比较 A', desc: '辅助定时器通道 A' },
+  143: { label: 'TPU3 比较 B', desc: '辅助定时器通道 B' },
+  144: { label: 'TPU1 毫秒计时', desc: '比较 A 约每 1 ms 更新一次固件计数器' },
   146: { label: '电压采样中断', desc: '电池与外部供电采样' },
-  164: { label: 'tick 中断', desc: '每 1 ms 触发一次' },
+  160: { label: 'TPU4 周期计时', desc: '比较 A 周期为 10 ms' },
+  164: { label: 'TPU5 调度 tick', desc: 'RTOS 调度节拍，周期随比较值变化' },
 }

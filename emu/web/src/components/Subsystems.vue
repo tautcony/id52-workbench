@@ -75,6 +75,8 @@ const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
   align-items: start;
 }
 .device-tree {
+  position: sticky;
+  top: 68px;
   display: grid;
   gap: 10px;
   padding-right: 12px;

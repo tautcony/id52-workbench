@@ -23,7 +23,8 @@ import {
   TrashOutline,
 } from '@vicons/ionicons5'
 import StorageMap from './StorageMap.vue'
-import { fmt, useConsole } from '../console'
+import FirmwareStatus from './FirmwareStatus.vue'
+import { useConsole } from '../console'
 
 interface SdEntry {
   name: string
@@ -32,32 +33,13 @@ interface SdEntry {
   path: string
 }
 
-const SD_STATES = ['IDLE', 'READY', 'IDENT', 'STBY', 'TRAN', 'DATA', 'RCV', 'PRG']
-
-const { state, running, notify, downloadSnapshot } = useConsole()
-const rows = ref<Record<string, string>>({})
-const warning = ref('')
-const loading = ref(false)
-
+const { state, running, notify } = useConsole()
 const sdPath = ref('/')
 const sdFs = ref('')
 const sdEntries = ref<SdEntry[]>([])
 const sdError = ref('')
 const sdLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
-
-const sdRows = computed<Record<string, string>>(() => {
-  const sd = state.value?.devices.sd
-  if (!sd) return { SD卡: '未插入' } as Record<string, string>
-  const mib = (sd.size_bytes / (1024 * 1024)).toFixed(sd.size_bytes % (1024 * 1024) === 0 ? 0 : 1)
-  return {
-    SD卡: '已插入',
-    容量: `${mib} MiB (${fmt(sd.blocks)} 扇区)`,
-    卡状态: SD_STATES[sd.state] ?? `STATE(${sd.state})`,
-    总线宽度: sd.bus4 ? '4-bit' : '1-bit',
-    已收命令: fmt(sd.commands),
-  }
-})
 
 const breadcrumbs = computed(() => {
   const parts = sdPath.value.split('/').filter(Boolean)
@@ -74,30 +56,6 @@ function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
-}
-
-async function refresh() {
-  loading.value = true
-  try {
-    const response = await fetch('/api/diagnostics', { cache: 'no-store' })
-    const { image, dsp, firmware_warning } = await response.json()
-    if (!response.ok) throw new Error(response.statusText)
-    rows.value = {
-      主固件: image.firmware ?? '未知',
-      RX: image.rx ?? '未知',
-      主固件大小: `${fmt(image.size)} B`,
-      主固件校验: image.valid ? '通过' : '未通过',
-      DSP: dsp?.version ?? '未加载',
-      DSP校验: dsp?.valid ? '通过' : '未通过',
-      DSP版本副本: dsp?.consistent ? '一致' : '未确认',
-    }
-    warning.value = [firmware_warning, ...image.issues, ...(dsp?.warnings ?? [])].filter(Boolean).join(' · ')
-  } catch (e) {
-    rows.value = {}
-    warning.value = String(e)
-  } finally {
-    loading.value = false
-  }
 }
 
 async function refreshSdFiles(target = sdPath.value) {
@@ -192,7 +150,6 @@ watch(() => state.value?.devices.sd != null, (present) => {
 })
 
 onActivated(() => {
-  refresh()
   refreshSdFiles()
 })
 </script>
@@ -201,25 +158,7 @@ onActivated(() => {
   <n-tabs type="line" size="small" animated>
     <n-tab-pane name="map" tab="存储拓扑"><StorageMap /></n-tab-pane>
     <n-tab-pane name="info" tab="固件与状态">
-      <div class="control-heading">
-        <h2>固件与存储</h2>
-        <span class="legend mono-val">EEPROM 已写入 {{ fmt(state?.eeprom_writes ?? 0) }} B</span>
-      </div>
-      <div class="toolbar">
-        <n-button size="small" :loading="loading" @click="refresh">刷新诊断</n-button>
-        <n-button size="small" secondary @click="downloadSnapshot">保存完整快照</n-button>
-      </div>
-      <dl class="details">
-        <div v-for="(value, name) in sdRows" :key="name">
-          <dt>{{ name }}</dt>
-          <dd class="mono-val">{{ value }}</dd>
-        </div>
-        <div v-for="(value, name) in rows" :key="name">
-          <dt>{{ name }}</dt>
-          <dd class="mono-val">{{ value }}</dd>
-        </div>
-      </dl>
-      <n-alert v-if="warning" type="warning" style="margin-top: 12px">{{ warning }}</n-alert>
+      <FirmwareStatus />
     </n-tab-pane>
 
     <n-tab-pane name="files" tab="SD 卡文件">
@@ -334,7 +273,8 @@ onActivated(() => {
 
 .sd-table-wrap {
   margin-top: 6px;
-  max-height: 300px;
+  max-height: calc(100vh - 280px);
+  min-height: 300px;
   overflow-y: auto;
 }
 

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { rxHighMapping } from '../rxMemory'
 import { ref } from 'vue'
 import { NButton, NEmpty, NInput, NInputNumber } from 'naive-ui'
 import { hex } from '../console'
@@ -45,7 +46,7 @@ async function read() {
     <n-input-number v-model:value="length" size="small" :min="1" :max="4096" :precision="0" />
     <n-button attr-type="submit" type="primary" size="small" :loading="loading">读取 RAM</n-button>
   </form>
-  <p class="legend">IC1 主 RAM 00000000–0007FFFF · 高地址窗口 00FF0000–00FFFFFF · IC28 外部 PSRAM 07000000–071FFFFF</p>
+  <p class="legend">IC1 主 RAM 00000000–0007FFFF · {{ rxHighMapping }} · IC28 外部 PSRAM 07000000–071FFFFF</p>
   <pre v-if="result" class="scroll mem-dump">{{ result }}</pre>
   <n-empty v-else size="small" description="输入地址并点击「读取 RAM」" style="margin: 18px 0" />
 </template>

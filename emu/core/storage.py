@@ -19,7 +19,7 @@ PARTS = {
     "rx-code": Part("IC1 · RX71M", "Code Flash", 0x400000, "FFC00000–FFFFFFFF", "FACI", "主控固件", 0x200000),
     "rx-data": Part("IC1 · RX71M", "Data Flash", 0x10000, "00100000–0010FFFF", "FACI"),
     "rx-ram": Part("IC1 · RX71M", "主 RAM", 0x80000, "00000000–0007FFFF", "RAM"),
-    "rx-high": Part("IC1 · RX71M", "高地址 RAM", 0x10000, "00FF0000–00FFFFFF · 模拟窗口，物理归属待核", "RAM"),
+    "rx-high": Part("IC1 · RX71M", "高地址模拟窗口", 0x10000, "00FF0000–00FF7FFF 实机保留 · 00FF8000–00FFFFFF 片内 ECCRAM（32 KiB）", "RAM"),
     "sram": Part("IC28 · IS66WVE1M16EBLL", "外部 PSRAM", 0x200000, "RX 外部总线 · 07000000–071FFFFF", "RAM"),
     "parallel": Part(
         "IC27 · IS29GL256", "并行 NOR", 0x2000000, "RX · 05000000–05FFFFFF · PG4 选页", "缓冲编程", "界面资源与字库"
@@ -40,6 +40,7 @@ class Chip:
     data: bytearray
     path: Path | None = None
     written: int = 0
+    reads: int = 0
 
     # Keep the underlying bytes out of the effective CPU view until the overlay is removed.
     underlay: tuple[int, bytes] | None = None
@@ -68,7 +69,12 @@ class Chip:
         self.data[:start] = data[:start]
         self.data[end:] = data[end:]
 
-    def commit(self, offset: int, data: bytes) -> bool:
+    def record_read(self, size: int) -> None:
+        self.reads += size
+
+    def commit(self, offset: int, data: bytes, *, programmed: int | None = None) -> bool:
+        if programmed is not None and not 0 <= programmed <= len(data):
+            raise ValueError("编程字节数超出提交范围")
         if not 0 <= offset <= len(self.data) - len(data):
             raise ValueError("写入超出芯片容量")
         if self.underlay is not None:
@@ -80,7 +86,7 @@ class Chip:
                 f.seek(offset)
                 f.write(data)
         self.data[offset : offset + len(data)] = data
-        self.written += len(data)
+        self.written += len(data) if programmed is None else programmed
         return True
 
 

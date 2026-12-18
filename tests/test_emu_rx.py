@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT))
 from emu import HookManager, MemoryBus, RxCpu
 from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from emu.core.memory import MemoryErrorTrap
+from emu.core.storage import Mounts
 from emu.hardware.board.keypad import KS1_BIT
 from emu.hardware.board.rtc import CalendarClock
 from emu.runtime.images import DeviceImages
@@ -65,7 +66,7 @@ class TestEmulatorCLI(unittest.TestCase):
     def test_cpython_starts_without_warmup(self):
         from emu import ui_server
 
-        device = DeviceImages(rom=b"rom", ext=b"flash", dsp=b"dsp")
+        device = DeviceImages(mounts=Mounts(outputs={"rx-code": Path("rx-code.bin")}))
         with (
             patch.object(ui_server, "sys") as runtime,
             patch.object(ui_server, "open_directory", return_value=device),
@@ -75,15 +76,19 @@ class TestEmulatorCLI(unittest.TestCase):
         ):
             runtime.implementation.name = "cpython"
             ui_server.main(["--no-browser", "--dir", "device"])
-        session.assert_called_once_with(b"rom", b"flash", eeprom=b"", dsp_rom=b"dsp", snapshot=None, sd_image=None, nor_path=None, mounts=device.mounts)
+        session.assert_called_once_with(b"", b"", eeprom=b"", snapshot=None, sd_image=None, mounts=device.mounts)
         session.return_value.handle_action.assert_not_called()
 
     def test_pypy_warmup_uses_disposable_session(self):
         from emu import ui_server
 
         warm, live = Mock(), Mock()
-        device = DeviceImages(rom=b"rom", ext=b"flash", dsp=b"dsp", eeprom=b"abc",
-                              eeprom_path=Path("test.bin"), nor_path=Path("test.bin.nor.bin"))
+        mounts = Mounts(
+            inputs={"sub-code": Path("sub-code.bin")},
+            outputs={"rx-code": Path("rx-code.bin")},
+            overrides={"spi": (Path("dsp.bin"), 0x40000)},
+        )
+        device = DeviceImages(mounts=mounts, eeprom=b"abc", eeprom_path=Path("test.bin"))
         with (
             patch.object(ui_server, "sys") as runtime,
             patch.dict(sys.modules, {"pypyjit": Mock()}),
@@ -95,9 +100,10 @@ class TestEmulatorCLI(unittest.TestCase):
         ):
             runtime.implementation.name = "pypy"
             ui_server.main(["--no-browser", "--eeprom", "test.bin", "--dir", "device"])
+        read_only = Mounts(inputs={**mounts.inputs, **mounts.outputs}, overrides=mounts.overrides)
         self.assertEqual(session.call_args_list, [
-            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp"),
-            call(b"rom", b"flash", eeprom=b"abc", dsp_rom=b"dsp", snapshot=None, sd_image=None, nor_path=Path("test.bin.nor.bin"), mounts=device.mounts),
+            call(b"", b"", eeprom=b"abc", mounts=read_only),
+            call(b"", b"", eeprom=b"abc", snapshot=None, sd_image=None, mounts=mounts),
         ])
         self.assertNotIn("eeprom_path", vars(warm))
         self.assertEqual(live.eeprom_path, Path("test.bin"))
@@ -995,6 +1001,19 @@ class TestRxDecodeFixes(unittest.TestCase):
         cpu.step()
         self.assertEqual(cpu.r[2], 0x92)
         self.assertEqual(mem.read_u32(0x10FF), 0xAB345678)
+
+    def test_divu_zero_quotient_and_overflow(self):
+        for code in ("fc2731", "fd749100", "06a10931 02"):
+            with self.subTest(code=code):
+                cpu, mem = self._cpu(bytes.fromhex(code))
+                cpu.r[1] = 0x5A018C00
+                cpu.r[3] = 0x1000 if code.startswith("06") else 0
+                mem.write_u32(0x1008, 0)
+                cpu.psw = PSW_C | PSW_S
+                cpu.step()
+                self.assertEqual(cpu.r[1], 0)
+                self.assertEqual(cpu.psw, PSW_C | PSW_S | PSW_O)
+                self.assertEqual(cpu.pc, mem.ROM_BASE + len(bytes.fromhex(code)))
 
     def test_extended_alu_dispatch(self):
         for op, name, expected in [
