@@ -12,9 +12,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from . import bitmaps, menu_tiles
 from . import catalog as catalog_tool
 from . import dat as core
-from . import menu_tiles
 from . import text as firmware_text
 from .display.layout import TEXT_BUDGET
 from .progress import Progress
@@ -520,6 +520,22 @@ def write_review_list(out: Path, catalog: dict, build_report: dict) -> Path:
              "日文列是固件日文显示分支的原文（CP932），中文列是本轮译文，状态列说明写回结果。"
              "「保留原文」包含未收录的数字/方位/格式模板等条目。", ""]
 
+    if build_report.get("bitmap_texts"):
+        lines += ["## component4 位图文字", "",
+                  "[全部位图对照](bitmaps/index.html) · [仅看改动](bitmaps/changes.png)", "", "| 图像 ID | 英文 | 原文 | 译文 |",
+                  "|---|---|---|---|"]
+        for group in build_report["bitmap_texts"].values():
+            lines.append(table_row(", ".join(map(str, group["ids"])), group["en"],
+                                   group["jp"], group["zh"] or "保留原图"))
+        lines += ["", "![其他位图标签，左原图右构建结果](bitmap_labels.png)", ""]
+    if build_report.get("menu_tiles"):
+        lines += ["## 九宫格位图标签（component4）", "",
+                  "每行对应一个图标。下表列出标签图像 ID。", "",
+                  "| 标签 | 浅色 | 浅色选中 | 深色 | 深色选中 |", "|---|---:|---:|---:|---:|"]
+        for tile in build_report["menu_tiles"]:
+            lines.append(table_row(tile["label"], *tile["ids"]))
+        lines += ["", "![主菜单位图核对](menu_tiles.png)", ""]
+
     lines += [f"## 页面标题与入口标签（{len(catalog['pages'])} 页）", "",
               "| # | 类型 | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|---|"]
     for page in catalog["pages"]:
@@ -568,6 +584,8 @@ def verify(out: Path) -> dict:
     menu_font = fonts[0]
 
     failures, over_budget, rows = [], [], []
+    if hashlib.sha256(component4).hexdigest() != build_report["component4_sha256"]["after"]:
+        failures.append({"offset": "component4", "reason": "字形或位图资源回读哈希不符"})
     language = build_report.get("language_tables")
     if language:
         original = int(language["original"], 16)
@@ -654,7 +672,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     dat_sha256 = stock["input_sha256"]
     component1_sha256 = stock["components"][0]["decoded_sha256"]
     progress.stage("提取并核对原厂文案清单")
-    catalog = catalog_tool.build_catalog(component1, dat, dat_sha256)
+    catalog = catalog_tool.build_catalog(component1, dat, dat_sha256, component4=component4)
     if catalog_path is not None:
         check_catalog(catalog_path, catalog, dat)
     elif dat.resolve() == ROOT / catalog_tool.STOCK_DAT:
@@ -665,9 +683,12 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     overrides = collect_shared_targets(catalog, translations)
     overrides.update(load_pointer_overrides(words, catalog))
     patched_c1 = bytearray(component1)
-    labels = json.loads(words.read_text(encoding="utf-8")).get("display_language")
+    word_data = json.loads(words.read_text(encoding="utf-8"))
+    labels = word_data.get("display_language")
     language = split_display_language(patched_c1, catalog, labels, overrides) if labels is not None else None
-    render_tiles = words.resolve() == ROOT / "wordlists/zh_cn_menu.json"
+    bitmap_labels = menu_tiles.translations(catalog, word_data)
+    tiles = [bitmap_labels.get(str(i)) for i in range(347, 357)]
+    render_tiles = any(tiles)
     if catalog_path is None:
         generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
@@ -675,7 +696,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     texts = sorted({value[1] if isinstance(value, tuple) else value for value in translations.values()}
                    | {record["zh"] for record in overrides.values() if record["zh"]})
     if render_tiles:
-        texts.extend(label for label in menu_tiles.LABELS if label)
+        texts.extend(label for label in tiles if label)
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
 
     fonts = [font for font in core.read_fonts(component1, component4)
@@ -689,7 +710,11 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
     progress.stage("写入译文、菜单资源与组件文件")
     if render_tiles:
-        patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
+        patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping, tiles)
+    if bitmap_labels:
+        patched_c4 = menu_tiles.render_badges(patched_c4, catalog, bitmap_labels,
+                                              ROOT / "assets/fonts/NotoSansSC-Regular.otf")
+    changed_images = bitmaps.changed_ids(component4, patched_c4, catalog, bitmap_labels)
     ptr_words = pointer_table_words(catalog)
     alloc_start = C1_ALLOC_START + (16 if language else 0)
     ov_written, ov_skipped = apply_pointer_overrides(patched_c1, overrides, mapping, alloc_start)
@@ -747,11 +772,28 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
         "component4_sha256": {
             "before": hashlib.sha256(component4).hexdigest(),
             "after": hashlib.sha256(patched_c4).hexdigest()},
+        "changed_bitmap_ids": changed_images,
         "english_branch_untouched": english_untouched,
         "language_tables": language,
         "written_entries": written,
         "skipped_entries": skipped,
     }
+
+    if render_tiles:
+        report["menu_tiles"] = [
+            {"label": label or catalog["bitmap_texts"][str(347 + i)]["jp"], "redrawn": bool(label),
+             "ids": catalog["bitmap_texts"][str(347 + i)]["ids"]}
+            for i, label in enumerate(tiles)
+        ]
+        menu_tiles.review_image(patched_c4).save(out / "menu_tiles.png")
+    progress.line("  导出全部位图原图、译图与逐图对照")
+    bitmaps.export_review(component4, patched_c4, catalog, changed_images, out / "bitmaps")
+    menu_tiles.badge_review(component4, patched_c4, catalog).save(out / "bitmap_labels.png")
+    report["bitmap_texts"] = {
+        key: dict(group, zh=bitmap_labels.get(key)) for key, group in catalog["bitmap_texts"].items()
+    }
+    progress.line(f"  位图标签 · 重绘 {len(bitmap_labels)} 组，共 "
+                  f"{sum(len(report['bitmap_texts'][k]['ids']) for k in bitmap_labels)} 张")
 
     if pack:
         progress.stage("装包并回读 DAT")
