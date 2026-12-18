@@ -296,6 +296,8 @@ class EmuSession:
         # path.  AudioSink advances the DMA source pointer at the SSI frame
         # rate, captures 16-bit stereo PCM, and reports transmit underflow.
         self.audio = AudioSink(self.mem, timers=self.timers, icu=self.icu)
+        if hasattr(self.dsp, "attach_audio"):
+            self.dsp.attach_audio(self.audio)
 
         self._active_key: str | None = None
         self._pressed_key: str | None = None

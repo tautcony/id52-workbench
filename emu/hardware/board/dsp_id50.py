@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from emu.hardware.board.ambe import AMBE_FRAME_BYTES, AMBE_FRAME_MS, Ambe2400Decoder
 from emu.hardware.board.dsp import DspDevice
 from emu.hardware.onchip.gpio import PORTJ
 
@@ -83,10 +84,17 @@ class DspProtocol(DspDevice):
         *,
         expected_size: int = 0x30000,
         backup_offset: int = 0x2FFEE,
+        ambe: Ambe2400Decoder | None = None,
     ) -> None:
+        self._ambe = ambe if ambe is not None else Ambe2400Decoder()
+        self._audio: Any = None
         super().__init__(
             rom, expected_size=expected_size, backup_offset=backup_offset
         )
+
+    def attach_audio(self, audio: Any) -> None:
+        """Connect the host AudioSink so decoded AMBE-2400 PCM is mixed out."""
+        self._audio = audio
 
     def diagnostics(self) -> dict[str, Any]:
         info = super().diagnostics()
@@ -100,6 +108,8 @@ class DspProtocol(DspDevice):
             "speech_frames": self._speech_frames,
             "speech_words": self._speech_words,
             "speech_playing": self._speech_playing,
+            "ambe_decoder": self._ambe.library_path,
+            "ambe_frames_decoded": self._ambe.frames_decoded,
         })
         return info
 
@@ -113,6 +123,9 @@ class DspProtocol(DspDevice):
         self._speech_words = 0
         self._speech_playing = False
         self._speech_tail_ms = 0
+        self._ambe.reset()
+        if self._audio is not None:
+            self._audio.clear_dsp_samples()
 
     def _drive_pins(self) -> None:
         super()._drive_pins()
@@ -162,8 +175,16 @@ class DspProtocol(DspDevice):
             if not self._speech_playing:
                 self._speech_playing = True
                 self._speech_words += 1
+                self._ambe.reset()
                 self._enqueue_status()
-            self._speech_tail_ms = ID50_SPEECH_TAIL_MS
+            payload = frame[2:-1]
+            if self._ambe.available and len(payload) == AMBE_FRAME_BYTES:
+                samples = self._ambe.decode_frame(payload)
+                if self._audio is not None and samples:
+                    self._audio.push_dsp_samples(samples)
+                self._speech_tail_ms += AMBE_FRAME_MS
+            else:
+                self._speech_tail_ms = ID50_SPEECH_TAIL_MS
             return
         if command == 0x01:
             self._enqueue_status()
@@ -205,4 +226,7 @@ class DspProtocol(DspDevice):
         self._speech_words = int(data.get("speech_words", 0))
         self._speech_playing = bool(data.get("speech_playing", False))
         self._speech_tail_ms = int(data.get("speech_tail_ms", 0))
+        self._ambe.reset()
+        if self._audio is not None:
+            self._audio.clear_dsp_samples()
         super().restore(data)
