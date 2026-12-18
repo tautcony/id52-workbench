@@ -32,6 +32,72 @@ class HoldTests(unittest.TestCase):
         with patch.object(self.stream, "messages", return_value=messages):
             self.stream.serve(Mock(), ws or self.ws)
 
+    def test_deep_standby_stops_at_rtc_and_input_boundaries(self):
+        s = self.session
+        del s._run_steps
+        s._enter_deep_standby()
+        s.rtc.epoch_ms = 125
+        s.rtc._last_second = -1
+        s._encoder_events.append((300, 0, 1))
+        s._key_events.append((1200, "MENU"))
+        steps, seq = s.cpu.steps, s.seq
+        with patch.object(s.rtc, "advance", wraps=s.rtc.advance) as advance:
+            s._advance_ticks(1200)
+            self.assertEqual([c.args[0] for c in advance.call_args_list], [125, 300, 301, 1125, 1200])
+        self.assertEqual(s.rtc.seconds(), 1)
+        self.assertEqual(s.icu.ir[64], 1)
+        self.assertEqual(s.mem.current_tick, 1200)
+        self.assertEqual(s.cpu.steps, steps)
+        self.assertEqual(s.seq, seq + 1200)
+        self.assertFalse(s._encoder_events)
+        self.assertIsNone(s._active_key)
+        s._advance_ticks(1)
+        self.assertEqual(s._active_key, "MENU")
+        s._deep_wake_pending = True
+        self.assertEqual(s.standby_idle_ticks(100), 0)
+
+    @patch("emu.server.stream.time.monotonic_ns", return_value=0)
+    def test_powered_off_dispatch_and_input_timestamp(self, now):
+        s = self.session
+        stream = self.stream
+        s.cpu.waiting = True
+        stream.driver = self.ws
+        stream._start_clock()
+        with patch.object(s, "backlight_on", return_value=False):
+            self.assertEqual(stream._dispatch(), 0.050)
+            now.return_value = 50_000_000
+            stream._dispatch()
+            self.assertEqual(s.ticks, 50)
+            self.assertEqual(s._run_steps.call_count, 50)
+            now.return_value = 67_000_000
+            self.send({"type": "key_hold", "key": "PWR"})
+            self.assertEqual(s._hold_start, 67)
+            self.assertEqual(stream._dispatch(), 0.005)
+            now.return_value = 72_000_000
+            stream._dispatch()
+            self.assertEqual(s._active_key, "PWR")
+
+    @patch("emu.server.stream.time.monotonic_ns", return_value=0)
+    def test_background_input_interrupts_idle_wait(self, now):
+        stream = self.stream
+        s = self.session
+        s._enter_deep_standby()
+        stream.driver = threading.current_thread()
+        stream._start_clock()
+
+        def enqueue(delay):
+            self.assertEqual(delay, 0.050)
+            now.return_value = 18_000_000
+            with s.lock:
+                stream.remote_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+                self.assertTrue(stream._driver_wake.is_set())
+                self.assertEqual(s._encoder_events[0][0], 18)
+                stream.remote_action({"type": "pause"})
+
+        with patch.object(stream._driver_wake, "wait", side_effect=enqueue) as wait:
+            stream._drive(s.snapshot_epoch)
+        wait.assert_called_once()
+
     def test_fast_taps_preserve_minimum_and_release_gap(self):
         self.send({"type": "run"}, {"type": "key_hold", "key": "MENU"},
                   {"type": "key_release"}, {"type": "key_hold", "key": "MAIN"})

@@ -131,6 +131,14 @@ MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
 | **FrameCommitter / WebSocket** | [stream.py](../emu/server/stream.py) | `FrameCommitter` 以客户机时间 `15 ticks` 稳定窗口（最长等待 `150 ticks`）防撕裂提交帧，通过 WebSocket 二进制帧（`0x01` 原始画面、`0x04` zlib 压缩整帧、`0x02` PCM 音频、`0x03` Flush）实时推流至前端。`FrameEncoder` 对标准 320×280 RGB565 帧做整帧压缩，实测待机/菜单/音量帧从 179,200 字节降至 6,740 / 27,240 / 8,382 字节（约 3.8%–15.2%）；不可压缩或非标准帧回退 `0x01`，前端解压后仍走原有整帧绘制路径。不支持 `DecompressionStream` 的客户端可用 `?frames=raw` 退回原始帧。 |
 | **ICF 编解码** | [icf.py](../emu/utils/icf.py) | 在 `.icf` 配置文件与 256 KiB EEPROM 线性镜像间双向转换，空缺字节以 `0xFF` 填充并在导出时重算 `#CD` 校验字段。 |
 
+### 关机后的实时调度
+
+实时运行时，普通 `WAIT` 且背光关闭，或进入深待机时，驱动把空闲批次从 5 ms 延长到最多 50 ms。输入队列和 RTC 秒边界限制批次长度，最小调度单位仍为 5 ms。WebSocket 驱动可被本连接的消息唤醒，后台线程可被控制请求唤醒。输入入队前先按已过去的时间推进空闲批次，避免把按键时间回填到批次开头。同一会话的其他连接无法直接打断驱动连接的 `select`，最多等当前批次结束。状态广播仍为每 0.5 秒一次。
+
+普通 `WAIT` 保留每毫秒的定时器、中断和外设处理。深待机无唤醒请求时，直接推进到下一次输入、RTC 秒边界或预算末尾，保留 tick 和 seq 计数，CPU 步数不变。到期输入先作用于硬件，再检查唤醒。
+
+用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_build_127_power_off_and_wake tests.test_emu_stream.HoldTests` 验证。1.27 原厂测试镜像、ICF EEPROM，启动 6500 ticks，按住 PWR 1500 ticks，松开后再走 12000 ticks，观测到普通 `WAIT`（PC `0xFFF04E5A`）。深待机边界由独立单测构造。
+
 ---
 
 ## 三、多版本固件基线与取证索引
