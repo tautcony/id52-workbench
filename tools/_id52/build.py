@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import struct
@@ -16,6 +17,7 @@ from . import dat as core
 from . import menu_tiles
 from . import text as firmware_text
 from .display.layout import TEXT_BUDGET
+from .progress import Progress
 
 TARGET_FONTS = (0, 3, 4)         # 菜单正文所用字体；三套共用同一组外字码位
 C1_ALLOC_START = 0x18FDCC         # component1 末段 0xFF 空洞起点
@@ -109,16 +111,6 @@ def collect_targets(catalog: dict,
     return targets
 
 
-def stock_codes(chars, fonts, component4):
-    """仅复用三套字体都有字形且能原样解码的汉字。"""
-    result = {}
-    for char in chars:
-        code = core.encode_sjis(char)
-        if code and all(firmware_text.zh_descriptor_pointer(f, component4, code) for f in fonts):
-            result[char] = code
-    return result
-
-
 def pointer_index(component1: bytes | bytearray) -> dict[int, list[int]]:
     index = {}
     for i, (value,) in enumerate(struct.iter_unpack(">I", component1[:len(component1) // 4 * 4])):
@@ -146,9 +138,16 @@ def pointer_table_words(catalog: dict) -> set[int]:
             words.add(int(slot, 16))
     for qm in catalog.get("quick_menus", ()):
         words.update({int(qm["en_slot"], 16), int(qm["jp_slot"], 16)})
+    for dialog in catalog.get("dialogs", ()):
+        for lang in ("en", "jp"):
+            words.update(int(slot, 16) for slot, offset in dialog[lang].items() if offset)
     for ui in catalog.get("ui_strings", ()):
         for ptr in ui.get("pointer_offsets", (ui["pointer_offset"],)):
             words.add(int(ptr, 16))
+    for item in catalog.get("ascii_strings", ()):
+        if item.get("category") == "single_lang_ui":
+            for ptr in item.get("pointer_offsets", (item["pointer_offset"],)):
+                words.add(int(ptr, 16))
     return words
 
 
@@ -226,6 +225,38 @@ def load_pointer_overrides(path: Path, catalog: dict) -> dict[int, dict]:
             "zh": value["zh"],
         }
     return overrides
+
+
+def split_display_language(component1: bytearray, catalog: dict, labels: dict,
+                           overrides: dict[int, dict]) -> dict:
+    """复制四个语言选项，仅重定向显示设置，不改变语言枚举或默认值。"""
+    if not isinstance(labels, dict) or not all(isinstance(labels.get(k), str) and labels[k]
+                                               for k in ("en", "zh")):
+        raise BuildError("display_language 必须指定 en 和 zh 两个标签")
+    names = ("SPEECH Language", "Display Language", "System Language")
+    items = {item["en"]: item for item in catalog["items"] if item["en"] in names}
+    if set(items) != set(names):
+        raise BuildError("未识别三项语言设置")
+    table = int(items["Display Language"]["option_table"], 16)
+    slots = {name: int(items[name]["record_offset"], 16) + 0x14 for name in names}
+    if any(catalog_tool.pointer_at(component1, ptr) != table for ptr in slots.values()):
+        raise BuildError("语言选项表不一致")
+    for i, expected in enumerate(("English", "Japanese", "英語", "日本語")):
+        ptr = table + 4 * i
+        off = catalog_tool.pointer_at(component1, ptr)
+        if off is None or catalog_tool.read_cstr(component1, off) != expected.encode("cp932") or ptr in overrides:
+            raise BuildError(f"语言选项槽位 {ptr:#x} 原文不符或存在冲突覆盖")
+    dest = C1_ALLOC_START
+    if component1[dest:dest + 16] != b"\xff" * 16:
+        raise BuildError("显示语言选项表分配区非空")
+    component1[dest:dest + 16] = component1[table:table + 16]
+    struct.pack_into(">I", component1, slots["Display Language"], core.COMPONENT1_BASE + dest)
+    for delta, key, original in ((4, "en", "Japanese"), (12, "zh", "日本語")):
+        ptr = dest + delta
+        overrides[ptr] = {"pointer_offset": ptr, "source": "Display Language " + key,
+                          "jp": original, "zh": labels[key]}
+    return {"original": hex(table), "display": hex(dest),
+            "slots": {name: hex(ptr) for name, ptr in slots.items()}}
 
 
 def apply_pointer_overrides(component1: bytearray, overrides: dict[int, dict],
@@ -373,23 +404,107 @@ def apply_patches(component1: bytearray, targets: dict[int, dict],
     return written, skipped
 
 
-def write_review_list(out: Path, catalog: dict, translations: dict[str, str | tuple[str, str]],
-                      build_report: dict) -> Path:
-    """生成人工复核用的《文案清单》：原文 + 译文 + 处理状态。"""
-    written = {int(entry["offset"], 16) for entry in build_report["written_entries"]}
-    skipped = {int(entry["offset"], 16): entry["skip"]
-               for entry in build_report["skipped_entries"]}
-    shared = {int(slot["text_offset"], 16) for slots in catalog["japanese_texts"].values()
-              for slot in slots if slot["shared_with_english"]}
+def write_reference_review(out: Path, catalog: dict, report: dict) -> Path:
+    """逐物理槽位复核写入结果。重定位优先于原址写入，空译文也是有效结果。"""
+    refs = catalog["text_references"]
+    direct, redirected = {}, {}
+    for entry in report["written_entries"]:
+        if "pointer_offset" in entry:
+            redirected[entry["pointer_offset"]] = entry
+        else:
+            direct[entry["offset"]] = entry
+    skipped = {e.get("pointer_offset", e["offset"]): e["skip"] for e in report["skipped_entries"]}
 
-    def status(offset: int, jp: str) -> str:
-        if offset in skipped:
-            return "跳过：" + skipped[offset]
-        if offset in shared:
-            return "保留原文（英文分支共用该字符串）"
-        if offset in written:
-            return "已写入"
-        return "保留原文（未收录）" if jp not in translations else "保留原文"
+    def effective(slot, offset):
+        if slot in redirected:
+            return redirected[slot]["zh"]
+        return direct[offset]["zh"] if offset in direct else refs[offset]["text"]
+
+    contexts = {}
+    for dialog in catalog["dialogs"]:
+        groups = {}
+        for lang in ("en", "jp"):
+            fields = sorted(dialog[lang].items(), key=lambda pair: int(pair[0], 16))
+            groups[lang] = fields
+        en = " ".join(refs[o]["text"] for _, o in groups["en"][:6] if refs[o]["text"])
+        jp = "".join(refs[o]["text"] for _, o in groups["jp"][:6])
+        zh = "".join(effective(p, o) for p, o in groups["jp"][:6])
+        for fields in groups.values():
+            for i, (slot, _) in enumerate(fields):
+                role = f"line_{i + 1}" if i < 6 else f"button_{i - 5}"
+                contexts[slot] = (dialog["offset"], role, en, jp, zh)
+
+    categories = {item["offset"]: item["category"] for item in catalog["ascii_strings"]}
+    sections = {}
+    for slots in catalog["japanese_texts"].values():
+        for item in slots:
+            for ptr in item.get("pointer_offsets", [item["pointer_offset"]]):
+                sections[ptr] = item["where"]
+    for page in catalog["pages"]:
+        for field, ptr in page["slots"].items():
+            sections[ptr] = f"page[{page['index']}].{field}"
+    for quick in catalog["quick_menus"]:
+        for lang in ("en", "jp"):
+            sections[quick[lang + "_slot"]] = f"quick[{quick['jp_slot']}]"
+    for item in catalog["items"]:
+        for lang in ("en", "jp"):
+            for ptr in item.get(lang + "_slots", [item[lang + "_slot"]]):
+                sections[ptr] = f"item[{item['index']}]"
+            secondary = item.get(lang + "_secondary")
+            if secondary:
+                sections[secondary["slot"]] = f"item[{item['index']}].secondary"
+    for option in catalog["options"]:
+        for ptr, table in option.get("slot_tables", {option["slot"]: option["table"]}).items():
+            sections[ptr] = f"option[{table}]"
+    path = out / "references.csv"
+    with path.open("w", encoding="utf-8-sig", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(("text_offset", "pointer_offset", "section", "category", "lang", "original",
+                         "slot_bytes", "pointer_count", "shared_with_english", "zh", "effective",
+                         "status", "dialog", "role", "context_en", "context_jp", "context_zh"))
+        for offset, ref in refs.items():
+            if not ref["text"]:
+                continue
+            for lang in ("en", "jp", "candidate"):
+                for slot in ref.get(lang, ()):
+                    context = contexts.get(slot, ("",) * 5)
+                    section = "dialog" if slot in contexts else sections.get(slot, "ascii_strings" if offset in categories else "candidate")
+                    change = redirected.get(slot, direct.get(offset))
+                    status = "重定位" if slot in redirected else "原址写入" if change else "保留"
+                    writer.writerow((offset, slot, section, categories.get(offset, ""), lang,
+                                     ref["text"], ref["slot_bytes"], ref["pointer_count"],
+                                     bool(ref.get("en") and ref.get("jp")), change["zh"] if change else "",
+                                     effective(slot, offset), skipped.get(slot, skipped.get(offset, status)),
+                                     *context))
+        if language := report.get("language_tables"):
+            for delta in (4, 12):
+                ptr = hex(int(language["display"], 16) + delta)
+                entry = redirected[ptr]
+                writer.writerow((entry["offset"], ptr, "Display Language", "option",
+                                 "en" if delta == 4 else "jp", entry["jp"], entry["size"], 1,
+                                 False, entry["zh"], entry["zh"], "独立选项表", "", "", "", "", ""))
+    return path
+
+
+def write_review_list(out: Path, catalog: dict, build_report: dict) -> Path:
+    """生成人工复核用的《文案清单》：原文 + 译文 + 处理状态。"""
+    entries = build_report["written_entries"] + build_report["skipped_entries"]
+    direct = {entry["offset"]: entry for entry in entries if "pointer_offset" not in entry}
+    redirected = {entry["pointer_offset"]: entry for entry in entries if "pointer_offset" in entry}
+
+    def result(offset, pointers):
+        values = []
+        for ptr in pointers:
+            entry = redirected.get(ptr, direct.get(hex(offset)))
+            if not entry:
+                values.append(("", "保留原文"))
+            elif "skip" in entry:
+                values.append((entry["zh"], "跳过：" + entry["skip"]))
+            else:
+                values.append((entry["zh"], "重定位" if ptr in redirected else "已写入"))
+        if len(set(values)) > 1:
+            return "", "各引用不同，见 references.csv"
+        return values[0]
 
     def table_row(*cells: object) -> str:
         escaped = [str(cell).replace("|", r"\|") if cell is not None else "" for cell in cells]
@@ -412,7 +527,7 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str | tu
             jp = page[f"jp_{field}"]
             offset = int(page["offsets"][f"jp_{field}"], 16)
             lines.append(table_row(page["index"], label, address(offset), page[f"en_{field}"], jp,
-                                   translations.get(jp, ""), status(offset, jp)))
+                                   *result(offset, [page["slots"][f"jp_{field}"]])))
 
     lines += ["", f"## 设置项标签（{len(catalog['items'])} 条）", "",
               "| # | 文本地址 | 英文 | 日文原文 | 中文 | 状态 |", "|---:|---|---|---|---|---|"]
@@ -420,7 +535,7 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str | tu
         jp = item["jp"]
         offset = int(item["jp_offset"], 16)
         lines.append(table_row(item["index"], address(offset), item["en"], jp,
-                               translations.get(jp, ""), status(offset, jp)))
+                               *result(offset, item.get("jp_slots", [item["jp_slot"]]))))
 
     options = [option for option in catalog["options"] if option["lang"] == "jp"]
     lines += ["", f"## 选项字符串（{len(options)} 个文本槽）", "",
@@ -428,13 +543,13 @@ def write_review_list(out: Path, catalog: dict, translations: dict[str, str | tu
     for option in options:
         jp = option["text"]
         offset = int(option["offset"], 16)
-        lines.append(table_row(address(offset), jp, translations.get(jp, ""), status(offset, jp)))
+        lines.append(table_row(address(offset), jp, *result(offset, option.get("slots", [option["slot"]]))))
 
     lines += ["", "## 独立菜单与弹窗", "", "| 地址 | 原文 | 译文 | 状态 |", "|---|---|---|---|"]
     for entry in build_report["written_entries"] + build_report["skipped_entries"]:
-        if "ui" in entry["refs"]:
+        if entry.get("relocated") or any(ref in ("ui", "dialog", "single_lang_ui") or ref.endswith(".secondary") for ref in entry["refs"]):
             offset = int(entry["offset"], 16)
-            lines.append(table_row(address(offset), entry["jp"], entry["zh"], status(offset, entry["jp"])))
+            lines.append(table_row(address(offset), entry["jp"], entry["zh"], entry.get("skip", "重定位" if entry.get("relocated") else "已写入")))
 
     path = out / "wordlist.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -453,12 +568,30 @@ def verify(out: Path) -> dict:
     menu_font = fonts[0]
 
     failures, over_budget, rows = [], [], []
+    language = build_report.get("language_tables")
+    if language:
+        original = int(language["original"], 16)
+        display = int(language["display"], 16)
+        for name, slot in language["slots"].items():
+            expected = display if name == "Display Language" else original
+            if catalog_tool.pointer_at(component1, int(slot, 16)) != expected:
+                failures.append({"offset": slot, "reason": name + " 选项表指针错误"})
+        for delta in (0, 8):
+            if catalog_tool.pointer_at(component1, display + delta) != catalog_tool.pointer_at(component1, original + delta):
+                failures.append({"offset": hex(display + delta), "reason": "英语选项指针错误"})
     injected = set(mapping.values())
     for entry in build_report["written_entries"]:
         offset = int(entry["offset"], 16)
+        if "pointer_offset" in entry:
+            slot = int(entry["pointer_offset"], 16)
+            if catalog_tool.pointer_at(component1, slot) != offset:
+                failures.append({"offset": entry["offset"], "pointer_offset": entry["pointer_offset"],
+                                 "reason": "重定位指针回读不符"})
         span = entry["size"]
         raw = component1[offset:offset + span]
         encoded = raw.split(b"\0")[0]
+        if "length_offset" in entry and component1[int(entry["length_offset"], 16)] != len(encoded):
+            failures.append({"offset": entry["offset"], "reason": "静噪标签长度不符"})
         decoded = firmware_text.decode_text(encoded, mapping)
         run = firmware_text.run_text(encoded, menu_font, component4)
         # 原厂码位可以没有字形描述符，零宽空格就是一例。
@@ -505,7 +638,9 @@ def check_catalog(path: Path, generated: dict, dat: Path) -> None:
 
 
 def build(dat: Path, components: Path | None, catalog_path: Path | None, words: Path,
-          out: Path, pack: bool) -> dict:
+          out: Path, pack: bool, *, progress: Progress | None = None) -> dict:
+    progress = progress or Progress()
+    progress.stage(f"解包原厂固件 {dat.name}")
     raw = core.read_source(dat)
     pairs, stock = core.unpack(raw)
     images = dict(pairs)
@@ -518,21 +653,26 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     component4 = images["component4.bin"]
     dat_sha256 = stock["input_sha256"]
     component1_sha256 = stock["components"][0]["decoded_sha256"]
+    progress.stage("提取并核对原厂文案清单")
     catalog = catalog_tool.build_catalog(component1, dat, dat_sha256)
     if catalog_path is not None:
         check_catalog(catalog_path, catalog, dat)
     elif dat.resolve() == ROOT / catalog_tool.STOCK_DAT:
         check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
+    progress.stage(f"匹配译文与指针引用 {words.name}")
     translations = load_translations(words)
     targets = collect_targets(catalog, translations)
     overrides = collect_shared_targets(catalog, translations)
     overrides.update(load_pointer_overrides(words, catalog))
+    patched_c1 = bytearray(component1)
+    labels = json.loads(words.read_text(encoding="utf-8")).get("display_language")
+    language = split_display_language(patched_c1, catalog, labels, overrides) if labels is not None else None
     render_tiles = words.resolve() == ROOT / "wordlists/zh_cn_menu.json"
     if catalog_path is None:
         generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
-    texts = sorted({record["zh"] for record in targets.values()}
+    texts = sorted({value[1] if isinstance(value, tuple) else value for value in translations.values()}
                    | {record["zh"] for record in overrides.values() if record["zh"]})
     if render_tiles:
         texts.extend(label for label in menu_tiles.LABELS if label)
@@ -542,20 +682,27 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
              if font["index"] in TARGET_FONTS]
     if len(fonts) != len(TARGET_FONTS):
         raise BuildError("字库目录里找不到字体 0/3/4")
-    stock_mapping = stock_codes(hanzi, fonts, component4)
-    injected = sorted(set(hanzi) - stock_mapping.keys())
-    patched_c4, glyphs = firmware_text.inject(injected, fonts, component4,
-                                      str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"))
+    progress.stage(f"重绘 {len(hanzi)} 个汉字 · {len(fonts)} 套字体")
+    patched_c4, glyphs = firmware_text.inject(
+        hanzi, fonts, component4, str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"), redraw_hanzi=True,
+        progress=progress.count if progress.enabled else None)
     mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
-
-    glyphs["stock_mapping"] = {c: hex(code) for c, code in stock_mapping.items()}
-    mapping.update(stock_mapping)
+    progress.stage("写入译文、菜单资源与组件文件")
     if render_tiles:
         patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
-    patched_c1 = bytearray(component1)
     ptr_words = pointer_table_words(catalog)
-    ov_written, ov_skipped = apply_pointer_overrides(patched_c1, overrides, mapping)
+    alloc_start = C1_ALLOC_START + (16 if language else 0)
+    ov_written, ov_skipped = apply_pointer_overrides(patched_c1, overrides, mapping, alloc_start)
+    if language and any(int(row["pointer_offset"], 16) < alloc_start and
+                        int(row["pointer_offset"], 16) >= C1_ALLOC_START for row in ov_skipped):
+        raise BuildError("无法写入显示语言标签")
     written, skipped = apply_patches(patched_c1, targets, mapping, ptr_words)
+    lengths = {item["offset"]: item["length_offset"] for item in catalog["ascii_strings"]
+               if "length_offset" in item}
+    for entry in written:
+        if entry["offset"] in lengths:
+            entry["length_offset"] = lengths[entry["offset"]]
+            patched_c1[int(entry["length_offset"], 16)] = entry["bytes_written"] - 1
     written = ov_written + written
     skipped = ov_skipped + skipped
 
@@ -601,25 +748,30 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
             "before": hashlib.sha256(component4).hexdigest(),
             "after": hashlib.sha256(patched_c4).hexdigest()},
         "english_branch_untouched": english_untouched,
+        "language_tables": language,
         "written_entries": written,
         "skipped_entries": skipped,
     }
 
     if pack:
+        progress.stage("装包并回读 DAT")
         dat_out = out / "52E127-zh-full-verify-only.dat"
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/id52.py"), "pack", "--base", str(dat),
-             "--src", str(pack_input), "--out", str(dat_out), "--prefer", "bin"],
-            capture_output=True, text=True)
+             "--src", str(pack_input), "--out", str(dat_out), "--prefer", "bin",
+             *(["--progress"] if progress.enabled else [])],
+            stdout=subprocess.PIPE, stderr=None if progress.enabled else subprocess.PIPE, text=True)
         report["pack"] = {"command": result.args, "returncode": result.returncode,
-                          "stdout": result.stdout, "stderr": result.stderr,
+                          "stdout": result.stdout, "stderr": result.stderr or "",
                           "output": str(dat_out) if result.returncode == 0 else None}
         if result.returncode != 0:
-            raise BuildError(f"装包失败：\n{result.stdout}\n{result.stderr}")
+            raise BuildError(f"装包失败：\n{result.stdout}\n{result.stderr or ''}")
 
+    progress.stage("生成构建报告与审校清单")
     (out / "build.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
                                     encoding="utf-8")
-    print(f"译文复核清单：{write_review_list(out, catalog, translations, report)}")
+    print(f"引用复核清单：{write_reference_review(out, catalog, report)}")
+    print(f"译文复核清单：{write_review_list(out, catalog, report)}")
     return report
 
 
@@ -651,16 +803,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--no-pack", action="store_true", help="只生成组件，不装包")
     parser.add_argument("--verify", action="store_true", help="构建后回读校验")
+    parser.add_argument("--no-progress", action="store_true", help="关闭进度输出，保留构建摘要")
     args = parser.parse_args(argv)
+    progress = Progress(not args.no_progress, 6 + int(not args.no_pack) + int(args.verify))
 
     try:
         report = build(args.dat, args.components, args.catalog, args.words,
-                       args.out, not args.no_pack)
-    except (BuildError, FileNotFoundError, json.JSONDecodeError) as error:
+                       args.out, not args.no_pack, progress=progress)
+        if args.verify:
+            progress.stage(f"校验 {report['written']:,} 条译文、字形与宽度")
+            check = verify(args.out)
+    except (BuildError, OSError, ValueError) as error:
+        progress.finish(f"构建失败（第 {progress.index} 步）")
         parser.error(str(error))
     print_summary(report)
     if args.verify:
-        check = verify(args.out)
         print("\n回读校验：")
         print(f"  检查条目 : {check['checked']} 条")
         print(f"  文本不符 : {len(check['failures'])} 条")
@@ -672,5 +829,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"    {failure}")
         for entry in check["over_budget"]:
             print(f"    超宽 {entry['zh']!r} {entry['advance_px']}px")
-        return 0 if not check["failures"] else 1
+        if check["failures"]:
+            progress.finish("回读校验失败")
+            return 1
+    progress.finish("构建完成")
     return 0

@@ -11,9 +11,46 @@ from emu import ui_server
 from emu.core.storage import PARTS
 from tests.runtime_fixture import write_runtime
 from tools._id52 import cli as firmware
+from tools._id52.progress import Progress
 
 
 class CommandTests(unittest.TestCase):
+    def test_build_progress_for_terminal_and_log(self):
+        for tty in (True, False):
+            stream = io.StringIO()
+            with self.subTest(tty=tty), redirect_stderr(stream), patch.object(stream, "isatty", return_value=tty):
+                progress = Progress(True, 1)
+                progress.stage("测试")
+                for done in range(101):
+                    progress.count("压缩", done, 100)
+                progress.finish("完成")
+                output = stream.getvalue()
+                self.assertIn("[1/1]", output)
+                self.assertIn("100%  100/100", output)
+                self.assertEqual("\r" in output, tty)
+                if not tty:
+                    self.assertEqual(output.count("压缩"), 5)
+
+    def test_build_failure_and_quiet_mode(self):
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
+            for flag in ([], ["--no-progress"]):
+                stream = io.StringIO()
+                with redirect_stderr(stream), self.assertRaises(SystemExit):
+                    firmware.main(["build", "--dat", str(Path(tmp) / "missing.dat"), "--no-pack", *flag])
+                self.assertEqual("[1/6]" in stream.getvalue(), not flag)
+                self.assertIn("missing.dat", stream.getvalue())
+                self.assertNotIn("构建完成", stream.getvalue())
+
+    def test_compression_progress_tracks_input_without_changing_bytes(self):
+        data = bytes(range(256)) * 600
+        counts = []
+        encoded = firmware.dat.lzss_compress(data, progress=lambda done, total: counts.append((done, total)))
+        self.assertEqual(encoded, firmware.dat.lzss_compress(data))
+        self.assertEqual(counts[0], (0, len(data)))
+        self.assertEqual(counts[-1], (len(data), len(data)))
+        self.assertGreater(len(counts), 2)
+        self.assertEqual(counts, sorted(counts))
+
     def test_top_level_help_groups_commands_without_changing_routing(self):
         output = io.StringIO()
         with redirect_stdout(output):
