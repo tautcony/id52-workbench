@@ -21,7 +21,7 @@ from emu.core.storage import PARTS, Mounts
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
-from emu.hardware.board.keypad import ALL_KEY_NAMES, KeypadMatrix
+from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
@@ -260,11 +260,11 @@ class EmuSession:
             self.subcpu.install(self.gpio)
             if previous is not None:
                 self.subcpu.set_power(**previous.power_state(), notify=False)
-            self.keypad = KeypadMatrix()
-            self.keypad.install(self.gpio, self.subcpu)
         else:
             self.subcpu = None
-            self.keypad = None
+        self.keypad = self.model.create_keypad()
+        if self.keypad is not None:
+            self.keypad.install(self.gpio, self.subcpu)
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
         self.eeprom_dev.split_paths = {k:p for k,p in self.mounts.outputs.items() if k in ("ic31","ic32")}
         self.eeprom_dev.install(self.gpio)

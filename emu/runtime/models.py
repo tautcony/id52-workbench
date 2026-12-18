@@ -7,6 +7,9 @@ from typing import Any, Callable
 
 from emu.hardware.board.dsp_id50 import DspProtocol, seed_id50_flash
 from emu.hardware.board.dsp_id52 import DspSerial
+from emu.hardware.board.keypad import KeypadDevice
+from emu.hardware.board.keypad_id50 import KeypadId50
+from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.mono_lcd import MonoLcdController
 from emu.hardware.onchip.gpio import PORT3, PORTC, PORTG
@@ -26,6 +29,7 @@ class BoardModel:
     gpio_pulls: tuple[tuple[int, int, bool], ...] = ()
     lcd_kind: str = "st7796s"
     dsp_kind: str = "id52-sci1"
+    keypad_kind: str = "none"
     dsp_flash_seed: Callable[[bytearray], None] | None = None
 
     def create_lcd(self) -> Any:
@@ -35,6 +39,16 @@ class BoardModel:
         if self.lcd_kind == "id50-mono":
             return MonoLcdController()
         raise ValueError(f"未知 LCD 类型：{self.lcd_kind!r}")
+
+    def create_keypad(self) -> KeypadDevice | None:
+        """Instantiate the keypad configured for this model."""
+        if self.keypad_kind == "none":
+            return None
+        if self.keypad_kind == "id52":
+            return KeypadMatrix()
+        if self.keypad_kind == "id50":
+            return KeypadId50()
+        raise ValueError(f"未知键盘类型：{self.keypad_kind!r}")
 
     def create_dsp(self, rom: bytes = b"") -> Any:
         """Instantiate the DSP link configured for this model."""
@@ -66,6 +80,7 @@ ID52_MODEL = BoardModel(
     gpio_pulls=((PORT3, 0xFF, True), (PORTC, 0x03, True), (PORTG, 0xEF, True)),
     lcd_kind="st7796s",
     dsp_kind="id52-sci1",
+    keypad_kind="id52",
 )
 
 ID50_MODEL = BoardModel(
@@ -81,6 +96,7 @@ ID50_MODEL = BoardModel(
     has_gps=False,
     lcd_kind="id50-mono",
     dsp_kind="id50-sci1",
+    keypad_kind="id50",
     dsp_flash_seed=seed_id50_flash,
 )
 

@@ -325,11 +325,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "rx_byte_idx": int(subcpu._rx_byte_idx),
             "rx_bit_idx": int(subcpu._rx_bit_idx),
         },
-        "keypad": None if keypad is None else {
-            "pressed_keys": sorted(keypad.pressed_keys),
-            "shift_reg": int(keypad._shift_reg),
-            "latched_rows": int(keypad._latched_rows),
-        },
+        "keypad": None if keypad is None else keypad.snapshot(),
         "eeprom_dev": {
             "writes": int(eeprom_dev.writes),
             "state": eeprom_dev._state.name,
@@ -775,14 +771,12 @@ def apply_snapshot(
         subcpu._rx_byte_idx = int(sub_d["rx_byte_idx"])
         subcpu._rx_bit_idx = int(sub_d["rx_bit_idx"])
 
-    # Apply KeypadMatrix.
+    # Apply the model-specific keypad state.
     keypad = session.keypad
     if keypad is not None and kp_d is not None:
-        keypad.pressed_keys = {str(k) for k in kp_d["pressed_keys"]}
+        keypad.restore(kp_d)
         if subcpu is not None:
             subcpu.ptt_pressed = "PTT" in keypad.pressed_keys
-        keypad._shift_reg = int(kp_d["shift_reg"])
-        keypad._latched_rows = int(kp_d["latched_rows"])
 
     # Apply Eeprom24xxDevice.
     eeprom_dev = session.eeprom_dev
