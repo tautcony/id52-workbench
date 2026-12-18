@@ -1,8 +1,7 @@
 import unittest
 
 from emu.core.memory import MemoryBus
-from emu.hardware.board.dsp import SCI1_BASE, SCI1_RXI, DspSerial
-from emu.hardware.board.dsp import DSP_VERSION_OFFSET_PRIMARY
+from emu.hardware.board.dsp import DSP_VERSION_OFFSET_PRIMARY, SCI1_BASE, SCI1_RXI, DspSerial
 from emu.hardware.onchip.gpio import GPIO_BASE, GpioController
 from emu.hardware.onchip.icu import Icu
 

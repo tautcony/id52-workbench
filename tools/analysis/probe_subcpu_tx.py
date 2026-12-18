@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from collections.abc import Callable
 
+from emu.runtime.session import EmuSession
 from tools.analysis.paths import DEFAULT_EEPROM
 from tools.analysis.probe_hw import create_session
 
@@ -39,7 +41,7 @@ def main() -> None:
     args = ap.parse_args()
     session = create_session(args.fw, args.eeprom, args.boot_ticks)
     state = session.save_snapshot()
-    runs = {"idle": None}
+    runs: dict[str, Callable[[EmuSession], None] | None] = {"idle": None}
     for k in args.keys.split(","):
         runs[k] = lambda s, k=k: s.begin_hold({"key": k})
     base = None

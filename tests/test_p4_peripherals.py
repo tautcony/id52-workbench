@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from emu.core.memory import MemoryBus
+from emu.hardware.board.dsp import DSP_VERSION_OFFSET_BACKUP, DSP_VERSION_OFFSET_PRIMARY, extract_dsp_version
 from emu.hardware.board.keypad import (
     PIN_CK,
     PIN_DATA,
@@ -17,7 +18,6 @@ from emu.hardware.board.keypad import (
     SUBTXD_BIT,
     KeypadMatrix,
 )
-from emu.hardware.board.dsp import DSP_VERSION_OFFSET_BACKUP, DSP_VERSION_OFFSET_PRIMARY, extract_dsp_version
 from emu.hardware.board.spiflash import (
     SCIFA10_FRDR,
     SCIFA10_FSR,
