@@ -41,7 +41,7 @@ class CommandTests(unittest.TestCase):
 
     def test_preview_opens_comparison_without_running_verification(self):
         with (
-            TemporaryDirectory() as tmp,
+            TemporaryDirectory(prefix="id52-test-") as tmp,
             patch.object(firmware.preview, "__file__", str(Path(tmp) / "tools/_id52/preview.py")),
             patch.object(firmware.preview.subprocess, "Popen") as process,
             patch.object(firmware.preview.webbrowser, "open") as show,
@@ -68,7 +68,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("render-glyphs", output.getvalue())
 
     def test_icf_conversion_and_storage_modes(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             root = Path(tmp)
             raw, clone, restored = root / "a.bin", root / "a.icf", root / "b.bin"
             image = b"abc" + b"\xff" * (0x40000 - 4) + b"x"
@@ -141,7 +141,7 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(raw.read_bytes(), b"aZc" + image[3:])
 
     def test_disasm_reads_rom(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             rom = Path(tmp) / "rom.bin"
             rom.write_bytes(bytes.fromhex("00000002"))
             output = io.StringIO()
@@ -151,7 +151,7 @@ class CommandTests(unittest.TestCase):
             self.assertIn("RTS", output.getvalue())
 
     def test_emu_backend_uses_existing_spec_without_preparation(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             flash = Path(tmp) / "flash.bin"
             flash.write_bytes(b"flash")
             with patch("tools._id52.research.glyphs.render_frame", return_value=2) as render:

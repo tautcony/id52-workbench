@@ -58,7 +58,7 @@ RX64M / RX71M ICU 采用如下寻址规则：
 ```sh
 uv run --locked --isolated --python pypy3.11 python - <<'PY'
 from tools.analysis.probe_hw import create_session
-s = create_session("127", "52_eeprom.bin", 6500)
+s = create_session("127", "build/tests/fixtures/eeprom.bin", 6500)
 i, read = s.icu, s.mem.read_u32
 for v in range(256):
     if i.is_enabled(v) or i.is_pending(v) or i.delivered[v]:

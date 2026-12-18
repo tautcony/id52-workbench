@@ -18,10 +18,10 @@ from unittest.mock import Mock, patch
 from wsproto import events
 
 from emu.runtime.session import EmuSession
-from tests.runtime_fixture import write_runtime
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
 from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
 from emu.ui_server import make_handler
+from tests.runtime_fixture import write_runtime
 
 
 def _make_rom(loop_insn: bytes = b"\x00\x00\x00\x00") -> bytes:
@@ -167,7 +167,7 @@ class SnapshotTests(unittest.TestCase):
         session.audio.dmac0.source = 0x00004000
         session.audio.dmac0.enabled = True
 
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             snap_path = Path(tmp) / "test.id52snap"
             raw = session.save_snapshot(snap_path)
             self.assertTrue(snap_path.is_file())
@@ -338,7 +338,7 @@ class SnapshotTests(unittest.TestCase):
     def test_cli_snapshot_flag_skips_cold_boot(self):
         from emu import ui_server
 
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             root = Path(tmp)
             snap_path = root / "booted.id52snap"
             write_runtime(root)

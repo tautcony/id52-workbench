@@ -9,7 +9,7 @@ from tests.test_snapshot import _make_rom
 
 class PictureNorTests(unittest.TestCase):
     def test_program_reset_restore_and_erase(self):
-        with TemporaryDirectory() as directory:
+        with TemporaryDirectory(prefix="id52-test-") as directory:
             path = Path(directory) / "eeprom.bin.nor.bin"
             flash = b"\xff" * END
             session = EmuSession(_make_rom(), flash, nor_path=path)

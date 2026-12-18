@@ -41,7 +41,7 @@ class ChipStorageTests(unittest.TestCase):
         self.assertEqual(session.cpu.pc, 0xFFE00002)
 
     def test_faci_modes_writeback_fetch_and_snapshot(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             root = Path(directory)
             paths = {k: root / k for k in ("rx-code", "rx-data")}
             session = self.make(Mounts(outputs=paths))
@@ -151,7 +151,7 @@ class ChipStorageTests(unittest.TestCase):
         self.assertEqual(spi.data[0x40000], 0x55)
 
     def test_mounts_and_ram(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             p = Path(directory) / "ram"
             p.write_bytes(b"A" * 0x200000)
             s = self.make(Mounts(inputs={"sram": p}))
@@ -160,7 +160,7 @@ class ChipStorageTests(unittest.TestCase):
             self.assertEqual({r["id"]: r for r in storage_map(s)}["sram"]["size"], 0x200000)
 
     def test_eeprom_physical_views(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             a, b = Path(directory) / "a", Path(directory) / "b"
             a.write_bytes(b"A" * 0x20000)
             b.write_bytes(b"B" * 0x20000)

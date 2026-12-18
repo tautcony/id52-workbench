@@ -8,21 +8,23 @@ import sys
 import unittest
 from pathlib import Path
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from _id52 import dat as core  # noqa: E402
 from _id52 import preview as zh  # noqa: E402
 
-COMPONENTS = ROOT / "build" / "127"
-OLD_MAP = ROOT / "build" / "zh" / "glyphs.json"
+COMPONENTS = FIXTURES / "127"
+OLD_MAP = FIXTURES / "zh" / "glyphs.json"
 FONT = ROOT / "assets" / "fonts" / "NotoSansSC-Regular.otf"
 HAVE_INPUTS = (COMPONENTS / "component1.bin").exists() and OLD_MAP.exists()
 HAVE_PILLOW = importlib.util.find_spec("PIL") is not None
 
 
 @unittest.skipUnless(HAVE_INPUTS and HAVE_PILLOW,
-                     "requires build/127, build/zh mapping, and Pillow")
+                     "requires build/tests/fixtures/127, build/tests/fixtures/zh mapping, and Pillow")
 class Font0InjectionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -189,7 +189,7 @@ class SdhiTests(unittest.TestCase):
         rom = bytearray(b"\xff" * 0x200000)
         rom[0x1FFFFC:0x200000] = (0xFFE00000).to_bytes(4, "big")
         img = make_fat32_image(34 * 1024 * 1024, files={b"README  TXT": b"id52"})
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             sd_file = Path(tmp) / "sd.img"
             sd_file.write_bytes(img)
             with patch.object(EmuSession, "_run_steps"):

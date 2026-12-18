@@ -827,6 +827,9 @@ def run_preview(*, verify: bool = False, show: bool = True) -> int:
         run(*cli, "preview", "regress", "--patched-dir", "build/zh/pack_input")
         run(*cli, "pack", "--base", "52E127.dat", "--src", "build/zh/pack_input",
             "--out", "build/zh/52E127-zh-proto-verify-only.dat")
+        run(sys.executable, "-m", "tools.analysis.prepare_fixtures",
+            "--pcode-frame", "build/p1_render/text.bin",
+            *(["--inventory", str(SCREENSHOT.parent)] if SCREENSHOT.is_file() else []))
         run(sys.executable, "-m", "unittest", "discover", "-s", "tests")
         emit(f"单页复现完成：{output}")
     return 0

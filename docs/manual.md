@@ -3,6 +3,15 @@
 对象：ICOM **ID-52E** 官方固件 `52E127.dat`（v1.27）。
 本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](vm-architecture.md)。现有修改包仅供离线回读，不用于实机安装。
 
+在仓库根目录用 `uv run --locked id52` 运行工具。静态分析使用 `id52 unpack` 生成的组件目录（如 `build/127/`）。需要保存固件升级、EEPROM 或开机图修改时，另建[运行目录](hardware/storage.md)：
+
+```sh
+uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
+./emu.sh --dir build/radio
+```
+
+第一条仅在初始化新目录时执行。以后直接执行第二条。挂载外部 SD 镜像时，固件会写回该文件，实验请使用副本。
+
 ## 1. 输入与基准数据
 
 ```
@@ -120,10 +129,10 @@ ID-52 的 `.dat` 不是可执行文件，而是一个「四组件容器」。全
 # 在仓库根目录执行
 
 # 看头部（诊断用）
-uv run --locked python tools/id52.py dat info 52E127.dat
+uv run --locked id52 dat info 52E127.dat
 
 # ★ 拆包：产出 ELF + 裸镜像 + JSON
-uv run --locked python tools/id52.py unpack 52E127.dat build/127
+uv run --locked id52 unpack 52E127.dat build/127
 ```
 
 `info` 命令输出：
@@ -181,8 +190,8 @@ LOAD  0x001000 0xffe00000 0xffe00000 0x200000 0x200000 RWE
 主控镜像的原始字节是**大端数据、指令按字交换存放**。分析环境的 RX 模块在 12.0 版里「大端取指变换」初始化失效（解出 `?? E2h`），因此默认把镜像按 4 字节整体翻转、以**小端** ELF 输出，载入后即可得到正确指令：
 
 ```bash
-uv run --locked python tools/id52.py unpack 52E127.dat build/127                  # 默认 le-swapped，分析环境直接可用
-uv run --locked python tools/id52.py unpack 52E127.dat build/127_be --rx-mode be   # 原始字节，字符串可读但指令解码失效
+uv run --locked id52 unpack 52E127.dat build/127                  # 默认 le-swapped，分析环境直接可用
+uv run --locked id52 unpack 52E127.dat build/127_be --rx-mode be   # 原始字节，字符串可读但指令解码失效
 ```
 
 ELF 的 `.id52.meta` 节记录了 `rx_word_swap` 标志，**打包时会自动翻回来**，所以两种形态都不会破坏往返一致性。做字符串/字库改写请直接改 `component1.bin`（未翻转，文本可读）。
@@ -223,7 +232,7 @@ prev     = plain[i]        # 逐字节前推
 
 ```bash
 # 基本用法：改好的东西放在 src 目录，基准包提供头部与未改动组件
-uv run --locked python tools/id52.py pack --base 52E127.dat --src build/127 --out out/52E127mod.dat
+uv run --locked id52 pack --base 52E127.dat --src build/127 --out out/52E127mod.dat
 ```
 
 实际输出（模拟改了一处字符串）：
@@ -255,7 +264,7 @@ component4: 未改   来源=component4.bin   机器=raw  翻转=False 无差异
 实测「完全不改动」的往返：
 
 ```
-uv run --locked python tools/id52.py pack --base 52E127.dat --src build/127 --out build/scratch/rt.dat
+uv run --locked id52 pack --base 52E127.dat --src build/127 --out build/scratch/rt.dat
 → 8875891 字节，SHA-256 = e89a917d…67c9ce
 → 回读 : 通过    结论 : 未做任何改动，输出与官方原包逐字节相同
 ```
@@ -320,7 +329,7 @@ struct >BBBB HHHH III
 
 ### 6.3 实测：汉字本来就能显示
 
-`uv run --locked python tools/id52.py dat glyphs build/127 --font 3 --text "日中设電" --ascii`
+`uv run --locked id52 dat glyphs build/127 --font 3 --text "日中设電" --ascii`
 
 `日` `中` `電` 在 Font 3 中均能正确渲染为 16×16 点阵。缺失的简体字需另行映射。
 
@@ -341,7 +350,7 @@ GB2312 汉字 6763 个
 
 ### 6.5 补字验证
 
-运行 `uv run --locked python -m unittest discover -s tests` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
+先按[测试说明](../README.md#进阶验证与测试)准备独立输入，再运行 `uv run --locked python -m unittest discover -s tests` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
 
 ## 7. 字符串表定位（汉化落点）
 
@@ -443,7 +452,7 @@ JAVA_HOME=... analyzeHeadless build/ghidra_proj id52-c2 -import build/127/compon
 注意：`component1.elf` 里 ASCII 字符串呈「每 4 字节倒序」（翻转形态的副作用）。读字符串请用**未翻转**的 `component1.bin`：
 
 ```bash
-uv run --locked python tools/id52.py dat strings build/127/component1.bin --filter "display" --limit 10
+uv run --locked id52 dat strings build/127/component1.bin --filter "display" --limit 10
 ```
 
 ### 8.5 用 PCode 解释器执行固件代码（不靠重画猜渲染）
@@ -481,7 +490,7 @@ analyzeHeadless \
 #   参数： <ramp> <输出> "off,w,h,stride,top,x[;...]"
 
 # ④ 帧缓冲转图
-uv run --locked python tools/id52.py frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
+uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 ```
 
 `PcodeRunLine.java` 的调用约定（本轮实测）：
@@ -542,10 +551,10 @@ uv run --locked id52 text render-lines
 ## 附录 A：命令帮助
 
 ```sh
-uv run --locked python tools/id52.py --help
-uv run --locked python tools/id52.py unpack --help
-uv run --locked python tools/id52.py pack --help
-uv run --locked python tools/id52.py dat --help
+uv run --locked id52 --help
+uv run --locked id52 unpack --help
+uv run --locked id52 pack --help
+uv run --locked id52 dat --help
 ```
 
 `unpack` 同时提取 ELF 和裸组件。只需裸组件时可用 `dat unpack`。一般用 `pack` 装包，支持明确选择 ELF 或裸组件。容器往返验证和原厂字库查询放在 `dat` 下。

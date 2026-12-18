@@ -42,6 +42,6 @@ Code Flash、Data Flash、IC27 和 IC20 的面板统计统一取自 `Chip.reads`
 
 升级计数实测（1.22 → 1.23）：设备初始化清单对应 52E122.dat，升级后从 `/api/storage/rx-code` 导出的高 2 MiB 等于 1.23 component1。IC27 第 0 页与 1.22、1.23、1.25、1.26、1.27 的 component4 均逐字节相同。可在已有解包目录运行 `for v in 122 123 125 126 127; do cmp build/122/component4.bin "build/$v/component4.bin"; done`。此次 IC27 已写 0 B 与资源未变化一致，无法据此确定固件按版本还是内容决定更新，也不能排除未提交的总线命令。
 
-[RX64M/RX71M Flash 接口手册](https://www.renesas.com/en/document/mah/rx64m-group-rx71m-group-flash-memory-users-manual-hardware-interface-rev121) 的第 3 至 5 章给出 FACI 命令地址、寄存器和访问单位。模型同步处理 FWEPROR、FENTRYR、FSADDR、编程、块擦除、Data Flash 空白检查及部分状态。未完整模拟 FCU 固件装载、配置区、锁定位、忙时序、中断、掉电恢复或端到端升级。两页容量不构成双固件切换的证据。
+[RX64M/RX71M Flash 接口手册](https://www.renesas.com/en/document/mah/rx64m-group-rx71m-group-flash-memory-users-manual-hardware-interface-rev121) 的第 3 至 5 章给出 FACI 命令地址、寄存器和访问单位。模型同步处理 FWEPROR、FENTRYR、FSADDR、编程、块擦除、Data Flash 空白检查及部分状态。未完整模拟 FCU 固件装载、配置区、锁定位、忙时序、中断、掉电恢复。上述升级实测仅覆盖 1.22 → 1.23，其他升级组合及中断后的恢复仍待验证。两页容量不构成双固件切换的证据。
 
 快照保存挂载的芯片、命令状态和 RAM。恢复快照本身不会回写宿主镜像，后续提交的擦写才会更新相应文件区间。整卡镜像仍由外部文件提供。回归用空白 EEPROM 或测试自行构造的数据，手工调试的活动 BIN 不参与自动化测试。

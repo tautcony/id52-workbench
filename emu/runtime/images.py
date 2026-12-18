@@ -47,7 +47,7 @@ class DeviceImages:
 
 
 def open_directory(
-    root: Path, *, rom: Path | None = None, dsp: Path | None = None, ext: Path | None = None,
+    root: Path, *, read_only: bool = False, rom: Path | None = None, dsp: Path | None = None, ext: Path | None = None,
     eeprom: Path | None = None, icf: Path | None = None, sd: Path | None = None,
 ) -> DeviceImages:
     if not root.is_dir():
@@ -94,7 +94,7 @@ def open_directory(
         mounts.sources["eeprom"] = icf.name
         sources.append(icf)
     elif eeprom:
-        result.eeprom = read_eeprom(eeprom, writable=True)
+        result.eeprom = read_eeprom(eeprom, writable=not read_only)
         result.eeprom_path = eeprom
         mounts.sources["eeprom"] = eeprom.name
     sources.extend(mounts.inputs.values())
@@ -108,7 +108,11 @@ def open_directory(
         sources.append(path)
     if sd:
         validate_sd(sd)
-        with sd.open("r+b") as source:
+        with sd.open("rb" if read_only else "r+b") as source:
             result.sd_image = bytearray(source.read())
         result.sd_path = sd
+    if read_only:
+        mounts.inputs.update(mounts.outputs)
+        mounts.outputs.clear()
+        result.eeprom_path = result.sd_path = None
     return result

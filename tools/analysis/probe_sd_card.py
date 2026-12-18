@@ -1,14 +1,14 @@
-"""Trace 1.27 SD cache writers and verify CMD8 response handling."""
+"""Trace 1.27 SD cache writers and verify CMD8 with synthetic register responses."""
 import argparse
 from collections import Counter
-from pathlib import Path
 from unittest.mock import patch
 
 from emu.core.memory import MemoryBus
 from emu.runtime.session import KEY_RELEASE_TICKS
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES
 from tools.analysis.probe_hw import create_session
 
-OUT = Path("build/127/sd-status")
+OUT = PROBES / "127/sd-status"
 WATCH = (0x4F9CB, 0x4F9CC, 0x4FAD3, 0x7087F24, 0x3F4BF, 0xFF8943)
 
 
@@ -68,7 +68,7 @@ class TraceBus(MemoryBus):
 
 
 def baseline():
-    s = create_session("127", "52_eeprom.bin", 6500)
+    s = create_session("127", str(DEFAULT_EEPROM), 6500)
     mem = s.mem
     assert isinstance(mem, TraceBus)
 
@@ -82,8 +82,9 @@ def baseline():
         (OUT / f"{mem.phase}.png").write_bytes(s.render_png())
 
     mem.phase = "ready"
-    for key, ticks in [("MENU", 450), ("ENT", 600), ("UP", 450), ("ENT", 600)] + [("DOWN", 400)] * 5:
-        press(key, ticks)
+    # Fresh ICF starts on VOICE, then DUP/TONE in SET.
+    for key in ["MENU", "DOWN", "DOWN", "RIGHT", "RIGHT", "ENT"] + ["DOWN"] * 13 + ["ENT"] + ["DOWN"] * 5:
+        press(key, 500)
     sample()
     state = s.save_snapshot()
     for phase in ("idle", "ent"):
@@ -129,8 +130,20 @@ class CommandProbe:
         self.status &= self.cd | (value & 1)
 
 
+class SyntheticTraceBus(TraceBus):
+    """Leave SDHI register slots free for the historical response injection."""
+
+    def bind_register(self, base, width, get, set_=None, **kwargs):
+        if kwargs.get("name", "").startswith("sdhi:"):
+            return
+        super().bind_register(base, width, get, set_, **kwargs)
+
+
 def controller(cd, ready, complete_first=False, response=None):
-    s = create_session("127", "52_eeprom.bin", 0)
+    # This experiment replaces the SDHI register interface. It does not test
+    # the installed controller or card protocol implementation.
+    with patch("emu.runtime.session.MemoryBus", SyntheticTraceBus):
+        s = create_session("127", str(DEFAULT_EEPROM), 0)
     mem = s.mem
     assert isinstance(mem, TraceBus)
     mem.phase = f"cd={cd:#x},ready={ready:#x}"
@@ -141,7 +154,7 @@ def controller(cd, ready, complete_first=False, response=None):
     else:
         mem.bind_register(0x8AC38, 4, lambda: cd)
     mem.bind_register(0x8AC3C, 4, lambda: ready)
-    s._advance_ticks(1500)
+    s._advance_ticks(5500)
     mem.report()
     if probe is not None:
         print(mem.phase, "commands", " ".join(f"{cmd:#x}({arg:#x})" for cmd, arg in probe.commands))
@@ -168,7 +181,7 @@ def verify_cmd8():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--cmd8", action="store_true", help="Only run CMD8 controls through tick 1500")
+    parser.add_argument("--cmd8", action="store_true", help="Only run CMD8 controls through tick 5500")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
     with patch("emu.runtime.session.MemoryBus", TraceBus):

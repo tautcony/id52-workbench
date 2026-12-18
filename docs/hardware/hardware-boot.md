@@ -4,7 +4,7 @@
 
 ## 早启动（代码 Flash 空白检查）
 
-更新包只提供代码 Flash 上半区（`0xFFE00000–0xFFFFFFFF`，2 MiB），低 2 MiB（含 `0xFFDFFFF0–0xFFDFFFFF`）以只读擦除态（`0xFF`）映射。该模型不执行低 Bank 编程，也不改动复位向量、`PC` 或 `SWRR` 的写入行为：
+更新包只提供代码 Flash 上半区（`0xFFE00000–0xFFFFFFFF`，2 MiB）。运行目录保存完整 4 MiB，转换时低 2 MiB 初始填 `0xFF`，FACI 可擦写该区域。以下记录说明空白初值对启动检查的影响，升级后的内容可能改变。见[运行目录与物理存储](storage.md)。
 
 - 复位入口 `0xFFFFE2E9` 调用 `0xFFFFE89F`（`1.22` 与 `1.27` 在 `0xFFFFE873..0xFFFFE902` 字节完全一致），在栈上构造 16 个 `0xFF` 与 `0xFFDFFFF0` 起始的 16 字节逐字节比较；
 - 擦除态全为 `0xFF` 时，经 `0xFFFFE8C4` 正常返回 `0xFFFFE2ED` 继续启动；若返回非 `0xFF`（未映射宽松总线曾返回 `0x00`），固件会将 `0xFFFFF3E0..0xFFFFF794` 复制到 `0x0007D300` 并调用 RAM 例程 `0x0007D348`，最终写 `SWRR`（`0x000800C2 = 0xA501`）触发软件复位。
@@ -38,13 +38,13 @@ ICU 现在优先将匹配请求交给已启用的 DMA 通道。重复传输时 D
 
 ## 复核方式
 
-在仓库根目录运行以下命令。测试直接读取原始 `52_eeprom.bin` 到内存，每个版本独立加载同目录的组件 1、3、4，不回写输入文件。
+在仓库根目录运行以下命令。测试从 `build/tests/fixtures/` 分版本加载组件 1、3、4，使用空白 EEPROM 和固定时钟，检查出厂初始化后的 440.000 MHz 区域。
 
 ```sh
 uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -p 'test_hardware_boot.py'
 ```
 
-五版在 7000 ticks 采样时，去掉顶部 24 行后的 RGB565 SHA-256 前缀均为 `e4d44dc54bbb`，DIAL +2 并再推进至 7550 ticks 后为 `0068e707b3c4`。两次分别显示 146.010 和 146.020 MHz。五版的 SWRR 计数及注册 Hook 数均为零。旧版菜单传输可能跨越多个采样点。诊断中应区分已实现的 ICU.IR[138]（`0x8708A`）等待与未实现 MMIO 轮询。
+历史实验使用当时的 EEPROM 副本。五版在 7000 ticks 采样时，去掉顶部 24 行后的 RGB565 SHA-256 前缀均为 `e4d44dc54bbb`，DIAL +2 并再推进至 7550 ticks 后为 `0068e707b3c4`。两次分别显示 146.010 和 146.020 MHz。五版的 SWRR 计数及注册 Hook 数均为零。旧版菜单传输可能跨越多个采样点。诊断中应区分已实现的 ICU.IR[138]（`0x8708A`）等待与未实现 MMIO 轮询。
 
 ### 1.27 同版本升级的检查、编程和软件复位
 

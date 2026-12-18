@@ -5,16 +5,23 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 import sys
 
 sys.path.insert(0, str(ROOT / "tools"))
 from _id52.research import screenshots as checker  # noqa: E402
 
+SCREENSHOT = FIXTURES / "inventory/basic-ui-001.png"
+MULTIPAGE = FIXTURES / "inventory/ui-002.png"
+PATCHED_C4 = FIXTURES / "zh/component4.patched.bin"
+MAPPING = FIXTURES / "zh/glyphs.json"
+
 
 class FirmwareStringPointerTests(unittest.TestCase):
     def test_official_time_set_source_strings_and_pointers_are_checked(self):
-        c1_path = ROOT / "build/127/component1.bin"
+        c1_path = FIXTURES / "127/component1.bin"
         if not c1_path.is_file():
             self.skipTest(f"firmware source is unavailable: {c1_path}")
         if not checker.REFERENCE.is_file():
@@ -29,18 +36,21 @@ class FirmwareStringPointerTests(unittest.TestCase):
         ])
 
 
-@unittest.skipUnless(checker.SCREENSHOT.is_file(),
+@unittest.skipUnless(SCREENSHOT.is_file(),
                      "official TIME SET screenshot missing; full-screen comparison unverified")
 class OfficialMenuScreenTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        for path in (checker.SCREENSHOT, checker.REFERENCE,
-                     ROOT / "build/127/component1.bin", ROOT / "build/127/component4.bin",
-                     checker.PATCHED_C4, checker.DISPLAY_MAPPING,
-                     checker.MULTIPAGE_SCREENSHOT):
+        for path in (SCREENSHOT, checker.REFERENCE,
+                     FIXTURES / "127/component1.bin", FIXTURES / "127/component4.bin",
+                     PATCHED_C4, MAPPING,
+                     MULTIPAGE):
             if not path.is_file():
                 raise FileNotFoundError(f"required independent screen fixture missing: {path}")
-        cls.report = checker.check_menu_screen()
+        cls.report = checker.check_menu_screen(
+            SCREENSHOT, components=FIXTURES / "127", patched=PATCHED_C4,
+            mapping_path=MAPPING, multipage=MULTIPAGE,
+        )
 
     def test_full_screen_reports_raw_difference_and_independently_verified_pdf_export_match(self):
         self.assertEqual(self.report["validation"]["status"], "pass",
@@ -99,14 +109,14 @@ class OfficialMenuScreenTests(unittest.TestCase):
         self.assertEqual(resources["c1_color"]["source"], "C1 palette")
 
 
-@unittest.skipUnless(checker.MULTIPAGE_SCREENSHOT.is_file(),
+@unittest.skipUnless(MULTIPAGE.is_file(),
                      "official SET (2/3) screenshot missing; scrollbar/chrome comparison unverified")
 class OfficialScrollbarTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        if not checker.MULTIPAGE_SCREENSHOT.is_file():
-            raise FileNotFoundError(checker.MULTIPAGE_SCREENSHOT)
-        cls.comparison = checker.check_scrollbar_screen()
+        if not MULTIPAGE.is_file():
+            raise FileNotFoundError(MULTIPAGE)
+        cls.comparison = checker.check_scrollbar_screen(MULTIPAGE, FIXTURES / "127")
 
     def test_set_two_of_three_scrollbar_matches_official_right_rail(self):
         comparison = self.comparison
@@ -125,7 +135,7 @@ class OfficialScrollbarTests(unittest.TestCase):
             self.assertGreaterEqual(regions[name]["coverage_within_1_rgb"], 0.99, name)
 
     def test_set_two_of_three_shared_chrome_matches_exactly(self):
-        comparison = checker.check_multipage_shared_chrome()
+        comparison = checker.check_multipage_shared_chrome(MULTIPAGE, FIXTURES / "127")
         self.assertEqual(comparison["page_counter"], "2/3")
         self.assertEqual(comparison["selected_row_index_0_based"], 0)
         for name, metrics in comparison["regions"].items():

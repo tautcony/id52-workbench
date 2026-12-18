@@ -19,9 +19,10 @@ from emu.hardware.onchip.icu import (
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.session import EmuSession
+from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_DIR = ROOT / "build"
+BUILD_DIR = FIXTURES
 
 # RX opcodes for tiny bare-metal CPU tests:
 #   NOP  = 0x03
@@ -522,7 +523,7 @@ class SubCpuHandshakeFixture:
 
 @unittest.skipUnless(
     (BUILD_DIR / "122" / "component1.bin").exists(),
-    "build/122/component1.bin not available",
+    "build/tests/fixtures/122/component1.bin not available",
 )
 class SubCpuHandshakeExitTests(unittest.TestCase):
     @classmethod
@@ -596,7 +597,7 @@ class MultiVersionHardwareBootTests(unittest.TestCase):
                 self.assertGreater(session.cpu.steps, 0)
             tested += 1
         if tested == 0:
-            self.skipTest("No firmware build images available under build/")
+            self.skipTest("No firmware build images available under build/tests/fixtures/")
 
 
 if __name__ == "__main__":

@@ -13,9 +13,12 @@ from typing import Any
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
+from emu.core.storage import PARTS
 from emu.hardware.board.keypad import ALL_KEY_NAMES
+from emu.runtime.images import IMAGES, open_directory, require_size
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
+from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES
 
 ROM_BASE = 0xFFE00000
 
@@ -63,14 +66,14 @@ def parse_int_list(text: str) -> list[int]:
 
 
 def rom_path(fw: str) -> Path:
-    return Path("build") / fw / "component1.bin"
+    return FIXTURES / fw / "component1.bin"
 
 
 def create_session(
     fw: str, eeprom_path: str, boot_ticks: int, *, diagnostics: bool = False, sd_image: bytearray | None = None
 ) -> EmuSession:
     """Create and advance an EmuSession to the target boot tick."""
-    base = Path("build") / fw
+    base = FIXTURES / fw
     dsp = base / "component3.bin"
     session = EmuSession(
         (base / "component1.bin").read_bytes(),
@@ -83,6 +86,24 @@ def create_session(
     if boot_ticks > 0:
         session._advance_ticks(boot_ticks)
     return session
+
+
+def create_runtime_session(root: Path, boot_ticks: int, *, diagnostics: bool = False) -> EmuSession:
+    """Boot a runtime directory with all persistent storage kept in memory."""
+    device = open_directory(root, read_only=True)
+    session = EmuSession(
+        b"", b"", eeprom=device.eeprom, sd_image=device.sd_image,
+        mounts=device.mounts, diagnostics=diagnostics,
+    )
+    if boot_ticks > 0:
+        session._advance_ticks(boot_ticks)
+    return session
+
+
+def session_for_args(args: argparse.Namespace, *, diagnostics: bool = False) -> EmuSession:
+    if getattr(args, "runtime_dir", None) is not None:
+        return create_runtime_session(args.runtime_dir, args.boot_ticks, diagnostics=diagnostics)
+    return create_session(args.fw, args.eeprom, args.boot_ticks, diagnostics=diagnostics)
 
 
 def diff_ram(
@@ -154,8 +175,19 @@ def _emit_results(results: list[dict[str, Any]], as_json: bool) -> None:
             print(line)
 
 
+def probe_rom(args: argparse.Namespace, session: EmuSession | None = None) -> bytes:
+    if getattr(args, "runtime_dir", None) is None:
+        return rom_path(args.fw).read_bytes()
+    part = PARTS["rx-code"]
+    if session is not None:
+        return bytes(session.chips["rx-code"].data[part.offset:])
+    path = args.runtime_dir / IMAGES["rx-code"]
+    require_size(path, part.size)
+    return path.read_bytes()[part.offset:]
+
+
 def cmd_find_ref(args: argparse.Namespace) -> None:
-    rom = rom_path(args.fw).read_bytes()
+    rom = probe_rom(args)
     out: dict[str, Any] = {}
     for target_s in args.addrs:
         val = _parse_int(target_s)
@@ -362,7 +394,7 @@ def cmd_press_key(session: EmuSession, args: argparse.Namespace) -> None:
 
 
 def cmd_call_fn(session: EmuSession | None, args: argparse.Namespace) -> None:
-    rom = rom_path(args.fw).read_bytes()
+    rom = probe_rom(args, session)
     mem = MemoryBus(rom)
     if session is not None:
         for addr, size in parse_ram_specs(args.copy):
@@ -384,8 +416,10 @@ def cmd_call_fn(session: EmuSession | None, args: argparse.Namespace) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--fw", default="127", help="Firmware build directory under build/ (default: 127)")
-    common.add_argument("--eeprom", default="52_eeprom.bin", help="EEPROM or ICF path (default: 52_eeprom.bin)")
+    common.add_argument("--fw", default="127", help="Firmware build directory under build/tests/fixtures/ (default: 127)")
+    common.add_argument("--runtime-dir", type=Path, default=argparse.SUPPRESS,
+                        help="Probe a full runtime directory in memory instead of --fw and --eeprom")
+    common.add_argument("--eeprom", default=str(DEFAULT_EEPROM), help="EEPROM or ICF path (default: build/tests/fixtures/eeprom.bin)")
     common.add_argument("--boot-ticks", type=int, default=6500, help="Ticks to advance before probing (default: 6500)")
     common.add_argument("--ram", action="append", default=["0x4BE1E:5", "0x4B24C:3", "0x47665:4"],
                         help="RAM range ADDR:LEN to diff (repeatable)")
@@ -457,12 +491,14 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not hasattr(args, "runtime_dir"):
+        args.runtime_dir = None
     if args.cmd == "peripheral-audit":
         from tools.analysis.peripheral_audit import run_audit
 
         if args.boot_ticks < 0 or args.ticks < 1:
             parser.error("--boot-ticks must be nonnegative and --ticks must be positive")
-        session = create_session(args.fw, args.eeprom, args.boot_ticks, diagnostics=args.include_boot)
+        session = session_for_args(args, diagnostics=args.include_boot)
         run_audit(session, args)
         return 0
     if args.cmd == "find-ref":
@@ -472,7 +508,7 @@ def main(argv: list[str] | None = None) -> int:
         cmd_call_fn(None, args)
         return 0
 
-    session = create_session(args.fw, args.eeprom, args.boot_ticks)
+    session = session_for_args(args)
     if args.cmd == "trace-io":
         cmd_trace_io(session, args)
     elif args.cmd == "trace-pc":

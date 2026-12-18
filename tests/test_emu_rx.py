@@ -9,6 +9,8 @@ from datetime import datetime
 from pathlib import Path
 from unittest.mock import Mock, call, patch
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -549,10 +551,10 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(cpu.r[0], 0x00020000)
 
     def test_menu_pixel_writer_matches_pcode_reference(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
-        spec_path = ROOT / "build/p1_render/spec.txt"
-        ref_path = ROOT / "build/p1_render/text.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        spec_path = FIXTURES / "p1_render/spec.txt"
+        ref_path = FIXTURES / "p1_render/text.bin"
         if not (rom_path.exists() and ext_path.exists() and spec_path.exists() and ref_path.exists()):
             self.skipTest("Menu render build artifacts not present")
 
@@ -568,9 +570,9 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(bytes(fb_le16), ref_path.read_bytes())
 
     def test_menu_glyph_loop_and_decoder_widths(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
-        labels_path = ROOT / "build/p1_loop/labels.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        labels_path = FIXTURES / "p1_loop/labels.bin"
         if not (rom_path.exists() and ext_path.exists() and labels_path.exists()):
             self.skipTest("Menu text loop build artifacts not present")
 
@@ -609,9 +611,9 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(widths, [100, 50, 125, 50, 50, 125, 100])
 
     def test_ui_session_renders_and_handles_actions(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
-        dsp_path = ROOT / "build/127/component3.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        dsp_path = FIXTURES / "127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
         dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
@@ -631,9 +633,9 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.state_dict()["steps"], 60_000)
 
     def test_cold_boot_loads_settings_and_writes_rom_defaults(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
-        dsp_path = ROOT / "build/127/component3.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
+        dsp_path = FIXTURES / "127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
         dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
@@ -651,8 +653,8 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.eeprom[0x3FA80:0x3FDFC], session.rom[0x38D18:0x39094])
 
     def test_cold_boot_reaches_rtos_and_vector29_tick(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
 
@@ -670,7 +672,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertGreater(cpu.steps, 100_000)
 
     def _boot_standby(self):
-        build = ROOT / "build/127"
+        build = FIXTURES / "127"
         paths = (build / "component1.bin", build / "component4.bin",
                  build / "component3.bin")
         if not all(path.is_file() for path in paths):
@@ -809,7 +811,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(img[0x10:0x14], bytes.fromhex("DEADBEEF"))
         self.assertEqual(img[0:4], b"\xff\xff\xff\xff")
 
-        real_icf = ROOT / "52_JPN_250909.icf"
+        real_icf = FIXTURES / "52_JPN_250909.icf"
         if real_icf.exists():
             parsed = parse_icf(real_icf.read_text(encoding="ascii"))
             self.assertEqual(len(parsed), 0x40000)
@@ -820,7 +822,7 @@ class TestRxDisassembler(unittest.TestCase):
     """The disassembler must mirror cpu.py's decoder byte for byte."""
 
     def setUp(self) -> None:
-        rom_path = ROOT / "build/127/component1.bin"
+        rom_path = FIXTURES / "127/component1.bin"
         if not rom_path.exists():
             self.skipTest("Firmware build artifacts not present")
         self.mem = MemoryBus(rom_path.read_bytes())
@@ -863,8 +865,8 @@ class TestRxDisassembler(unittest.TestCase):
         )
 
     def test_lengths_match_executed_stream(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
         if not ext_path.exists():
             self.skipTest("Firmware build artifacts not present")
 
@@ -1763,7 +1765,7 @@ class InterruptVectorTests(unittest.TestCase):
     def test_vector_entries_for_available_builds(self):
         checked = 0
         for version, expected in self.EXPECTED.items():
-            path = ROOT / "build" / str(version) / "component1.bin"
+            path = FIXTURES / str(version) / "component1.bin"
             if not path.is_file():
                 continue
             rom = path.read_bytes()
@@ -1771,7 +1773,7 @@ class InterruptVectorTests(unittest.TestCase):
                 int.from_bytes(rom[0x30 + 4 * n : 0x34 + 4 * n], "big")
                 for n in (64, 138, 139, 144, 164)
             )
-            self.assertEqual(vectors, expected, f"build/{version}")
+            self.assertEqual(vectors, expected, f"build/tests/fixtures/{version}")
             checked += 1
         if not checked:
             self.skipTest("Firmware build artifacts not present")

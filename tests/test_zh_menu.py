@@ -51,7 +51,7 @@ class MenuCatalogTests(unittest.TestCase):
         cls.targets = menu.collect_targets(cls.catalog, cls.translations)
 
     def test_stock_catalog_is_reproducible_and_matches_firmware_pointers(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             generated = Path(directory) / STOCK_CATALOG.name
             cat.write_catalog(generated, self.catalog)
             self.assertEqual(generated.read_bytes(), STOCK_CATALOG.read_bytes())
@@ -68,7 +68,7 @@ class MenuCatalogTests(unittest.TestCase):
     def test_catalog_with_edited_address_is_rejected(self):
         saved = json.loads(STOCK_CATALOG.read_text(encoding="utf-8"))
         saved["japanese_texts"]["ディスプレイ設定"][0]["text_address"] = "0xffe5508d"
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             modified = Path(directory) / STOCK_CATALOG.name
             cat.write_catalog(modified, saved)
             with self.assertRaisesRegex(menu.BuildError, "文案清单不一致"):
@@ -268,7 +268,7 @@ class WordlistFileTests(unittest.TestCase):
             self.assertFalse(has_kana(zh), f"{key} 的译文仍含假名：{zh}")
 
     def test_duplicate_translation_keys_are_rejected(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             words = Path(directory) / WORDS.name
             words.write_text('{"translations":{"オート":"自动","オート":"自适应"}}', encoding="utf-8")
             with self.assertRaisesRegex(menu.BuildError, "重复键"):

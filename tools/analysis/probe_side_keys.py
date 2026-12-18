@@ -1,9 +1,11 @@
 """Compare side keys and ADC levels from the same firmware 1.27 boot."""
-from pathlib import Path
+import argparse
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from emu.runtime.session import EmuSession
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES
+from tools.analysis.probe_hw import create_session
 
 
 def check_ptt(rom: bytes, session: EmuSession) -> int:
@@ -25,14 +27,10 @@ def check_ptt(rom: bytes, session: EmuSession) -> int:
 
 
 def main() -> None:
-    out = Path("build/side-keys")
+    argparse.ArgumentParser(description=__doc__).parse_args()
+    out = PROBES / "127/side-keys"
     out.mkdir(parents=True, exist_ok=True)
-    session = EmuSession(
-        *(Path(f"build/127/component{i}.bin").read_bytes() for i in (1, 4)),
-        dsp_rom=Path("build/127/component3.bin").read_bytes(),
-        eeprom=Path("52_eeprom.bin").read_bytes(),
-    )
-    session._advance_ticks(6500)
+    session = create_session("127", str(DEFAULT_EEPROM), 6500)
     state = session.save_snapshot()
     for case in ("idle", "PTT", "PWR", "SQL", 6, 7):
         session.load_snapshot(state)

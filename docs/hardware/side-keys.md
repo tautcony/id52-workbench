@@ -14,12 +14,13 @@
 
 ## 复现
 
-准备 `build/127/component{1,3,4}.bin` 和根目录的 `52_eeprom.bin`，运行
+运行以下命令，从原厂 DAT 和 ICF 准备独立输入并验证侧键。
 
 ```sh
+uv run --locked python -m tools.analysis.prepare_fixtures
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_side_keys
 ```
 
-冷启动 6500 ticks 后保存快照，每组恢复同一快照，分别在 300 和 1200 ticks 后保存截图到 `build/side-keys/`。日志中六位十六进制数依次为 `0x4BE1E`、`0x4B24D`、`0x47665`。脚本将采样值复制到独立 RX 实例执行诊断函数，同时检查运行中固件的 bit7 和松键复位。
+冷启动 6500 ticks 后保存快照，每组恢复同一快照，分别在 300 和 1200 ticks 后保存截图到 `build/probes/127/side-keys/`。日志中六位十六进制数依次为 `0x4BE1E`、`0x4B24D`、`0x47665`。脚本将采样值复制到独立 RX 实例执行诊断函数，同时检查运行中固件的 bit7 和松键复位。
 
 在 146.010 / 440.000 MHz 双频 VFO 下，PTT 长按主频段显示 8 格。`S12AD0 ch6`（`ARSSI`）和 `ch7`（`BRSSI`）单独设为 `0x600` 时，分别影响上、下频段的条形表，电池图标不变，诊断函数均返回 0。此验证覆盖主 CPU（`IC1`）接收的 PTT 输入，未验证 Sub-CPU（`IC2`）封装引脚或射频输出。

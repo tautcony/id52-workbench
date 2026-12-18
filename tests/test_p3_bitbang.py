@@ -349,7 +349,7 @@ class Eeprom24xxTests(unittest.TestCase):
         self.assertEqual(self._i2c_read(i2c, 0x00002, 1), b"\x56")
 
     def test_aborted_write_before_stop_does_not_mutate_or_persist(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
             path = Path(tmp) / "eeprom.bin"
             path.write_bytes(b"\xff" * EEPROM_SIZE)
             _mem, _gpio, dev, i2c = self._make_eeprom(eeprom_path=path)
@@ -368,7 +368,7 @@ class Eeprom24xxTests(unittest.TestCase):
             self.assertEqual(path.read_bytes()[phys_to_logical(0x00010)], 0xFF)
 
     def test_temp_file_persistence_across_rebuild(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
             path = Path(tmp) / "eeprom.bin"
             path.write_bytes(b"\xff" * EEPROM_SIZE)
             _mem, _gpio, dev1, i2c1 = self._make_eeprom(eeprom_path=path)
