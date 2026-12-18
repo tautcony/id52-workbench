@@ -4,16 +4,19 @@ import json
 import select
 import threading
 import time
+import zlib
 from itertools import chain
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from wsproto import ConnectionType, WSConnection, events
-from wsproto.extensions import Extension, PerMessageDeflate
 from wsproto.utilities import ProtocolError
+
+from emu.hardware.board.lcd import FB_SIZE
 
 FRAME_MARKER = b"\x01"
 AUDIO_MARKER = b"\x02"
 AUDIO_FLUSH_MARKER = b"\x03"
+FRAME_DEFLATE_MARKER = b"\x04"
 
 
 class FrameCommitter:
@@ -42,6 +45,18 @@ class FrameCommitter:
         self.pending = None
         self.displayed = frame
         return frame
+
+
+class FrameEncoder:
+    """Compress complete framebuffers while keeping the render path unchanged."""
+
+    def encode(self, frame: bytes) -> bytes:
+        if len(frame) != FB_SIZE:
+            return FRAME_MARKER + frame
+        compressed = zlib.compress(frame, 6)
+        if len(compressed) < len(frame):
+            return FRAME_DEFLATE_MARKER + compressed
+        return FRAME_MARKER + frame
 
 
 class RealtimePacer:
@@ -182,16 +197,10 @@ class EmulatorStream:
         try:
             headers = [(k.encode(), v.encode("latin1")) for k, v in handler.headers.items()]
             ws.initiate_upgrade_connection(headers, handler.path)
-            request = next(ws.events())
-            extensions: list[Extension] = [PerMessageDeflate()] if (
-                isinstance(request, events.Request)
-                and any(
-                    (ext.startswith("permessage-deflate") if isinstance(ext, str) else ext.name == "permessage-deflate")
-                    for ext in request.extensions
-                )
-            ) else []
-            sock.sendall(ws.send(events.AcceptConnection(extensions=extensions)))
-            self.serve(sock, ws)
+            next(ws.events())
+            sock.sendall(ws.send(events.AcceptConnection()))
+            raw_frames = parse_qs(urlparse(handler.path).query).get("frames") == ["raw"]
+            self.serve(sock, ws, raw_frames=raw_frames)
         except (OSError, ProtocolError):
             return
         finally:
@@ -230,12 +239,13 @@ class EmulatorStream:
                         fragment = ""
             yield None
 
-    def serve(self, sock, ws):
+    def serve(self, sock, ws, *, raw_frames: bool = False):
         session = self.session
         interval = 0.25
         auto = True
         pacer = self.pacer
         frames = FrameCommitter()
+        encoder = None if raw_frames else FrameEncoder()
         last_realtime = None
         last_running = None
         last_seq = None
@@ -330,7 +340,8 @@ class EmulatorStream:
                         next_state = now + self.STATE_INTERVAL
                     reply.update(state=self.state_dict(), running=running)
             if frame is not None:
-                sock.sendall(ws.send(events.BytesMessage(data=FRAME_MARKER + frame)))
+                data = FRAME_MARKER + frame if encoder is None else encoder.encode(frame)
+                sock.sendall(ws.send(events.BytesMessage(data=data)))
             if send_state:
                 sock.sendall(ws.send(events.TextMessage(data=json.dumps(reply))))
             take_audio = getattr(session, "take_audio", None)
