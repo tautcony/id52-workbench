@@ -909,6 +909,5 @@ class MemoryBus:
         # the general data-memory router on this path; RAM, MMIO, and unmapped
         # fetches retain the same handling as read_u8.
         if self.ROM_BASE <= addr < self.rom_end:
-            self.code_chip.record_read(1)
             return self.rom[addr - self.ROM_BASE]
         return self.read_u8(addr)

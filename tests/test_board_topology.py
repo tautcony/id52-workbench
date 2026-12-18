@@ -204,3 +204,49 @@ class BoardTopologyTests(unittest.TestCase):
             self.assertEqual(gps["last_command"], "@GSP")
             self.assertGreater(gps["nmea_sentences"], 0)
             self.assertGreater(gps["rx_bytes"], 0)
+
+    def test_id50_j105_quick_speech_and_interrupt(self):
+        source = Path(__file__).resolve().parents[1] / "50J105.dat"
+        if not source.exists():
+            self.skipTest("缺少 50J105.dat")
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
+            root = Path(tmp) / "radio"
+            create_directory(source, root)
+            s = create_runtime_session(root, 0)
+            s._advance_ticks(6500)
+            self.assertTrue(s.dsp.diagnostics()["ready"])
+            # Long-press QUICK (SPCH) triggers multi-word SCI1 0x12 speech playback.
+            s.begin_hold({"key": "QUICK"})
+            s._advance_ticks(1500)
+            s.end_hold()
+            s._advance_ticks(4500)
+            dsp = s.dsp.diagnostics()
+            self.assertGreaterEqual(dsp["speech_words"], 4)
+            self.assertGreaterEqual(dsp["speech_frames"], 100)
+            self.assertFalse(dsp["speech_playing"])
+            self.assertEqual(s.audio.frames_consumed, 0)
+            for addr in (0x9A21, 0x9A22, 0x9A23, 0x9A24, 0x156DD, 0xD187):
+                self.assertEqual(s.mem.read_u8(addr), 0, f"RAM 0x{addr:X} 未归零")
+
+            # Pressing MENU mid-speech stops playback and redraws the menu.
+            prev_frames = dsp["speech_frames"]
+            s.begin_hold({"key": "QUICK"})
+            s._advance_ticks(1500)
+            s.end_hold()
+            s._advance_ticks(500)
+            mid = s.dsp.diagnostics()
+            self.assertTrue(mid["speech_playing"])
+            self.assertGreater(mid["speech_frames"], prev_frames)
+            mid_words = mid["speech_words"]
+            mid_lcd = s.lcd.generation
+
+            s.begin_hold({"key": "MENU"})
+            s._advance_ticks(200)
+            s.end_hold()
+            s._advance_ticks(1500)
+            after = s.dsp.diagnostics()
+            self.assertFalse(after["speech_playing"])
+            self.assertLessEqual(after["speech_words"] - mid_words, 1)
+            self.assertGreater(s.lcd.generation, mid_lcd)
+            for addr in (0x9A21, 0x9A22, 0x9A23, 0x9A24, 0x156DD, 0xD187):
+                self.assertEqual(s.mem.read_u8(addr), 0, f"中断后 RAM 0x{addr:X} 未归零")

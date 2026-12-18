@@ -1,18 +1,20 @@
 """Common SCI1 DSP device abstraction.
 
-Both radio models attach a TI TMS320C5517 DSP to SCI1. This module owns the
-parts shared by both implementations: firmware version decoding, SCI1 register
-state, RDRF interrupt handling, and the small DspDevice lifecycle contract.
-Model-specific protocol behavior lives in ``dsp_id52.py`` and ``dsp_id50.py``.
+Both radio models attach a TI TMS320C5517 DSP to SCI1 in clock-synchronous
+mode with PORT2.5 (CS#, active low) and PORT3.4 (DSP_REQ, active high). This
+module owns the shared transport, boot-info frame, SCI1 registers, RDRF/ORER
+interrupt handling, and snapshot/restore plumbing. Model-specific protocol and
+GPIO behavior lives in ``dsp_id52.py`` and ``dsp_id50.py``.
 """
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
+from collections import deque
+from typing import Any
 
 from emu.core.memory import MemoryBus
 from emu.hardware.board.spiflash import SPI_FLASH_SIZE
-from emu.hardware.onchip.gpio import PORT3, GpioController
+from emu.hardware.onchip.gpio import PORT2, PORT3, GpioController
 from emu.hardware.onchip.icu import Icu
 
 # DSP 固件镜像（存放于 SPI Flash）内的版本字段位置。
@@ -99,8 +101,8 @@ def extract_dsp_version(
     }
 
 
-class DspDevice(ABC):
-    """Shared SCI1 register and boot-frame plumbing for a connected DSP."""
+class DspDevice:
+    """Shared clock-synchronous SCI1 register and boot-frame transport for a DSP."""
 
     def __init__(
         self,
@@ -121,9 +123,25 @@ class DspDevice(ABC):
         self._gpio: GpioController | None = None
         self._icu: Icu | None = None
         self._registers = bytearray(8)
+        self._rx_queue: deque[int] = deque()
+        self._boot_remaining = 0
+        self._ready_announced = False
         self.reset()
 
-    def diagnostics(self) -> dict:
+    @property
+    def _position(self) -> int:
+        return len(self._boot_frame) - self._boot_remaining
+
+    @_position.setter
+    def _position(self, value: int) -> None:
+        pos = max(0, min(int(value), len(self._boot_frame)))
+        self._rx_queue = deque(self._boot_frame[pos:])
+        self._boot_remaining = len(self._boot_frame) - pos
+        self._ready_announced = self._boot_remaining == 0
+        if self._gpio is not None:
+            self._drive_pins()
+
+    def diagnostics(self) -> dict[str, Any]:
         """DSP 固件镜像的版本与校验结果。"""
         return dict(self.version_info)
 
@@ -134,9 +152,14 @@ class DspDevice(ABC):
         self._registers = bytearray(8)
         self._registers[_TDR] = 0xFF
         self._registers[_SSR] = 0x84
+        self._rx_queue = deque(self._boot_frame)
+        self._boot_remaining = len(self._boot_frame)
+        self._ready_announced = False
         if self._icu is not None:
             self._icu.clear_irq(SCI1_RXI)
         self._on_reset()
+        if self._gpio is not None:
+            self._drive_pins()
 
     def install(self, mem: MemoryBus, gpio: GpioController, icu: Icu) -> None:
         self._gpio = gpio
@@ -150,17 +173,69 @@ class DspDevice(ABC):
         )
         self._on_install()
 
-    @abstractmethod
     def _on_reset(self) -> None:
-        """Initialize model-specific state and pins after SCI registers reset."""
+        """Initialize model-specific state after SCI registers and queue reset."""
 
-    @abstractmethod
     def _on_install(self) -> None:
         """Drive model-specific pins after SCI1 has been bound."""
+        self._drive_pins()
 
-    @abstractmethod
+    def _drive_pins(self) -> None:
+        assert self._gpio is not None
+        self._gpio.set_external_input(PORT3, _REQ_PIN, int(bool(self._rx_queue)))
+
+    def _enqueue_rx(self, data: bytes) -> None:
+        self._rx_queue.extend(data)
+        if self._gpio is not None:
+            self._drive_pins()
+
+    def _on_cs_byte(self, byte: int) -> None:
+        """Handle one MOSI byte clocked while PORT2.5 (CS#) is low."""
+
     def _on_tdr_write(self, byte: int) -> None:
-        """React to one byte written to TDR while TE and RE are enabled."""
+        """Perform one clock-synchronous SCI1 byte exchange on TDR write."""
+        assert self._gpio is not None
+        response = 0xFF
+        if not self._gpio.read_pin(PORT2, _CS_PIN):
+            if self._rx_queue:
+                response = self._rx_queue.popleft()
+                if self._boot_remaining > 0:
+                    self._boot_remaining -= 1
+                    if self._boot_remaining == 0 and not self._ready_announced:
+                        self._ready_announced = True
+            self._on_cs_byte(byte)
+            self._drive_pins()
+        if self._registers[_SSR] & _RDRF:
+            self._registers[_SSR] |= _ORER
+        else:
+            self._registers[_RDR] = response
+            self._registers[_SSR] |= _RDRF
+        self._update_irq()
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "registers": bytes(self._registers).hex(),
+            "position": self._position,
+            "rx_queue": list(self._rx_queue),
+            "boot_remaining": self._boot_remaining,
+            "ready_announced": self._ready_announced,
+        }
+
+    def restore(self, data: dict[str, Any]) -> None:
+        self._registers[:] = bytes.fromhex(data["registers"])
+        if "rx_queue" in data:
+            self._rx_queue = deque(int(x) for x in data["rx_queue"])
+            self._boot_remaining = int(
+                data.get("boot_remaining", len(self._boot_frame) - int(data.get("position", 0)))
+            )
+            self._ready_announced = bool(
+                data.get("ready_announced", self._boot_remaining == 0)
+            )
+        else:
+            self._position = int(data["position"])
+            return
+        if self._gpio is not None:
+            self._drive_pins()
 
     def _read(self, addr: int, width: int) -> int:
         value = 0
