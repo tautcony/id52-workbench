@@ -17,16 +17,14 @@ from emu.hardware.board.keypad import (
     SUBTXD_BIT,
     KeypadMatrix,
 )
+from emu.hardware.board.dsp import DSP_VERSION_OFFSET_BACKUP, DSP_VERSION_OFFSET_PRIMARY, extract_dsp_version
 from emu.hardware.board.spiflash import (
-    DSP_VERSION_OFFSET_BACKUP,
-    DSP_VERSION_OFFSET_PRIMARY,
     SCIFA10_FRDR,
     SCIFA10_FSR,
     SCIFA10_FTDR,
     SCIFA10_SCR,
     SPI_FLASH_SIZE,
     ScifaSpiFlash,
-    extract_dsp_version,
 )
 from emu.hardware.board.subcpu import SubCpuDevice
 from emu.hardware.onchip.adc import (
