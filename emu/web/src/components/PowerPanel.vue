@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { NButton, NInputNumber, NSelect, NSwitch } from 'naive-ui'
 import { hex, useConsole } from '../console'
 
 const { state, setPower } = useConsole()
+const inputs = computed(() => state.value?.devices.power_adc)
 const powerOptions = [
   { label: '锂电池', value: 'lithium' },
   { label: '干电池', value: 'dry' },
@@ -79,7 +81,13 @@ function resetBatteryDefault() {
       <dt>外部输入</dt>
       <dd class="mono-val">{{ state.external_connected ? (state.external_mv / 1000).toFixed(1) + ' V' : '已断开' }}</dd>
     </div>
-    <div><dt>电压采样中断 (V146)</dt><dd class="mono-val">{{ state.devices.irq.find(i => i.vector === 146)?.delivered ?? 0 }}</dd></div>
+    <template v-if="inputs">
+      <div v-for="(label, key) in { dc: '外接电压', sense: '电池检测', battery: '电池电压' }" :key="key">
+        <dt>{{ label }} · S12AD{{ inputs.unit }} CH{{ inputs[key] }}</dt>
+        <dd class="mono-val">{{ state.devices.adc.channels[inputs.unit][inputs[key]] }}</dd>
+      </div>
+    </template>
+    <div v-else><dt>电压采样中断 (V146)</dt><dd class="mono-val">{{ state.devices.irq.find(i => i.vector === 146)?.delivered ?? 0 }}</dd></div>
   </dl>
   <p class="legend">电压在仿真运行时采样。外部供电断开后保留设定值，充电时固件可能隐藏电池电压。</p>
 </template>

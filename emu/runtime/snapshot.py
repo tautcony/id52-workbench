@@ -9,15 +9,17 @@ import zipfile
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import emu.runtime.session as _session_mod
 from emu.core import nor
 from emu.core.storage import PARTS
 from emu.hardware.board import eeprom as eeprom_mod
 from emu.hardware.board import rtc as rtc_mod
 from emu.hardware.board.eeprom import EEPROM_SIZE
 from emu.hardware.board.lcd import FB_SIZE
+
+if TYPE_CHECKING:
+    from emu.runtime.session import EmuSession
 
 SNAPSHOT_FORMAT = "id52-snapshot"
 SNAPSHOT_VERSION = 1
@@ -80,7 +82,7 @@ def _restore_dma(ch: Any, data: dict[str, Any]) -> None:
     ch.enabled = bool(data["enabled"])
 
 
-def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
+def build_manifest(session: EmuSession) -> dict[str, Any]:
     """Capture all structured metadata and register/device state from *session*."""
     cpu = session.cpu
     system = session.system
@@ -293,6 +295,8 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "position": int(dsp._position),
         },
         "sdhi": session.sdhi.snapshot(),
+        "power": session.power.power_state() if session.power is not None else None,
+        "utc_epoch": session.utc_epoch.isoformat(),
         "nor": None if session.mem.nor is None else {
             "data": session.mem.ext_flash[nor.START:nor.END].hex(),
             "pending": session.mem.nor.pending,
@@ -307,7 +311,6 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
         },
         "subcpu": None if subcpu is None else {
             "connected": bool(subcpu.connected),
-            **subcpu.power_state(),
             "encoders": [int(x) for x in subcpu.encoders],
             "key_columns": int(subcpu.key_columns),
             "tx_frames": int(subcpu.tx_frames),
@@ -437,7 +440,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
     }
 
 
-def save_snapshot_bytes(session: _session_mod.EmuSession) -> bytes:
+def save_snapshot_bytes(session: EmuSession) -> bytes:
     """Serialize *session* into a compressed ZIP snapshot byte string."""
     with session.lock:
         manifest = build_manifest(session)
@@ -456,7 +459,7 @@ def save_snapshot_bytes(session: _session_mod.EmuSession) -> bytes:
         return buf.getvalue()
 
 
-def save_snapshot_file(session: _session_mod.EmuSession, path: Path | str) -> Path:
+def save_snapshot_file(session: EmuSession, path: Path | str) -> Path:
     """Write a snapshot of *session* to *path* atomically via temp replacement."""
     target = Path(path)
     data = save_snapshot_bytes(session)
@@ -467,7 +470,7 @@ def save_snapshot_file(session: _session_mod.EmuSession, path: Path | str) -> Pa
     return target
 
 
-def _verify_images(session: _session_mod.EmuSession, images: dict[str, Any], mutable: set[str]) -> None:
+def _verify_images(session: EmuSession, images: dict[str, Any], mutable: set[str]) -> None:
     checks = (
         ("主控 ROM", session.rom, images.get("rom_size"), images.get("rom_sha256")),
         ("外部并行 NOR", session.ext_flash, images.get("ext_flash_size"), images.get("ext_flash_sha256")),
@@ -485,7 +488,7 @@ def _verify_images(session: _session_mod.EmuSession, images: dict[str, Any], mut
 
 
 def apply_snapshot(
-    session: _session_mod.EmuSession,
+    session: EmuSession,
     manifest: dict[str, Any],
     blobs: dict[str, bytes],
     *,
@@ -694,11 +697,14 @@ def apply_snapshot(
         setattr(timers._cmtw, field, int(cmtw_d[field]))
 
     # Apply GPIO (direct copy without firing watchers).
-    if session.subcpu is not None and sub_d is not None:
-        if "battery_type" in sub_d:
-            session.subcpu.set_power(**{k: sub_d[k] for k in session.subcpu.power_state()}, notify=False)
+    if "utc_epoch" in manifest:
+        session.utc_epoch = datetime.fromisoformat(manifest["utc_epoch"])
+    power = manifest.get("power", sub_d)
+    if session.power is not None and power is not None:
+        if "battery_type" in power:
+            session.power.set_power(**{k: power[k] for k in session.power.power_state()}, notify=False)
         else:
-            session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
+            session.power.set_power(power.get("power_source", "external"), power.get("power_mv"), notify=False)
     gpio = session.gpio
     for attr, key in (
         ("pdr", "pdr"), ("podr", "podr"), ("pmr", "pmr"), ("odr", "odr"),
@@ -745,6 +751,12 @@ def apply_snapshot(
         _copy_into_bytearray(adc._regs[idx], _hex_to_bytes(reg_hex, expected_len=len(adc._regs[idx]), name=f"adc.regs[{idx}]"), f"adc.regs[{idx}]")
     adc._channels = [[int(v) for v in unit] for unit in adc_d["channels"]]
     adc.conversions = int(adc_d["conversions"])
+
+    if "power" not in manifest and session.model.adc_power is not None:
+        # Older direct-input snapshots saved floating PLL pins and unconnected ADC defaults.
+        session.model.install_inputs(gpio, adc)
+        session.power = session.model.adc_power.connect(adc, gpio)
+        session.power.set_power(notify=False)
 
     if manifest.get("sdhi") is not None:
         session.sdhi.restore(manifest["sdhi"])
@@ -894,7 +906,7 @@ def apply_snapshot(
 
 
 def load_snapshot_bytes(
-    session: _session_mod.EmuSession,
+    session: EmuSession,
     data: bytes,
     *,
     verify_rom: bool = True,
@@ -937,7 +949,7 @@ def load_snapshot_bytes(
 
 
 def load_snapshot_file(
-    session: _session_mod.EmuSession,
+    session: EmuSession,
     path: Path | str,
     *,
     verify_rom: bool = True,

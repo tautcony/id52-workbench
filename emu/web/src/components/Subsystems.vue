@@ -7,7 +7,7 @@ import { DEVICE_TREE, ROOT_NODE, type DeviceNode } from '../deviceTree'
 const { state, audioEnabled } = useConsole()
 const tree = computed(() => state.value?.model !== 'ID-50' ? DEVICE_TREE : DEVICE_TREE.map(group => ({
   ...group,
-  nodes: group.nodes.filter(node => node.id !== 'power').map(node =>
+  nodes: group.nodes.map(node =>
     node.id === 'subcpu' ? { ...node, label: '面板输入' } : node,
   ),
 })))

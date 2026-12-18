@@ -1,10 +1,14 @@
+import io
+import json
 import tempfile
+import zipfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from emu.hardware.board.gps import SCI2_BASE, SCI2_RXI
 from emu.hardware.onchip.gpio import PORT6, PORTB, PORTG
-from emu.runtime import monitor
+from emu.runtime import monitor, snapshot
 from emu.runtime.session import EmuSession
 from tools._id52.runtime import create_directory
 from tools.analysis.probe_hw import create_runtime_session
@@ -87,6 +91,70 @@ class BoardTopologyTests(unittest.TestCase):
         self.assertEqual(s.gpio.read_port(PORTB) & 0x2F, 0x20)
         self.assertEqual(monitor.telemetry(s)["subcpu"]["encoders"], [1, 255])
 
+    def test_power_transport_reset_and_restore(self):
+        for model in ("ID-50", "ID-52"):
+            with self.subTest(model=model):
+                s = board(model)
+                s.handle_action(dict(type="power", battery_mv=7800, external_connected=False))
+                snap = s.save_snapshot()
+                s.handle_action(dict(type="power", source="dry"))
+                self.assertEqual(s.power.samples()[1], 0)
+                s.load_snapshot(snap)
+                for reset in (False, True):
+                    if reset:
+                        s.handle_action(dict(type="reset"))
+                    self.assertEqual(s.state_dict()["power_source"], "lithium")
+                    self.assertEqual(s.power.samples(), (0, 903, 868))
+                    if s.subcpu:
+                        self.assertEqual(s.subcpu.build_status_payload()[36:42], bytes.fromhex("000007070664"))
+                    else:
+                        self.assertEqual([s.adc.get_channel(1, ch) for ch in (4, 0, 5)], [0, 903, 868])
+
+    def test_legacy_power_snapshot_migration(self):
+        for model in ("ID-50", "ID-52"):
+            with self.subTest(model=model):
+                s = board(model)
+                s.handle_action(dict(type="power", source="dry", mv=7600))
+                with zipfile.ZipFile(io.BytesIO(s.save_snapshot())) as archive:
+                    blobs = {key: archive.read(key) for key in archive.namelist()}
+                data = json.loads(blobs.pop("manifest.json"))
+                legacy = data.pop("power")
+                data.pop("utc_epoch")
+                if model == "ID-52":
+                    data["subcpu"].update(legacy)
+                else:
+                    pulls = bytearray.fromhex(data["gpio"]["default_pull"])
+                    pulls[PORTB] = 0x10
+                    data["gpio"]["default_pull"] = pulls.hex()
+                    data["adc"]["channels"][1][:8] = [0xC00] * 8
+                snapshot.apply_snapshot(s, data, blobs)
+                if model == "ID-52":
+                    self.assertEqual(s.power.power_state(), legacy)
+                else:
+                    self.assertEqual(s.gpio.read_port(PORTB) & 0xF0, 0xE0)
+                    self.assertEqual(s.adc.get_channel(1, 7), 512)
+                    self.assertEqual(s.adc.get_channel(1, 5), 823)
+                    self.assertEqual(s.power.power_source, "external")
+
+    def test_gnss_utc_is_independent_of_rtc_writes(self):
+        for model in ("ID-50", "ID-52"):
+            with self.subTest(model=model):
+                s = board(model)
+                epoch = datetime(2026, 12, 31, 23, 59, 59, tzinfo=timezone.utc)
+                s.utc_epoch = epoch
+                s.handle_action(dict(type="rtc", time="2027-01-01T08:59:59"))
+                s.ticks = 1250
+                snap = s.save_snapshot()
+                s.handle_action(dict(type="rtc", time="2001-01-01T00:00:00"))
+                self.assertEqual(s.gps._current_utc(), epoch + timedelta(milliseconds=1250))
+                s.utc_epoch = epoch + timedelta(days=1)
+                s.load_snapshot(snap)
+                s.handle_action(dict(type="reset"))
+                self.assertEqual(s.gps._current_utc(), epoch + timedelta(milliseconds=1250))
+                self.assertEqual(s.rtc.now(), datetime(2027, 1, 1, 9))
+                s.ticks = 750
+                self.assertEqual(s.rtc.now(), datetime(2027, 1, 1, 9, 0, 1))
+
     def test_id50_j105_gps_and_encoder_polling(self):
         source = Path(__file__).resolve().parents[1] / "50J105.dat"
         if not source.exists():
@@ -94,16 +162,36 @@ class BoardTopologyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
             root = Path(tmp) / "radio"
             create_directory(source, root)
-            s = create_runtime_session(root, 6500)
+            s = create_runtime_session(root, 0)
+            s.utc_epoch = datetime(2026, 12, 18, 3, 34, 50, tzinfo=timezone.utc)
+            s.rtc.start = datetime(2026, 12, 18, 12, 34, 50)
+            s._advance_ticks(6500)
             self.assertFalse(s.busy_led_on())
             self.assertFalse(s.tx_led_on())
-            for key, expected in ((None, 3), ("PTT", 2), (None, 3)):
-                s._set_key(key)
-                s._advance_ticks(300)
-                self.assertEqual(s.mem.ram_low[0xE9EC] & 3, expected)
+            self.assertEqual(s.mem.ram_low[0xE9EC:0xE9EE], b"\x01\x0c")
+            self.assertEqual(s.mem.ram_low[0x9A3C:0x9A42], bytes.fromhex("047806580637"))
             monitor.configure(s, {"type": "gps", "lat": 31.2, "lon": 121.5})
-            s._advance_ticks(1100)
+            s.begin_hold({"key": "PTT"})
+            for duration, pressed in ((300, True), (1200, True), (500, False)):
+                if not pressed:
+                    s.end_hold()
+                s._advance_ticks(duration)
+                self.assertEqual(s.mem.ram_low[0xE9EC] & 1, int(not pressed))
+                self.assertEqual(s.tx_led_on(), pressed)
             self.assertGreaterEqual(s.mem.ram_low.find(b"3112.0000,N,12130.0000,E"), 0)
+            s.handle_action(dict(type="power", source="lithium", mv=7800))
+            s._advance_ticks(3500)
+            self.assertEqual(s.mem.read_u16(0xEA24), 868)
+            self.assertEqual(s.mem.read_u8(0xEA26), 0)
+            s.handle_action(dict(type="power", source="dry", mv=7500))
+            s._advance_ticks(3800)
+            self.assertEqual(s.mem.read_u16(0xEA24), 835)
+            self.assertEqual(s.mem.read_u16(0x9A3E), 0)
+            s.handle_action(dict(type="power", source="external", mv=13800))
+            s._advance_ticks(3700)
+            self.assertEqual(s.mem.read_u8(0xEA26), 182)
+            local = s.gps._current_utc().replace(tzinfo=None) + timedelta(hours=9)
+            self.assertLess(abs((local - s.rtc.now()).total_seconds()), 3)
             counts = [0, 0]
             for idx, name in enumerate(("DIAL", "VOL")):
                 for delta in (1, -1, 3, -3, 16, -16):

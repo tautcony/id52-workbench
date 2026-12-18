@@ -41,7 +41,7 @@ const details = computed(() => {
       key: 'TX/BUSY 灯',
       value: s.tx_led_on ? 'TX（红）' : s.busy_led_on ? 'BUSY（绿）' : '灭',
     },
-    ...(s.model === 'ID-50' ? [] : [
+    ...(s.power_source == null ? [] : [
       { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
       { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
     ]),

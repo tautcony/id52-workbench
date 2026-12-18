@@ -12,7 +12,10 @@ from emu.hardware.board.keypad_id50 import KeypadId50
 from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.mono_lcd import MonoLcdController
-from emu.hardware.onchip.gpio import PORT3, PORTB, PORTC, PORTG
+from emu.hardware.board.power import AdcPowerInputs, PowerSupply
+from emu.hardware.board.subcpu import SubCpuDevice
+from emu.hardware.onchip.adc import S12AdController
+from emu.hardware.onchip.gpio import PORT3, PORTB, PORTC, PORTG, GpioController
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,23 @@ class BoardModel:
     dsp_flash_seed: Callable[[bytearray], None] | None = None
     has_psram: bool = True
     cpu_label: str = "IC1 · RX71M"
+
+    adc_power: AdcPowerInputs | None = None
+    adc_defaults: tuple[tuple[int, int, int], ...] = ()
+
+    def install_inputs(self, gpio: GpioController, adc: S12AdController) -> None:
+        for port, mask, high in self.gpio_pulls:
+            gpio.set_default_pull(port, mask, high)
+        for unit, channel, value in self.adc_defaults:
+            adc.set_channel(unit, channel, value)
+
+    def connect_power(self, gpio: GpioController, adc: S12AdController,
+                      subcpu: SubCpuDevice | None) -> PowerSupply | None:
+        if self.adc_power is not None:
+            if subcpu is not None:
+                raise ValueError(f"{self.name} 同时配置了 ADC 和副控供电采样")
+            return self.adc_power.connect(adc, gpio)
+        return subcpu.power if subcpu is not None else None
 
     def supports_image(self, key: str) -> bool:
         if key.startswith("sub-"):
@@ -107,7 +127,11 @@ ID50_MODEL = BoardModel(
     has_psram=False,
     cpu_label="IC44 · RX64M",
     has_gps=True,
-    gpio_pulls=((PORTB, 0x10, True), (PORTC, 0x03, True)),  # MIC_PTT, ANOISE/BNOISE
+    # PB4 MIC_PTT idle low, PB6/7 PLLs locked, PC0/1 squelch closed.
+    gpio_pulls=((PORTB, 0xC0, True), (PORTB, 0x10, False), (PORTC, 0x03, True)),
+    adc_power=AdcPowerInputs(unit=1, dc=4, sense=0, battery=5),
+    # J1.05 packs these sensor readings into ten bits. 0xC00 would read as zero.
+    adc_defaults=((1, 1, 512), (1, 6, 512), (1, 7, 512)),
     lcd_kind="id50-mono",
     dsp_kind="id50-sci1",
     keypad_kind="id50",

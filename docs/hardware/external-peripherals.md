@@ -172,7 +172,10 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 运行 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_board_topology`。固件用例从原厂 `50J105.dat` 创建独立临时设备，默认 EEPROM，未打补丁。无 DAT 时跳过该用例。其余用例使用合成 ROM。
 
 - **GPS**　J8 接 GPS 板 J3，G_TXD/G_RXD 对应 P13/P12。两机挂载 SCI2（`0x8A040`，RXI2/TXI2 为 62/63）。J1.05 单独冷启动至 tick 8500 时记录到 11 条命令，最后为 `@GSP`，累计 21 条 NMEA。通过监控接口设置 31.2°N、121.5°E 后，在主控 RAM 中读到 `3112.0000,N,12130.0000,E`。测试验证启动、数据流、串口接收和快照，不覆盖 GPSC 断电、G_RES 时序和真实卫星定位。
-- **侧键与灯**　tick 6500 起依次空闲、按住 PTT、松开各 300 ticks，`0xE9EC & 3` 为 `3 → 2 → 3`。PB5 是 INTPTT，PB4 是独立的 MIC_PTT，默认释放。PC0/PC1 默认高模拟无接收信号。该条件下未观察到 P61 置位，不能从 PTT 采样推断发射已经建立。
+- **时钟**　两机 GPS 都从独立 UTC 基准按模拟 tick 推进。RTC 保存可写的本地时间。旧实现将校时后的 RTC 作为下一帧 UTC，J1.05 每次校时再加 9 小时。回归以 UTC 03:34:50、本地 12:34:50 启动，到 tick 19500 时与 UTC+9 相差不到 3 秒。开启 GPS Time Correct 时，固件仍会按 UTC Offset 校正手动设定的时间。
+- **供电**　两机共用 `PowerSupply` 生成外接电压、电池识别和电池电压三个采样值。ID-52 经 Sub-CPU 状态帧偏移 36～41 传递，ID-50 由 ADC1 通道 4、0、5 提供。J1.05 的 `0xFFF4137B` 将低 10 位拆成 7+3 位，默认 12 V 外接、7.4 V 电池时 `0x9A3C..41` 为 `04 78 06 58 06 37`。切换锂电 7.8 V、干电 7.5 V 时 `0xEA24` 分别为 868、835，外接 13.8 V 时 `0xEA26` 为 182。
+- **侧键与灯**　PB5 INTPTT 低有效，PB4 MIC_PTT 高有效，PB6/PB7 默认高模拟锁相。ADC1 通道 1、6、7 预置 512，属于模拟值，尚未标定。旧值 0xC00 截为 10 位后为零，通道 7 会触发 Temp Sensor Defective。tick 6500 按住 PTT，6800、8000 观察到 P61 TXLED 亮，松开至 8500 熄灭。`0xE9EC & 3` 为 `1 → 0 → 1`。仅验证固件发射状态，未模拟射频输出。
+- **QUICK/SPCH**　同一冷启动条件下短按 QUICK 打开菜单。tick 6500 开始按住 QUICK 2000 ticks，再松开 4000 ticks，仅有提示音。`0xFFEC3403` 未命中，SSI TEN 和 DMAC4 未启动，`audio.frames_consumed` 保持零。独立探针在 tick 7365 记录到 SCI1 请求 `08 01 00 00 C0 06 80 11 FF`，尚需对照空闲组确认命令含义。ID-52 的语音回归见 `test_quick_speech_stop_returns_to_ui_polling`。
 - **旋钮**　`0xFFF416E6..0xFFF416F6` 轮询 PORTB，`0xFFF417C3..0xFFF417D6` 更新 `0xE9E9`（DIAL）、`0xE9EA`（VOL）。按 `(DICK, DIUD)` 记，正向为 `11 → 01 → 00 → 10 → 11`，反向逆序。固件每半周期计一步。模型每相保持 6 ticks，4 ticks 在连续步进中曾漏计。测试分别注入 ±1、±3、±16，每组推进 220 ticks 后比对两路计数。该时长是模拟器采样条件。
 
 ### ID-50 J1.05 按键输入采样

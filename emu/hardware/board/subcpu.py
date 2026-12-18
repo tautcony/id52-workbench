@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import deque
 
+from emu.hardware.board.power import PowerSupply
 from emu.hardware.onchip.gpio import PORT4, PORT6, PORTG, GpioController
 
 # Master -> Slave lines on PORT6 (all idle HIGH = 1).
@@ -22,11 +23,6 @@ FRAME_END = 0xFE
 FRAME_ESC = 0xFF
 
 STATUS_PAYLOAD_LEN = 53
-POWER_PRESETS = {
-    "external": (12000, 0, 16000),
-    "lithium": (7400, 0, 8400),
-    "dry": (7500, 0, 9000),
-}
 ENCODER_OFFSET = 48
 INPUT_STATUS_OFFSET = 51
 PLL_LOCK_OFFSET = 52
@@ -99,10 +95,7 @@ class SubCpuDevice:
         self.encoders: list[int] = [0, 0]
         self.key_columns: int = 0xFF
         self.ptt_pressed = False
-        self.battery_type = "lithium"
-        self.battery_mv = POWER_PRESETS["lithium"][0]
-        self.external_mv = POWER_PRESETS["external"][0]
-        self.external_connected = True
+        self.power = PowerSupply(self._drive_power)
 
         # Diagnostic counters.
         self.tx_frames: int = 0
@@ -161,57 +154,25 @@ class SubCpuDevice:
         self._set_ack(1)
         self._set_miso(1)
 
-    @property
-    def power_source(self) -> str:
-        return "external" if self.external_connected else self.battery_type
-
-    @property
-    def power_mv(self) -> int:
-        return self.external_mv if self.external_connected else self.battery_mv
-
-    def power_state(self) -> dict:
-        return dict(battery_type=self.battery_type, battery_mv=self.battery_mv,
-                    external_connected=self.external_connected, external_mv=self.external_mv)
-
-    def set_power(self, source=None, mv=None, *, battery_type=None, battery_mv=None,
-                  external_connected=None, external_mv=None, notify=True) -> None:
-        if source is not None:
-            if not isinstance(source, str) or source not in POWER_PRESETS:
-                raise ValueError("未知电源类型")
-            external_connected = source == "external"
-            if external_connected:
-                external_mv = mv
-            else:
-                battery_type, battery_mv = source, mv
-        kind = self.battery_type if battery_type is None else battery_type
-        if kind not in ("lithium", "dry"):
-            raise ValueError("未知电池类型")
-        if battery_mv is None:
-            battery_mv = self.battery_mv if kind == self.battery_type else POWER_PRESETS[kind][0]
-        if external_mv is None:
-            external_mv = self.external_mv
-        if external_connected is None:
-            external_connected = self.external_connected
-        if type(external_connected) is not bool:
-            raise ValueError("外接状态无效")
-        for name, value in ((kind, battery_mv), ("external", external_mv)):
-            _, low, high = POWER_PRESETS[name]
-            if type(value) is not int or not low <= value <= high:
-                raise ValueError(f"电压范围为 {low}–{high} mV")
-        self.battery_type, self.battery_mv = kind, battery_mv
-        self.external_connected, self.external_mv = external_connected, external_mv
+    def _drive_power(self, power: PowerSupply, notify: bool) -> None:
         if self._gpio is not None:
-            self._gpio.set_external_input(PORT4, 0, int(kind == "dry"))
+            self._gpio.set_external_input(PORT4, 0, int(power.battery_type == "dry"))
         if notify:
             self.queue_status_frame()
 
-    def _power_samples(self) -> tuple[int, int, int]:
-        # Invert the firmware's decivolt conversions at FFEC883F and FFEC8865.
-        # DC-IN drops two low bits before conversion.
-        dc = 4 * round(self.external_mv * 0x43BC / (10 * 0x2010C)) if self.external_connected else 0
-        battery = round(self.battery_mv * 0x8BDD0 / (10 * 0x7DAF0))
-        sense = round(self.battery_mv * 0x8BDD0 / (10 * 0x78D98)) if self.battery_type == "lithium" else 0
-        return dc, sense, battery
+    @property
+    def external_connected(self) -> bool:
+        return self.power.external_connected
+
+    @property
+    def external_mv(self) -> int:
+        return self.power.external_mv
+
+    def power_state(self) -> dict:
+        return self.power.power_state()
+
+    def set_power(self, *args, **kwargs) -> None:
+        self.power.set_power(*args, **kwargs)
 
     def build_status_payload(self) -> bytes:
         """Build the 53-byte Sub-CPU status payload."""
@@ -219,7 +180,7 @@ class SubCpuDevice:
         buf[0:6] = self.version
         buf[6:12] = b"010000"
         buf[32:48] = b"\x0C\x00" * 8
-        for offset, sample in zip((36, 38, 40), self._power_samples()):
+        for offset, sample in zip((36, 38, 40), self.power.samples()):
             buf[offset:offset + 2] = bytes(divmod(sample, 128))
         buf[48] = self.encoders[0] & 0xFF
         buf[49] = self.encoders[1] & 0xFF

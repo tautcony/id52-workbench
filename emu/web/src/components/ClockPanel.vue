@@ -42,5 +42,5 @@ function syncHostTime() {
     <n-button attr-type="submit" type="primary" size="small">设置时钟</n-button>
     <n-button size="small" secondary @click="syncHostTime">同步本机时间</n-button>
   </form>
-  <p class="legend">时钟随仿真时间推进，暂停时保持当前读数。</p>
+  <p class="legend">时钟随仿真时间推进，暂停时保持当前读数。启用 GPS 自动校时时，固件会按设备的 UTC 偏移重新设置本地时间。</p>
 </template>
