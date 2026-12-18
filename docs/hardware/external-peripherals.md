@@ -147,7 +147,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。`CS#` 拉低时主控写入 `TDR` 的字节进入请求解析器，请求/响应长度按 `0xFFEC473E` 的长度表实现：
   - `0x01→0x02`（载荷 2）、`0x03→0x04`（42）、`0x05→0x06`（2）、`0x07→0x08`（7）、`0x14→0x19`（2）、`0x16→0x09`（3）、`0x40→0x41`（6）、`0x52→0x60`（14）、`0x53→0x73`（1）、`0x54→0x75`（42）、`0x70→0x71`（1）。
   - `0x00` 为版本请求，复位时已排队版本应答，不再重复应答；`0x30`/`0x31` 等无主控消费状态位的帧按无应答处理。
-  - `0x12` 为 6 字节压缩语音声码器帧（不回复 `0x0C`）：收到首帧时置播报中并主动排队 `0x02` 状态帧（载荷 `00 40`，对应主控 `0x156DD.bit6`），后续帧刷新 40 ms 尾音计时器；尾音到期后 `tick()` 清除播报状态并排队 `0x02`（载荷 `00 00`）拉高 `PORT3.4`，主控观察到 `0 → 1 → 0` 后推进下一词。播报期间收到的 `0x01` 请求回复的 `0x02` 亦保持 `0x40` 状态位。其余响应载荷当前按固定长度零填充，尚未建模 DSP 音频解码输出。
+  - `0x12` 为 6 字节压缩语音声码器帧（DVSI AMBE-2400，不回复 `0x0C`）：收到首帧时置播报中并主动排队 `0x02` 状态帧（载荷 `00 40`，对应主控 `0x156DD.bit6`）。若宿主存在可选 `libmbe` 共享库（`emu/hardware/board/ambe.py` 自动发现 `ID52_MBELIB_PATH`、`build/libmbe.{dylib,so}` 或系统库路径），每帧经 `mbe_processAmbe2400Data` 解码为 160 点 8 kHz PCM 写入 `AudioSink.push_dsp_samples()` 并按每帧 20 ms 累加播报时长；未安装 `libmbe` 时静默降级为 40 ms 尾音计时器。播报到期后 `tick()` 清除播报状态并排队 `0x02`（载荷 `00 00`）拉高 `PORT3.4`，主控观察到 `0 → 1 → 0` 后推进下一词。播报期间收到的 `0x01` 请求回复的 `0x02` 亦保持 `0x40` 状态位。其余响应载荷当前按固定长度零填充。
 
 ### 2.3 ID-52 按键矩阵、侧键与 S12AD0/1（`emu/hardware/board/keypad.py`, `emu/hardware/onchip/adc.py`）
 - **侧键**（均采用 `TAFG1-12WQR` 开关）：`PORT3.PIDR`（`0x8C043`）bit5 = `S14 [SQL]`（`SQL` / `MONI`）、bit1 = `S13 [PWR]`（`PWR_SW` / `POWER`，低有效）。`S15 [PTT]`（`INTPTT`）经 [Sub-CPU](side-keys.md) `payload[51].bit0` 低有效上报。
@@ -161,11 +161,11 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - **可复用探测**：GPIO / Sub-CPU / ADC 端口扫描与主循环 IO 追踪见 `python -m tools.analysis.probe_hw`（[侧键验证](side-keys.md)）。
 
 ### 2.4 纯硬件语音与提示音（`IC25`：`TI TLV320AIC3105`，`emu/hardware/board/audio.py`）
-- **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲抽取 16-bit 音频帧并输出至前端 Web Audio。
+- **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲（ID-52）抽取 16-bit 音频帧，并与可选 DSP 语音队列（ID-50 经 `Ambe2400Decoder` 解码的 8 kHz 单声道 PCM，单声道混入左右声道）及提示音混音后输出至前端 Web Audio。
 - **提示音合成**：绑定 `CMT1`、`DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），当 `CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000` 时按定时器频率合成方波提示音；固件切为单次排空（`0x1101`）后由 CPU ISR 停表。
 
 ## 3. 关联测试
-- `tests/test_p3_bitbang.py`、`tests/test_p4_peripherals.py`、`tests/test_emu_audio.py`、`tests/test_dsp.py`。
+- `tests/test_p3_bitbang.py`、`tests/test_p4_peripherals.py`、`tests/test_emu_audio.py`、`tests/test_dsp.py`、`tests/test_ambe.py`。
 
 ### ID-50 J1.05 板级回归
 

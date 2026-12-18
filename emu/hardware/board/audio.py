@@ -9,6 +9,8 @@ running without a DMA feed.  The host receives 16-bit stereo PCM.
 
 from __future__ import annotations
 
+from collections import deque
+from collections.abc import Sequence
 import math
 import struct
 from dataclasses import dataclass
@@ -21,7 +23,8 @@ AUDIO_SAMPLE_RATE = 8_000
 AUDIO_CHANNELS = 2
 AUDIO_BYTES_PER_FRAME = AUDIO_CHANNELS * 2
 AUDIO_MAX_PENDING_SECONDS = 2
-AUDIO_MAX_PENDING_BYTES = AUDIO_SAMPLE_RATE * AUDIO_BYTES_PER_FRAME * AUDIO_MAX_PENDING_SECONDS
+AUDIO_MAX_PENDING_SAMPLES = AUDIO_SAMPLE_RATE * AUDIO_MAX_PENDING_SECONDS
+AUDIO_MAX_PENDING_BYTES = AUDIO_MAX_PENDING_SAMPLES * AUDIO_BYTES_PER_FRAME
 AUDIO_SILENCE_TAIL_MS = 64
 
 SSI_BASE = 0x0008A500
@@ -133,8 +136,10 @@ class AudioSink:
         self.rate = AUDIO_SAMPLE_RATE
         self.channels = AUDIO_CHANNELS
         self.frames_consumed = 0
+        self.dsp_frames_consumed = 0
         self.frames_dropped = 0
         self._pending = bytearray()
+        self._dsp_samples: deque[int] = deque()
         self._fraction = 0
 
         self._ssi_cr = 0
@@ -175,6 +180,19 @@ class AudioSink:
     def transmitting(self) -> bool:
         return bool((self._ssi_cr & SSICR_TEN) and self._dma_tx.enabled)
 
+    def push_dsp_samples(self, samples: Sequence[int]) -> None:
+        """Queue 8 kHz signed 16-bit mono PCM decoded from an external DSP."""
+        if not samples:
+            return
+        self._dsp_samples.extend(samples)
+        excess = len(self._dsp_samples) - AUDIO_MAX_PENDING_SAMPLES
+        for _ in range(max(0, excess)):
+            self._dsp_samples.popleft()
+
+    def clear_dsp_samples(self) -> None:
+        """Discard any queued external DSP speech samples."""
+        self._dsp_samples.clear()
+
     def tick(self, ticks: int = 1) -> None:
         """Advance the audio clock by ``ticks`` milliseconds and mix sounds."""
         mem = self.mem
@@ -198,7 +216,8 @@ class AudioSink:
         speech_active = ssi_ten and self._dma_tx.enabled
 
         beep_active = self._beep_active
-        if speech_active or beep_active:
+        dsp_active = bool(self._dsp_samples)
+        if speech_active or beep_active or dsp_active:
             # Keep a short silence tail after sound stops so short pauses
             # stay continuous, then pause streaming so slow hosts do not
             # starve the browser jitter buffer with endless zero packets.
@@ -221,6 +240,8 @@ class AudioSink:
         captured = bytearray(frames * AUDIO_BYTES_PER_FRAME)
         offset = 0
         tx = self._dma_tx
+        dsp_samples = self._dsp_samples
+        dsp_consumed = 0
         for _ in range(frames):
             if speech_active:
                 word = self.mem.read_u32(tx.source)
@@ -229,6 +250,11 @@ class AudioSink:
                 tx.advance_source()
             else:
                 left = right = 0
+            if dsp_samples:
+                dsp_sample = dsp_samples.popleft()
+                left = _mix_sample(left, dsp_sample)
+                right = _mix_sample(right, dsp_sample)
+                dsp_consumed += 1
             if beep_active:
                 beep = self._next_beep_sample()
                 left = _mix_sample(left, beep)
@@ -237,6 +263,8 @@ class AudioSink:
             offset += AUDIO_BYTES_PER_FRAME
         if speech_active:
             self.frames_consumed += frames
+        if dsp_consumed:
+            self.dsp_frames_consumed += dsp_consumed
         self._append(captured)
 
     def _next_beep_sample(self) -> int:
