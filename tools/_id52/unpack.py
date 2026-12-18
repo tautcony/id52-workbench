@@ -247,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"SHA-256  : {report['input_sha256']}")
     print(f"版本字段 : {report['header_versions']}")
     if is_id50:
-        print("说明     : ID-50 附加区与 trailer 已保留在 manifest.json，未验证完整性")
+        print("说明     : ID-50 组件签名、全局签名与 trailer 已保留在 manifest.json，未复核 RSA 签名")
     print()
     for comp in report["components"]:
         print(f"{comp['file']:<16} {comp['role']} ({', '.join(comp['versions'])}) 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"

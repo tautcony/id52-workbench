@@ -52,12 +52,13 @@ class ID50UnpackTests(unittest.TestCase):
             report = json.loads((out_raw / "manifest.json").read_text())
             self.assertEqual(report["model"], "ID-50")
             self.assertFalse(report["integrity_verified"])
-            self.assertEqual(report["trailer_hex"], "497d")
+            self.assertEqual(report["trailer_hex"], "4389")
+            self.assertEqual(report["signature_hex"], self.raw[-0x100:].hex())
             self.assertEqual(report["header_hex"], self.raw[:0x24].hex())
             for c, digest, start, end in zip(report["components"], EXPECTED,
-                                             (0x24, 0x14FC3B), (0x14FC3B, 0x15D722), strict=True):
+                                             (0x24, 0x14FC3B), (0x14FC3B, 0x15D622), strict=True):
                 self.assertEqual(c["offset"], start)
-                self.assertEqual(c["extra_hex"], self.raw[start + c["stored_size"]:end].hex())
+                self.assertEqual(c["signature_hex"], self.raw[start + c["stored_size"]:end].hex())
                 self.assertEqual(hashlib.sha256((out_raw / c["file"]).read_bytes()).hexdigest(), digest)
 
     def test_verify_and_disasm(self):

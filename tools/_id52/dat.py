@@ -14,7 +14,9 @@ from pathlib import Path
 MAGIC = bytes.fromhex("33886677")
 ID50_MAGIC = bytes.fromhex("44338899")
 ID50_HEADER_SIZE = 0x24
-ID50_EXTRAS = (0x100, 0x200)
+ID50_EXTRAS = (0x100, 0x100)      # 每个组件存储流后的 256 字节 RSA-2048 签名
+ID50_TRAILER = bytes.fromhex("4389")
+SIGNATURE_SIZE = 0x100
 ID50_ROLES = (
     ("Renesas RX 主控", "程序及菜单文案", (1,)),
     ("TI C55x DSP", "数字信号处理引导镜像", (2,)),
@@ -183,7 +185,15 @@ def parse_header(raw: bytes) -> dict:
     if id50:
         if any(not stored or not 0 < decoded <= 32 * 1024 * 1024 for stored, decoded in sizes):
             raise ValueError("ID-50 组件长度非法")
-        if header_size + sum(n for n, _ in sizes) + sum(extras) + 2 != len(raw):
+    base = header_size + sum(stored for stored, _ in sizes) + sum(extras)
+    tail_size = len(raw) - base
+    expected_trailer = ID50_TRAILER if id50 else TRAILER
+    if tail_size not in (len(expected_trailer), len(expected_trailer) + SIGNATURE_SIZE):
+        raise ValueError("DAT 长度与组件布局不符")
+    if raw[base:base + len(expected_trailer)] != expected_trailer:
+        raise ValueError("DAT 机型 trailer 不符")
+    if id50:
+        if tail_size != 2 + SIGNATURE_SIZE:
             raise ValueError("ID-50 DAT 长度与组件布局不符")
     return {
         "model": "ID-50" if id50 else "ID-52",
@@ -207,13 +217,14 @@ def unpack(raw: bytes, *, allow_id50: bool = False) -> tuple[list[tuple[str, byt
     pos = header["header_size"]
     images: list[tuple[str, bytes]] = []
     report = {
+        "model": "ID-50" if id50 else "ID-52",
         "input_size": len(raw),
         "input_sha256": hashlib.sha256(raw).hexdigest(),
         "header_versions": header["versions"],
         "components": [],
     }
     if id50:
-        report.update(model="ID-50", header_hex=raw[:pos].hex(), integrity_verified=False)
+        report.update(header_hex=raw[:pos].hex(), integrity_verified=False)
     for index, (stored_size, decoded_size) in enumerate(header["sizes"]):
         extra_size = header["extras"][index]
         if not stored_size or pos + stored_size + extra_size > len(raw):
@@ -242,14 +253,16 @@ def unpack(raw: bytes, *, allow_id50: bool = False) -> tuple[list[tuple[str, byt
             "stored_size": stored_size,
             "decoded_size": decoded_size,
             "autokey_feedback": feedback,
-            "extra_hex" if id50 else "stored_md5": extra.hex(),
+            "signature_hex" if id50 else "stored_md5": extra.hex(),
             "decoded_sha256": hashlib.sha256(image).hexdigest(),
         })
         pos += stored_size + extra_size
-    report["trailer_hex"] = raw[pos:].hex()
-    # Plus 固件的尾部为 258 字节（签名/校验数据），不再强制 38 67，原样记录。
+    tail = raw[pos:]
+    report["trailer_hex"] = tail[:2].hex()
+    if len(tail) == 2 + SIGNATURE_SIZE:
+        report["signature_hex"] = tail[2:].hex()
     if not id50:
-        report["trailer_standard"] = raw[pos:] == TRAILER
+        report["trailer_standard"] = tail[:2] == TRAILER
     return images, report
 
 
@@ -461,23 +474,32 @@ def cmd_info(args) -> int:
     raw = read_source(Path(args.dat))
     header = parse_header(raw)
     pos = header["header_size"]
-    details = (("文件", f"{args.dat}  ({len(raw)} 字节)"),
-               ("SHA-256", hashlib.sha256(raw).hexdigest()),
-               ("版本字段", str(header["versions"])),
-               ("trailer", raw[-2:].hex()))
-    label_width = max(_display_width(label) for label, _ in details)
-    for label, value in details:
-        print(f"{label}{' ' * (label_width - _display_width(label))} : {value}")
     rows = []
     for i, (stored, decoded) in enumerate(header["sizes"]):
         role, purpose, _ = header["roles"][i]
         rows.append((str(i + 1), f"{pos:#x}", str(stored), str(decoded),
                      str(header["feedbacks"][i]), role, purpose))
         pos += stored + header["extras"][i]
+    tail = raw[pos:]
+    trailer = tail[:2]
+    details = (("文件", f"{args.dat}  ({len(raw)} 字节)"),
+               ("SHA-256", hashlib.sha256(raw).hexdigest()),
+               ("版本字段", str(header["versions"])),
+               ("trailer", trailer.hex()))
+    if len(tail) == 2 + SIGNATURE_SIZE:
+        details += (("签名", f"{SIGNATURE_SIZE} 字节 (RSA-2048/SHA-256，未验证)"),)
+    label_width = max(_display_width(label) for label, _ in details)
+    for label, value in details:
+        print(f"{label}{' ' * (label_width - _display_width(label))} : {value}")
     headers = ("组件", "偏移", "存储字节", "解码字节", "Feedback", "硬件", "用途")
     for line in _format_info_table(headers, rows):
         print(line)
-    print(f"尾部剩余{' ' * (label_width - _display_width('尾部剩余'))} : {len(raw) - pos} 字节 (trailer)")
+    tail_label = "尾部剩余"
+    if len(tail) == 2 + SIGNATURE_SIZE:
+        tail_text = f"{len(tail)} 字节 (trailer 2 + 签名 {SIGNATURE_SIZE})"
+    else:
+        tail_text = f"{len(tail)} 字节 (trailer)"
+    print(f"{tail_label}{' ' * (label_width - _display_width(tail_label))} : {tail_text}")
     return 0
 
 
@@ -511,7 +533,7 @@ def cmd_unpack(args) -> int:
 def extract_bins(raw: bytes, outdir: Path) -> int:
     images, report = unpack(raw, allow_id50=True)
     if report.get("model") == "ID-50":
-        print("ID-50 仅提取裸组件，附加区已保留，未验证完整性。")
+        print("ID-50 仅提取裸组件；组件签名、全局签名与 trailer 已保留在 manifest.json，未复核 RSA 签名。")
     outdir.mkdir(parents=True, exist_ok=True)
     for name, data in images:
         (outdir / name).write_bytes(data)
@@ -535,15 +557,17 @@ def cmd_verify(args) -> int:
             struct.pack_into(">II", rebuilt, 4 + len(header["versions"]) * FIELD_SIZE + (int(name[9]) - 1) * 8,
                              len(block), len(data))
             rebuilt.extend(block)
-            rebuilt.extend(bytes.fromhex(comp["extra_hex"]))
+            rebuilt.extend(bytes.fromhex(comp["signature_hex"]))
         rebuilt.extend(bytes.fromhex(report["trailer_hex"]))
+        if "signature_hex" in report:
+            rebuilt.extend(bytes.fromhex(report["signature_hex"]))
         decoded_again, _ = unpack(bytes(rebuilt), allow_id50=True)
         ok = True
         for (name, data), (_, again) in zip(images, decoded_again):
             same = data == again
             ok &= same
             print(f"{name}: 重压缩回读 {'一致' if same else '不一致'}  ({len(data)} 字节)")
-        print("说明: ID-50 附加区与 trailer 已原样保留，未验证密码学签名。")
+        print("说明: 各组件签名、末尾签名与 trailer 已原样保留，未复核 RSA 签名。")
         print("结论:", "通过（容器可解码、可重压缩且内容无损）" if ok else "失败")
         return 0 if ok else 1
 

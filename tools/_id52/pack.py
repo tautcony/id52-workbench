@@ -178,6 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     reused = [str(d["index"]) for d in details if d["unchanged"]]
     if reused:
         progress.line("  复用未修改的组件 " + "、".join(reused))
+    if base_report.get("signature_hex"):
+        raise ValueError("基准 DAT 带全局 RSA 签名，暂不支持重封装")
     if base_report["trailer_hex"] != codec.TRAILER.hex():
         raise ValueError("基准 DAT 的 trailer 非标准，不能装包")
     out = codec.pack(images, base_report["header_versions"], preserved=preserved,

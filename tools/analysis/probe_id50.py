@@ -1,4 +1,4 @@
-"""只读检查 50J105.dat 的两段压缩流，不验证未知附加区。"""
+"""只读检查 50J105.dat 的两段压缩流；RSA 签名见 probe_dat_signatures。"""
 
 from pathlib import Path
 
@@ -31,7 +31,7 @@ def main():
                 offset = image.index(label)
                 ptr = (0xFFE08000 + offset).to_bytes(4, "big")
                 print(label, hex(offset), "candidate reference", hex(image.find(ptr)))
-    print("tail", report["trailer_hex"])
+    print("trailer", report["trailer_hex"], "global_signature", len(report.get("signature_hex", "")) // 2)
 
 
 if __name__ == "__main__":
