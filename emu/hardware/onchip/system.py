@@ -39,12 +39,81 @@ class SystemController:
         self.lococr = 0x00
         self.ilococr = 0x01
         self.hococr = 0x01
+        # 0x000800A2 is MOSCWTCR on RX71M (kept as ``mofcr`` in snapshots for
+        # backward compatibility); MOFCR itself lives at 0x0008C293.
+        self.moscwtcr = 0x00
         self.mofcr = 0x00
+        self.hocopcr = 0x00
+        self.volsr = 0x00
         self.rstsr2 = 0x00
         self.rstsr0 = 0x01
         self.rstsr1 = 0x00
         self.prcr = 0x0000
         self.software_resets = 0
+        # Deep software standby (DPS) registers 0x0008C280..0x0008C28D.
+        # DPSBYCR/DPSIER/DPSIFR/DPSIEGR are retained across the internal
+        # reset that cancels deep software standby.
+        self.dpsbycr = 0x00
+        self.dpsier = bytearray(4)
+        self.dpsifr = bytearray(4)
+        self.dpsiegr = bytearray(4)
+        # RSTSR0/RSTSR1 at 0x0008C290/0x0008C291 (DPSRSTF is bit 7 of RSTSR0).
+        self.rstsr0_lp = 0x01
+        self.rstsr1_lp = 0x00
+
+    @property
+    def dpsby(self) -> bool:
+        """DPSBYCR.DPSBY: execute WAIT into deep software standby."""
+        return bool(self.dpsbycr & 0x80)
+
+    @property
+    def iokeep(self) -> bool:
+        """DPSBYCR.IOKEEP: retain I/O port state through deep standby."""
+        return bool(self.dpsbycr & 0x40)
+
+    def dps_edge_trigger(self, reg_index: int, bit: int, old: int, new: int) -> bool:
+        """Record an external IRQn-DS edge; return True when it is an enabled cancel source."""
+        if old == new or not (0 <= reg_index < 4 and 0 <= bit < 8):
+            return False
+        rising = bool(self.dpsiegr[reg_index] & (1 << bit))
+        if (new == 1) != rising:
+            return False
+        if not (self.dpsier[reg_index] & (1 << bit)):
+            return False
+        self.dpsifr[reg_index] |= 1 << bit
+        return True
+
+    def dps_cancel_request(self, reg_index: int, bit: int) -> bool:
+        """Record an internal deep-standby cancel source (RTC/USB/LVD etc.)."""
+        if not (0 <= reg_index < 4 and 0 <= bit < 8):
+            return False
+        if not (self.dpsier[reg_index] & (1 << bit)):
+            return False
+        self.dpsifr[reg_index] |= 1 << bit
+        return True
+
+    def mark_deep_standby_cancel(self) -> None:
+        """Set RSTSR0.DPSRSTF after a cancel source releases deep software standby."""
+        self.rstsr0_lp |= 0x80
+
+    def dps_state(self) -> dict:
+        """Return the DPS state retained across a deep-standby internal reset."""
+        return {
+            "dpsbycr": int(self.dpsbycr),
+            "dpsier": bytes(self.dpsier),
+            "dpsifr": bytes(self.dpsifr),
+            "dpsiegr": bytes(self.dpsiegr),
+            "rstsr0_lp": int(self.rstsr0_lp),
+            "rstsr1_lp": int(self.rstsr1_lp),
+        }
+
+    def restore_dps_state(self, state: dict) -> None:
+        self.dpsbycr = int(state.get("dpsbycr", 0)) & 0xFF
+        self.dpsier[:] = bytes(state.get("dpsier", b"\x00" * 4))[:4].ljust(4, b"\x00")
+        self.dpsifr[:] = bytes(state.get("dpsifr", b"\x00" * 4))[:4].ljust(4, b"\x00")
+        self.dpsiegr[:] = bytes(state.get("dpsiegr", b"\x00" * 4))[:4].ljust(4, b"\x00")
+        self.rstsr0_lp = int(state.get("rstsr0_lp", 0x01)) & 0xFF
+        self.rstsr1_lp = int(state.get("rstsr1_lp", 0)) & 0xFF
 
     def _read_oscovfsr(self) -> int:
         return (
@@ -127,7 +196,7 @@ class SystemController:
         )
 
         mem.bind_register(
-            0x000800A2, 1, lambda: self.mofcr, lambda v: setattr(self, "mofcr", v & 0xFF), name="SYSTEM.MOFCR"
+            0x000800A2, 1, lambda: self.moscwtcr, lambda v: setattr(self, "moscwtcr", v & 0xFF), name="SYSTEM.MOSCWTCR"
         )
         mem.bind_register(
             0x000800B0, 1, lambda: self.rstsr2, lambda v: setattr(self, "rstsr2", v & 0xFF), name="SYSTEM.RSTSR2"
@@ -145,8 +214,71 @@ class SystemController:
             0x000803FE, 2, lambda: self.prcr, self._write_prcr, name="SYSTEM.PRCR"
         )
 
+        self._install_deep_standby(mem)
+
         if self._install_spi_status:
             # Phase 1 placeholder for Phase 4 SPI flash status register.
             mem.bind_register(
                 0x000D0048, 2, lambda: 0xFFFF, lambda _v: None, name="SPI.FLASH_STATUS"
             )
+
+    def _install_deep_standby(self, mem: MemoryBus) -> None:
+        """Bind 0x0008C280..0x0008C295: deep software standby and low-power SYSTEM registers."""
+        mem.bind_register(
+            0x0008C280, 1, lambda: self.dpsbycr, lambda v: setattr(self, "dpsbycr", v & 0xFF), name="SYSTEM.DPSBYCR"
+        )
+        mem.bind_register(0x0008C281, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C281")
+        for idx in range(4):
+            base = 0x0008C282 + idx
+            mem.bind_register(
+                base,
+                1,
+                (lambda i=idx: self.dpsier[i]),
+                (lambda v, i=idx: self.dpsier.__setitem__(i, v & 0xFF)),
+                name=f"SYSTEM.DPSIER{idx}",
+            )
+        for idx in range(4):
+            base = 0x0008C286 + idx
+            # Writing 0 clears flags; writing 1 leaves them unchanged.
+            mem.bind_register(
+                base,
+                1,
+                (lambda i=idx: self.dpsifr[i]),
+                (lambda v, i=idx: self.dpsifr.__setitem__(i, self.dpsifr[i] & (v & 0xFF))),
+                name=f"SYSTEM.DPSIFR{idx}",
+            )
+        for idx in range(4):
+            base = 0x0008C28A + idx
+            mem.bind_register(
+                base,
+                1,
+                (lambda i=idx: self.dpsiegr[i]),
+                (lambda v, i=idx: self.dpsiegr.__setitem__(i, v & 0xFF)),
+                name=f"SYSTEM.DPSIEGR{idx}",
+            )
+        mem.bind_register(0x0008C28E, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C28E")
+        mem.bind_register(0x0008C28F, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C28F")
+        mem.bind_register(
+            0x0008C290,
+            1,
+            lambda: self.rstsr0_lp,
+            lambda v: setattr(self, "rstsr0_lp", self.rstsr0_lp & (v & 0xFF)),
+            name="SYSTEM.RSTSR0",
+        )
+        mem.bind_register(
+            0x0008C291,
+            1,
+            lambda: self.rstsr1_lp,
+            lambda v: setattr(self, "rstsr1_lp", self.rstsr1_lp & (v & 0xFF)),
+            name="SYSTEM.RSTSR1",
+        )
+        mem.bind_register(0x0008C292, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C292")
+        mem.bind_register(
+            0x0008C293, 1, lambda: self.mofcr, lambda v: setattr(self, "mofcr", v & 0xFF), name="SYSTEM.MOFCR"
+        )
+        mem.bind_register(
+            0x0008C294, 1, lambda: self.hocopcr, lambda v: setattr(self, "hocopcr", v & 0xFF), name="SYSTEM.HOCOPCR"
+        )
+        mem.bind_register(
+            0x0008C295, 1, lambda: self.volsr, lambda v: setattr(self, "volsr", v & 0xFF), name="SYSTEM.VOLSR"
+        )
