@@ -133,6 +133,8 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "stall_lo": int(session._stall_lo),
             "stall_hi": int(session._stall_hi),
             "stall_ticks": int(session._stall_ticks),
+            "deep_standby": bool(session._deep_standby),
+            "deep_wake_pending": bool(session._deep_wake_pending),
         },
         "memory": {
             "current_tick": int(session.mem.current_tick),
@@ -174,12 +176,21 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "lococr": int(system.lococr),
             "ilococr": int(system.ilococr),
             "hococr": int(system.hococr),
+            "moscwtcr": int(system.moscwtcr),
             "mofcr": int(system.mofcr),
+            "hocopcr": int(system.hocopcr),
+            "volsr": int(system.volsr),
             "rstsr2": int(system.rstsr2),
             "rstsr0": int(system.rstsr0),
             "rstsr1": int(system.rstsr1),
             "prcr": int(system.prcr),
             "software_resets": int(system.software_resets),
+            "dpsbycr": int(system.dpsbycr),
+            "dpsier": _bytes_to_hex(system.dpsier),
+            "dpsifr": _bytes_to_hex(system.dpsifr),
+            "dpsiegr": _bytes_to_hex(system.dpsiegr),
+            "rstsr0_lp": int(system.rstsr0_lp),
+            "rstsr1_lp": int(system.rstsr1_lp),
         },
         "icu": {
             "ir": _bytes_to_hex(icu.ir),
@@ -569,6 +580,8 @@ def apply_snapshot(
     session._stall_lo = int(sess_d["stall_lo"])
     session._stall_hi = int(sess_d["stall_hi"])
     session._stall_ticks = int(sess_d["stall_ticks"])
+    session._deep_standby = bool(sess_d.get("deep_standby", False))
+    session._deep_wake_pending = bool(sess_d.get("deep_wake_pending", False))
     session._png = None
     session._png_key = None
 
@@ -595,10 +608,25 @@ def apply_snapshot(
     for field in (
         "syscr0", "syscr1", "mstpcra", "mstpcrb", "mstpcrc", "mstpcrd",
         "sckcr", "sckcr2", "sckcr3", "pllcr", "pllcr2", "mosccr", "sosccr",
-        "lococr", "ilococr", "hococr", "mofcr", "rstsr2", "rstsr0", "rstsr1",
+        "lococr", "ilococr", "hococr", "rstsr2", "rstsr0", "rstsr1",
         "prcr", "software_resets",
     ):
         setattr(system, field, int(sys_d[field]))
+    if "moscwtcr" in sys_d:
+        system.moscwtcr = int(sys_d["moscwtcr"])
+        system.mofcr = int(sys_d.get("mofcr", 0))
+    else:
+        # Older snapshots stored MOSCWTCR under the legacy "mofcr" key.
+        system.moscwtcr = int(sys_d.get("mofcr", 0))
+        system.mofcr = 0
+    system.hocopcr = int(sys_d.get("hocopcr", 0))
+    system.volsr = int(sys_d.get("volsr", 0))
+    system.dpsbycr = int(sys_d.get("dpsbycr", 0))
+    system.dpsier[:] = _hex_to_bytes(sys_d.get("dpsier", "00000000"), expected_len=4, name="dpsier")
+    system.dpsifr[:] = _hex_to_bytes(sys_d.get("dpsifr", "00000000"), expected_len=4, name="dpsifr")
+    system.dpsiegr[:] = _hex_to_bytes(sys_d.get("dpsiegr", "00000000"), expected_len=4, name="dpsiegr")
+    system.rstsr0_lp = int(sys_d.get("rstsr0_lp", 0x01))
+    system.rstsr1_lp = int(sys_d.get("rstsr1_lp", 0))
 
     # Apply ICU.
     icu = session.icu

@@ -227,6 +227,7 @@ class EmuSession:
         self.gpio.set_default_pull(PORTG, 0xEF, True)
         self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
         self.icu.install_gpio(self.gpio)
+        self._install_deep_standby_wake()
 
         self.spiflash = ScifaSpiFlash()
         self.spiflash.chip = self.chips["spi"]
@@ -288,6 +289,8 @@ class EmuSession:
         self._stall_lo = 0
         self._stall_hi = 0
         self._stall_ticks = 0
+        self._deep_standby = False
+        self._deep_wake_pending = False
         if boot_steps > 0:
             self._run_steps(boot_steps)
 
@@ -334,7 +337,90 @@ class EmuSession:
             ),
         }
 
+    def _install_deep_standby_wake(self) -> None:
+        """Watch PORT3 pins 0..7 as IRQ0..IRQ7 deep-standby cancel inputs."""
+        for pin in range(8):
+            self.gpio.watch_pin(PORT3, pin, self._make_dps_irq_watcher(pin))
+
+    def _make_dps_irq_watcher(self, pin: int):
+        def _on_pin_change(port: int, pin: int, old: int, new: int) -> None:
+            if not self.system.dps_edge_trigger(0, pin, old, new):
+                return
+            if self._deep_standby:
+                self._deep_wake_pending = True
+                self._request_reschedule()
+
+        return _on_pin_change
+
+    def _enter_deep_standby(self) -> None:
+        self._deep_standby = True
+        self._deep_wake_pending = False
+        self.status = "waiting"
+        self.cpu.waiting = True
+
+    def _wake_from_deep_standby(self) -> None:
+        """Apply the internal reset generated when deep software standby is cancelled."""
+        system = self.system
+        system.mark_deep_standby_cancel()
+        dps = system.dps_state()
+        saved = {
+            "ticks": self.ticks,
+            "seq": self.seq,
+            "exec_wall_ms": self.exec_wall_ms,
+            "ram_low": bytes(self.mem.ram_low),
+            "ram_high": bytes(self.mem.ram_high),
+            "ext_ram": bytes(self.mem.ext_ram),
+            "gpio": {
+                name: bytes(getattr(self.gpio, name))
+                for name in ("pdr", "podr", "pmr", "odr", "pcr", "dscr", "_od_mask")
+            },
+            "rtc_start": self.rtc.start,
+            "rtc_epoch": self.rtc.epoch_ms,
+            "key_events": list(self._key_events),
+            "key_ready": self._key_ready,
+            "hold_start": self._hold_start,
+            "encoders": list(self.subcpu.encoders),
+            "encoder_events": list(self._encoder_events),
+            "active_key": self._active_key,
+            "pressed_key": self._pressed_key,
+            "pressed_keys": set(self.keypad.pressed_keys),
+        }
+        self._reset(boot_steps=0)
+        self.system.restore_dps_state(dps)
+        self.ticks = saved["ticks"]
+        self.mem.current_tick = self.ticks
+        self.seq = saved["seq"]
+        self.exec_wall_ms = saved["exec_wall_ms"]
+        self.mem.ram_low[:] = saved["ram_low"]
+        self.mem.ram_high[:] = saved["ram_high"]
+        self.mem.ext_ram[:] = saved["ext_ram"]
+        if dps["dpsbycr"] & 0x40:  # IOKEEP retains port configuration until firmware clears it
+            for name, data in saved["gpio"].items():
+                getattr(self.gpio, name)[:] = data
+        self.rtc.start = saved["rtc_start"]
+        self.rtc.epoch_ms = saved["rtc_epoch"]
+        self.rtc._last_second = self.rtc.seconds(self.ticks)
+        self._key_events = deque(saved["key_events"])
+        self._key_ready = saved["key_ready"]
+        self._hold_start = saved["hold_start"]
+        self.subcpu.encoders = list(saved["encoders"])
+        self._encoders = list(saved["encoders"])
+        self._encoder_events = deque(saved["encoder_events"])
+        self._active_key = saved["active_key"]
+        self._pressed_key = saved["pressed_key"]
+        self.keypad.pressed_keys = set(saved["pressed_keys"])
+        self.keypad._sync_outputs()
+        self._deep_standby = False
+        self._deep_wake_pending = False
+        self.status = "reset"
+
     def _run_steps(self, count: int) -> None:
+        if self._deep_standby:
+            if not self._deep_wake_pending:
+                self.status = "waiting"
+                self.seq += 1
+                return
+            self._wake_from_deep_standby()
         end_steps = self.cpu.steps + count
         try:
             while self.cpu.steps < end_steps:
@@ -346,6 +432,9 @@ class EmuSession:
                 if budget <= 0:
                     break
                 if self.cpu.waiting:
+                    if self.system.dpsby:
+                        self._enter_deep_standby()
+                        break
                     self.cpu.steps = limit
                     self.status = "waiting"
                     continue
@@ -356,6 +445,9 @@ class EmuSession:
                     self.system.software_resets = resets
                     self.status = "reset"
                     break
+                if self.cpu.waiting and self.system.dpsby:
+                    self._enter_deep_standby()
+                    break
                 if self.status == "breakpoint":
                     break
         except (RxTrap, MemoryErrorTrap) as exc:
@@ -363,7 +455,8 @@ class EmuSession:
             if self.status != status:
                 _log(f"固件执行异常: {status}（PC=0x{self.cpu.pc:08X}）")
             self.status = status
-        self.timers.sync(self.cpu.steps)
+        if not self._deep_standby:
+            self.timers.sync(self.cpu.steps)
         self.seq += 1
 
     def begin_hold(self, action: dict[str, Any]) -> None:
@@ -455,9 +548,10 @@ class EmuSession:
             self.ticks += 1
             self.mem.current_tick = self.ticks
             self.rtc.advance(self.ticks)
-            self.sdhi.tick()
-            self.gps.tick()
-            self.audio.tick()
+            if not self._deep_standby:
+                self.sdhi.tick()
+                self.gps.tick()
+                self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
             self._check_stall()
@@ -655,6 +749,7 @@ class EmuSession:
                 "power_mv": self.subcpu.power_mv,
                 "power_presets": POWER_PRESETS,
                 "panel_powered": self.panel_powered(),
+                "deep_standby": self._deep_standby,
                 "display_on": bool(self.lcd.display_on),
                 "eeprom_writes": self.eeprom_writes,
                 "audio_rate": self.audio.rate,
