@@ -9,6 +9,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from tools._id52 import dat, rxdis, unpack
+from tools._id52.runtime import create_directory
 from tools.analysis.probe_id50 import EXPECTED
 
 
@@ -60,6 +61,16 @@ class ID50UnpackTests(unittest.TestCase):
                 self.assertEqual(c["offset"], start)
                 self.assertEqual(c["signature_hex"], self.raw[start + c["stored_size"]:end].hex())
                 self.assertEqual(hashlib.sha256((out_raw / c["file"]).read_bytes()).hexdigest(), digest)
+
+    def test_runtime_directory_seeds_dsp_bootloader_version(self):
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
+            target = Path(tmp) / "radio"
+            create_directory(self.source, target)
+            spi = (target / "spi.bin").read_bytes()
+            marker = b"0.10-000".decode().encode("utf-16be")
+            self.assertEqual(spi[0x3FFEE:0x3FFEE + len(marker)], marker)
+            manifest = json.loads((target / "runtime.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["model"], "ID-50")
 
     def test_verify_and_disasm(self):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:

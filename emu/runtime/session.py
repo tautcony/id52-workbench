@@ -19,7 +19,6 @@ from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus, MemoryErrorTrap
 from emu.core.storage import PARTS, Mounts
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
-from emu.hardware.board.dsp import DspSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES, KeypadMatrix
@@ -592,6 +591,7 @@ class EmuSession:
                 self.sdhi.tick()
                 if self.gps is not None:
                     self.gps.tick()
+                self.dsp.tick()
                 self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break

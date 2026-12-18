@@ -1,6 +1,6 @@
 # 外部外设与板级总线协议（Bit-Bang / SPI Flash / 按键 / ADC / 音频）
 
-对象：`emu/hardware/board/subcpu.py`、`emu/hardware/board/eeprom.py`、`emu/hardware/board/rtc.py`、`emu/hardware/board/spiflash.py`、`emu/hardware/board/dsp.py`、`emu/hardware/board/keypad.py`、`emu/hardware/onchip/adc.py`、`emu/hardware/board/audio.py`，对应 `build/122`–`build/127` 的外设总线协议与内部模拟逻辑。
+对象：`emu/hardware/board/subcpu.py`、`emu/hardware/board/eeprom.py`、`emu/hardware/board/rtc.py`、`emu/hardware/board/spiflash.py`、`emu/hardware/board/dsp.py`（公共抽象）、`emu/hardware/board/dsp_id52.py`、`emu/hardware/board/dsp_id50.py`、`emu/hardware/board/keypad.py`、`emu/hardware/onchip/adc.py`、`emu/hardware/board/audio.py`，对应 `build/122`–`build/127` 的外设总线协议与内部模拟逻辑。
 
 ## 1. GPIO Bit-Bang 从设备
 
@@ -36,9 +36,15 @@
   - `122`/`123` → `"3.41-000"`，`125` → `"3.51-000"`，`126`/`127` → `"3.61-000"`（五版 `0x10020` 与 `0x3FFEE` 两处一致）。
 - 模型支持写使能、页编程及 4 KiB / 64 KiB 擦除，提交后写回芯片镜像。旧目录可通过 CLI 的 `--dsp <component3.bin>` 提供初始内容。详见[运行目录与物理存储](storage.md)。
 
-### 2.2 SCI1 DSP 启动串口（`IC18`：`TI TMS320C5517AZCHA20`，`emu/hardware/board/dsp.py`）
-- `DspSerial` 绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`）、`PORT3.4`（`REQ`）与 `ICU.IR[60]`（`SCI1_RXI`）。
-- 复位时拉高 `PORT3.4` 通知主控读取启动帧；当 `CS#` 为低且固件写入 `TDR` 时，按字节返回 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`；帧发送完毕后拉低 `PORT3.4`。
+### 2.2 SCI1 DSP 串口（`IC18`：`TI TMS320C5517AZCHA20`，`emu/hardware/board/dsp.py` / `dsp_id52.py` / `dsp_id50.py`）
+- `dsp.py` 提供公共抽象 `DspDevice`：版本字段解析、SCI1 寄存器与 `RDRF` 中断处理、`reset()` / `install()` / `tick()` 生命周期；各机型实现只处理自己的协议和引脚行为。
+- `DspSerial` 用于 ID-52：绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`）、`PORT3.4`（`REQ`）与 `ICU.IR[60]`（`SCI1_RXI`）。复位时拉高 `PORT3.4` 通知主控读取启动帧；当 `CS#` 为低且固件写入 `TDR` 时，按字节返回 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`；帧发送完毕后拉低 `PORT3.4`。
+- `DspProtocol` 用于 ID-50，绑定同一组 SCI1 寄存器与 `ICU.IR[60]`，并把 `PORTJ.5`（`0x8C052` bit5）作为 DSP 就绪输入驱动，不再由 `ID50_MODEL.gpio_pulls` 强制上拉。复位时队列预置版本帧，主控使能接收并推进 1 ms tick 后按字节经 `RDR` 送出；启动帧送完后同时置 `PORTJ.5=1`、`PORT3.4=0`。
+- ID-50 更新 DAT 只提供 0x00000..0x2FFFF 的 DSP 应用镜像；主控还会校验 SPI Flash `0x3FFEE` 的 DSP 引导版本字段 `0.10-000`。`id52 runtime` 创建目录时通过模型声明的 `seed_dsp_flash` 钩子写入该出厂字段；已有目录应重新生成。
+- ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。主控写入 `TDR` 的字节进入请求解析器，已确认的请求/响应帧长度按 `0xFFEC473E` 的长度表实现：
+  - `0x01→0x02`（载荷 2）、`0x03→0x04`（42）、`0x05→0x06`（2）、`0x07→0x08`（7）、`0x12→0x0C`（2）、`0x14→0x19`（2）、`0x16→0x09`（3）、`0x40→0x41`（6）、`0x52→0x60`（14）、`0x53→0x73`（1）、`0x54→0x75`（42）、`0x70→0x71`（1）。
+  - `0x00` 为版本请求，复位时已排队版本应答，不再重复应答；`0x30`/`0x31` 等无主控消费状态位的帧按无应答处理。当前响应载荷按固定长度零填充，DSP 状态位和各字段的实际语义尚未实现。
+  - 主控写 `TDR` 时，若有待送响应字节则经 `RDR` 返回该字节，否则返回空闲 `0xFF` 以保持现有全双工字节交换；`tick()` 在主控未写 `TDR` 时也会继续推进响应队列。
 
 ### 2.3 按键矩阵、侧键与 S12AD0/1（`emu/hardware/board/keypad.py`, `emu/hardware/onchip/adc.py`）
 - **侧键**（均采用 `TAFG1-12WQR` 开关）：`PORT3.PIDR`（`0x8C043`）bit5 = `S14 [SQL]`（`SQL` / `MONI`）、bit1 = `S13 [PWR]`（`PWR_SW` / `POWER`，低有效）。`S15 [PTT]`（`INTPTT`）经 [Sub-CPU](side-keys.md) `payload[51].bit0` 低有效上报。

@@ -47,6 +47,8 @@ def create_directory(
         for key in profile.required_images:
             filename = IMAGES[key]
             image = mounts.load(key, seeds.get(key, b""))
+            if key == "spi":
+                profile.seed_dsp_flash(image.data)
             (staging / filename).write_bytes(image.data)
         (staging / EEPROM).write_bytes(settings.ljust(EEPROM_SIZE, b"\xff"))
         if sd:

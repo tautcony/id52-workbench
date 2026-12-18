@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
 
-from emu.hardware.board.dsp import DspSerial
+from emu.hardware.board.dsp_id50 import DspProtocol, seed_id50_flash
+from emu.hardware.board.dsp_id52 import DspSerial
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.mono_lcd import MonoLcdController
 from emu.hardware.onchip.gpio import PORT3, PORTC, PORTG
@@ -25,6 +26,7 @@ class BoardModel:
     gpio_pulls: tuple[tuple[int, int, bool], ...] = ()
     lcd_kind: str = "st7796s"
     dsp_kind: str = "id52-sci1"
+    dsp_flash_seed: Callable[[bytearray], None] | None = None
 
     def create_lcd(self) -> Any:
         """Instantiate the LCD controller configured for this model."""
@@ -39,8 +41,13 @@ class BoardModel:
         if self.dsp_kind == "id52-sci1":
             return DspSerial(rom)
         if self.dsp_kind == "id50-sci1":
-            return DspSerial(rom, expected_size=0x30000, backup_offset=0x2FFEE)
+            return DspProtocol(rom, expected_size=0x30000, backup_offset=0x2FFEE)
         raise ValueError(f"未知 DSP 类型：{self.dsp_kind!r}")
+
+    def seed_dsp_flash(self, data: bytearray) -> None:
+        """Apply factory DSP flash content that is not part of the update DAT."""
+        if self.dsp_flash_seed is not None:
+            self.dsp_flash_seed(data)
 
 
 ID52_MODEL = BoardModel(
@@ -72,9 +79,9 @@ ID50_MODEL = BoardModel(
     has_subcpu=False,
     has_parallel_nor=False,
     has_gps=False,
-    gpio_pulls=((18, 1 << 5, True),),
     lcd_kind="id50-mono",
     dsp_kind="id50-sci1",
+    dsp_flash_seed=seed_id50_flash,
 )
 
 MODELS: dict[str, BoardModel] = {

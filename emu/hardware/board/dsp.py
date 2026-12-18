@@ -1,10 +1,18 @@
-"""SCI1 link between the RX main CPU (IC1: R5F571MLDDBG) and the DSP (IC18: TMS320C5517AZCHA20) boot endpoint."""
+"""Common SCI1 DSP device abstraction.
+
+Both radio models attach a TI TMS320C5517 DSP to SCI1. This module owns the
+parts shared by both implementations: firmware version decoding, SCI1 register
+state, RDRF interrupt handling, and the small DspDevice lifecycle contract.
+Model-specific protocol behavior lives in ``dsp_id52.py`` and ``dsp_id50.py``.
+"""
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
+
 from emu.core.memory import MemoryBus
 from emu.hardware.board.spiflash import SPI_FLASH_SIZE
-from emu.hardware.onchip.gpio import PORT2, PORT3, GpioController
+from emu.hardware.onchip.gpio import PORT3, GpioController
 from emu.hardware.onchip.icu import Icu
 
 # DSP 固件镜像（存放于 SPI Flash）内的版本字段位置。
@@ -14,8 +22,8 @@ DSP_VERSION_BYTES = 16  # 8 x 16-bit big-endian UTF-16BE / ASCII characters
 
 SCI1_BASE = 0x0008A020
 SCI1_RXI = 60
-_CS_PIN = 5
 _REQ_PIN = 4
+_CS_PIN = 5
 _SCR = 2
 _TDR = 3
 _SSR = 4
@@ -24,6 +32,7 @@ _RIE = 0x40
 _TE_RE = 0x30
 _RDRF = 0x40
 _ORER = 0x20
+_RE = 0x10
 
 
 def _decode_dsp_version_field(data: bytes | bytearray, offset: int) -> str | None:
@@ -90,8 +99,8 @@ def extract_dsp_version(
     }
 
 
-class DspSerial:
-    """Clock the DSP boot frame over SCI1 when P25 selects the endpoint."""
+class DspDevice(ABC):
+    """Shared SCI1 register and boot-frame plumbing for a connected DSP."""
 
     def __init__(
         self,
@@ -111,28 +120,47 @@ class DspSerial:
         self._boot_frame = bytes((len(body),)) + body
         self._gpio: GpioController | None = None
         self._icu: Icu | None = None
+        self._registers = bytearray(8)
         self.reset()
 
     def diagnostics(self) -> dict:
         """DSP 固件镜像的版本与校验结果。"""
         return dict(self.version_info)
 
+    def tick(self, ms: int = 1) -> None:
+        """Advance time-driven DSP behavior (no-op by default)."""
+
     def reset(self) -> None:
         self._registers = bytearray(8)
         self._registers[_TDR] = 0xFF
         self._registers[_SSR] = 0x84
-        self._position = 0
         if self._icu is not None:
             self._icu.clear_irq(SCI1_RXI)
-        if self._gpio is not None:
-            self._gpio.set_external_input(PORT3, _REQ_PIN, 1)
+        self._on_reset()
 
     def install(self, mem: MemoryBus, gpio: GpioController, icu: Icu) -> None:
         self._gpio = gpio
         self._icu = icu
-        gpio.set_external_input(PORT3, _REQ_PIN, int(self._position < len(self._boot_frame)))
-        mem.bind_region(SCI1_BASE, len(self._registers),
-                        read=self._read, write=self._write, name="SCI1")
+        mem.bind_region(
+            SCI1_BASE,
+            len(self._registers),
+            read=self._read,
+            write=self._write,
+            name="SCI1",
+        )
+        self._on_install()
+
+    @abstractmethod
+    def _on_reset(self) -> None:
+        """Initialize model-specific state and pins after SCI registers reset."""
+
+    @abstractmethod
+    def _on_install(self) -> None:
+        """Drive model-specific pins after SCI1 has been bound."""
+
+    @abstractmethod
+    def _on_tdr_write(self, byte: int) -> None:
+        """React to one byte written to TDR while TE and RE are enabled."""
 
     def _read(self, addr: int, width: int) -> int:
         value = 0
@@ -153,24 +181,9 @@ class DspSerial:
             elif offset != _RDR:
                 self._registers[offset] = byte
             if offset == _TDR and self._registers[_SCR] & _TE_RE == _TE_RE:
-                self._transfer()
+                self._on_tdr_write(byte)
             if offset in (_SCR, _SSR):
                 self._update_irq()
-
-    def _transfer(self) -> None:
-        assert self._gpio is not None
-        response = 0xFF
-        if not self._gpio.read_pin(PORT2, _CS_PIN) and self._position < len(self._boot_frame):
-            response = self._boot_frame[self._position]
-            self._position += 1
-            if self._position == len(self._boot_frame):
-                self._gpio.set_external_input(PORT3, _REQ_PIN, 0)
-        if self._registers[_SSR] & _RDRF:
-            self._registers[_SSR] |= _ORER
-        else:
-            self._registers[_RDR] = response
-            self._registers[_SSR] |= _RDRF
-        self._update_irq()
 
     def _update_irq(self) -> None:
         assert self._icu is not None
