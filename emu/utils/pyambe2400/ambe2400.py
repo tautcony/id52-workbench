@@ -237,6 +237,35 @@ def decode_tone_info(ambe_d: Sequence[int]) -> ToneInfo:
     return ToneInfo(index=b1, volume=b2, kind="invalid", frequency_hz=None)
 
 
+# Precomputed IDCT cosine tables for decode_ambe2400_parms:
+# - 8-point IDCT for Gm[2..8] (Gm[1] is always 0.0; ak = 2.0 for m >= 2).
+_IDCT8_COS: tuple[tuple[float, ...], ...] = tuple(
+    tuple(
+        2.0 * math.cos((math.pi * (m - 1) * (i - 0.5)) / 8.0)
+        for m in range(2, 9)
+    )
+    for i in range(1, 9)
+)
+
+# - Block IDCT cosine tables for Ci,k -> Tl (k > 6 is always 0.0).
+_IDCT_BLOCK_COS: dict[int, tuple[tuple[float, ...], ...]] = {
+    ji: tuple(
+        tuple(
+            (1.0 if k == 1 else 2.0)
+            * math.cos((math.pi * (k - 1) * (j - 0.5)) / ji)
+            for k in range(1, min(ji, 6) + 1)
+        )
+        for j in range(1, ji + 1)
+    )
+    for ji in {v for row in AMBE_PLUS_LMPRBL for v in row if v > 0}
+}
+
+_HALF_LOG2_L: tuple[float, ...] = tuple(
+    0.0 if l == 0 else 0.5 * math.log2(l) for l in range(57)
+)
+_RCONST = 1.0 / (2.0 * math.sqrt(2.0))
+
+
 def decode_ambe2400_parms(
     ambe_d: Sequence[int], cur_mp: MbeParms, prev_mp: MbeParms
 ) -> int:
@@ -266,14 +295,16 @@ def decode_ambe2400_parms(
         if tone.kind == "invalid":
             cur_mp.w0 = (2.0 * math.pi) / 32.0
             cur_mp.L = 14
+            cur_Vl = cur_mp.Vl
             for l in range(1, 15):
-                cur_mp.Vl[l] = 0
+                cur_Vl[l] = 0
         return 3
 
     # Fundamental frequency f0 and angular frequency w0
     f0 = 2.0 ** (-4.311767578125 - (2.1336e-2 * (b0 + 0.5)))
-    cur_mp.w0 = f0 * 2.0 * math.pi
-    unvc = 0.2046 / math.sqrt(cur_mp.w0)
+    w0 = f0 * (2.0 * math.pi)
+    cur_mp.w0 = w0
+    unvc = 0.2046 / math.sqrt(w0)
 
     # Number of harmonics L
     L = AMBE_PLUS_L_TABLE[b0]
@@ -287,9 +318,10 @@ def decode_ambe2400_parms(
         | (ambe_d[41] & 1)
     )
     vuv_row = AMBE_PLUS_VUV[b1]
+    cur_Vl = cur_mp.Vl
+    scale_f0 = 16.0 * f0
     for l in range(1, L + 1):
-        jl = int(l * 16.0 * f0)
-        cur_mp.Vl[l] = vuv_row[jl]
+        cur_Vl[l] = vuv_row[int(l * scale_f0)]
 
     # Gain vector (b2: 6 bits)
     b2 = (
@@ -300,11 +332,9 @@ def decode_ambe2400_parms(
         | ((ambe_d[42] & 1) << 1)
         | (ambe_d[43] & 1)
     )
-    delta_gamma = AMBE_PLUS_DG[b2]
-    cur_mp.gamma = delta_gamma + (0.5 * prev_mp.gamma)
+    cur_mp.gamma = AMBE_PLUS_DG[b2] + (0.5 * prev_mp.gamma)
 
     # PRBA vectors (b3: 9 bits, b4: 7 bits)
-    Gm = [0.0] * 9
     b3 = (
         ((ambe_d[10] & 1) << 8)
         | ((ambe_d[11] & 1) << 7)
@@ -316,7 +346,7 @@ def decode_ambe2400_parms(
         | ((ambe_d[44] & 1) << 1)
         | (ambe_d[45] & 1)
     )
-    Gm[2], Gm[3], Gm[4] = AMBE_PLUS_PRBA24[b3]
+    g2, g3, g4 = AMBE_PLUS_PRBA24[b3]
 
     b4 = (
         ((ambe_d[17] & 1) << 6)
@@ -327,30 +357,13 @@ def decode_ambe2400_parms(
         | ((ambe_d[46] & 1) << 1)
         | (ambe_d[47] & 1)
     )
-    Gm[5], Gm[6], Gm[7], Gm[8] = AMBE_PLUS_PRBA58[b4]
+    g5, g6, g7, g8 = AMBE_PLUS_PRBA58[b4]
 
-    # Compute Ri via 8-point IDCT
-    cos = math.cos
-    pi = math.pi
-    Ri = [0.0] * 9
-    for i in range(1, 9):
-        total = 0.0
-        for m in range(1, 9):
-            am = 1.0 if m == 1 else 2.0
-            total += am * Gm[m] * cos((pi * (m - 1) * (i - 0.5)) / 8.0)
-        Ri[i] = total
-
-    # First two elements of each Ci,k block
-    rconst = 1.0 / (2.0 * math.sqrt(2.0))
-    Cik = [[0.0] * 18 for _ in range(5)]
-    Cik[1][1] = 0.5 * (Ri[1] + Ri[2])
-    Cik[1][2] = rconst * (Ri[1] - Ri[2])
-    Cik[2][1] = 0.5 * (Ri[3] + Ri[4])
-    Cik[2][2] = rconst * (Ri[3] - Ri[4])
-    Cik[3][1] = 0.5 * (Ri[5] + Ri[6])
-    Cik[3][2] = rconst * (Ri[5] - Ri[6])
-    Cik[4][1] = 0.5 * (Ri[7] + Ri[8])
-    Cik[4][2] = rconst * (Ri[7] - Ri[8])
+    # Compute Ri via precomputed 8-point IDCT (Gm[1] == 0.0)
+    r1, r2, r3, r4, r5, r6, r7, r8 = (
+        g2 * c2 + g3 * c3 + g4 * c4 + g5 * c5 + g6 * c6 + g7 * c7 + g8 * c8
+        for c2, c3, c4, c5, c6, c7, c8 in _IDCT8_COS
+    )
 
     # Higher-order coefficients (HOC)
     b5 = (
@@ -373,75 +386,84 @@ def decode_ambe2400_parms(
     )
     b8 = ((ambe_d[35] & 1) << 3) | ((ambe_d[36] & 1) << 2) | ((ambe_d[37] & 1) << 1)
 
-    Ji = (0,) + AMBE_PLUS_LMPRBL[L]
-    hoc_tables = (
-        None,
-        AMBE_PLUS_HOC_B5[b5],
-        AMBE_PLUS_HOC_B6[b6],
-        AMBE_PLUS_HOC_B7[b7],
-        AMBE_PLUS_HOC_B8[b8],
+    rconst = _RCONST
+    blocks = (
+        (0.5 * (r1 + r2), rconst * (r1 - r2), AMBE_PLUS_HOC_B5[b5]),
+        (0.5 * (r3 + r4), rconst * (r3 - r4), AMBE_PLUS_HOC_B6[b6]),
+        (0.5 * (r5 + r6), rconst * (r5 - r6), AMBE_PLUS_HOC_B7[b7]),
+        (0.5 * (r7 + r8), rconst * (r7 - r8), AMBE_PLUS_HOC_B8[b8]),
     )
-    for block_idx in range(1, 5):
-        hoc = hoc_tables[block_idx]
-        for k in range(3, Ji[block_idx] + 1):
-            Cik[block_idx][k] = 0.0 if k > 6 else hoc[k - 3]
+    ji_tuple = AMBE_PLUS_LMPRBL[L]
 
-    # Inverse DCT each Ci,k block to produce Tl
-    Tl = [0.0] * 57
+    # Inverse DCT each Ci,k block to produce Tl (k > 6 is always 0.0)
+    Tl = [0.0] * (L + 1)
     l = 1
-    for i in range(1, 5):
-        ji = Ji[i]
-        for j in range(1, ji + 1):
-            total = 0.0
-            for k in range(1, ji + 1):
-                ak = 1.0 if k == 1 else 2.0
-                total += ak * Cik[i][k] * cos((pi * (k - 1) * (j - 0.5)) / ji)
-            Tl[l] = total
-            l += 1
+    sum42 = 0.0
+    idct_block_cos = _IDCT_BLOCK_COS
+    for idx in range(4):
+        ji = ji_tuple[idx]
+        c1_val, c2_val, hoc = blocks[idx]
+        cos_rows = idct_block_cos[ji]
+        if ji >= 6:
+            h0, h1, h2, h3 = hoc[0], hoc[1], hoc[2], hoc[3]
+            for row in cos_rows:
+                val = (
+                    c1_val * row[0]
+                    + c2_val * row[1]
+                    + h0 * row[2]
+                    + h1 * row[3]
+                    + h2 * row[4]
+                    + h3 * row[5]
+                )
+                Tl[l] = val
+                sum42 += val
+                l += 1
+        else:
+            coeffs = (c1_val, c2_val) + hoc[: max(0, ji - 2)]
+            for row in cos_rows:
+                val = 0.0
+                for cv, rv in zip(coeffs, row):
+                    val += cv * rv
+                Tl[l] = val
+                sum42 += val
+                l += 1
 
     # Determine log2Ml by applying Tl to interpolated previous log2Ml
-    if cur_mp.L > prev_mp.L:
-        last_m = prev_mp.Ml[prev_mp.L]
-        last_log2m = prev_mp.log2Ml[prev_mp.L]
-        for l in range(prev_mp.L + 1, cur_mp.L + 1):
-            prev_mp.Ml[l] = last_m
-            prev_mp.log2Ml[l] = last_log2m
-    prev_mp.log2Ml[0] = prev_mp.log2Ml[1]
-    prev_mp.Ml[0] = prev_mp.Ml[1]
+    prev_L = prev_mp.L
+    prev_Ml = prev_mp.Ml
+    prev_log2Ml = prev_mp.log2Ml
+    if L > prev_L:
+        last_m = prev_Ml[prev_L]
+        last_log2m = prev_log2Ml[prev_L]
+        for l in range(prev_L + 1, L + 1):
+            prev_Ml[l] = last_m
+            prev_log2Ml[l] = last_log2m
+    prev_log2Ml[0] = prev_log2Ml[1]
+    prev_Ml[0] = prev_Ml[1]
 
-    flokl = [0.0] * (L + 1)
-    intkl = [0] * (L + 1)
-    deltal = [0.0] * (L + 1)
-
+    interp = [0.0] * (L + 1)
     sum43 = 0.0
-    ratio_l = prev_mp.L / L
-    max_k = len(prev_mp.log2Ml) - 1
+    ratio_l = prev_L / L
+    max_k = len(prev_log2Ml) - 1
     for l in range(1, L + 1):
         flok = ratio_l * l
         intk = int(flok)
         delta = flok - intk
-        flokl[l] = flok
-        intkl[l] = intk
-        deltal[l] = delta
         next_k = intk + 1 if intk < max_k else max_k
-        sum43 += ((1.0 - delta) * prev_mp.log2Ml[intk]) + (
-            delta * prev_mp.log2Ml[next_k]
-        )
+        v = ((1.0 - delta) * prev_log2Ml[intk]) + (delta * prev_log2Ml[next_k])
+        interp[l] = v
+        sum43 += v
     sum43 = (0.65 / L) * sum43
 
-    sum42 = sum(Tl[1 : L + 1]) / L
-    big_gamma = cur_mp.gamma - (0.5 * (math.log(L) / math.log(2.0))) - sum42
-
+    big_gamma = cur_mp.gamma - _HALF_LOG2_L[L] - (sum42 / L) - sum43
+    cur_log2Ml = cur_mp.log2Ml
+    cur_Ml = cur_mp.Ml
+    exp = math.exp
     for l in range(1, L + 1):
-        intk = intkl[l]
-        delta = deltal[l]
-        next_k = intk + 1 if intk < max_k else max_k
-        c1 = 0.65 * (1.0 - delta) * prev_mp.log2Ml[intk]
-        c2 = 0.65 * delta * prev_mp.log2Ml[next_k]
-        log2_ml = Tl[l] + c1 + c2 - sum43 + big_gamma
-        cur_mp.log2Ml[l] = log2_ml
-        amp = math.exp(0.693 * log2_ml)
-        cur_mp.Ml[l] = amp if cur_mp.Vl[l] == 1 else (unvc * amp)
+        log2_ml = Tl[l] + 0.65 * interp[l] + big_gamma
+        cur_log2Ml[l] = log2_ml
+        amp = exp(0.693 * log2_ml)
+        cur_Ml[l] = amp if cur_Vl[l] == 1 else (unvc * amp)
 
     return 0
 
