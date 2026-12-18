@@ -249,6 +249,49 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertEqual(skipped, [])
         self.assertEqual(component[16:], b"ABCD\0\0\0")
 
+    def test_catalog_records_all_pointer_offsets_for_shared_ui_strings(self):
+        masu = next(slot for slot in self.catalog["japanese_texts"]["ます。"]
+                    if slot["text_offset"] == "0x5bd7f")
+        self.assertEqual(len(masu["pointer_offsets"]), 13)
+        self.assertIn("0x4c9ac", masu["pointer_offsets"])
+        fw = next(slot for slot in self.catalog["japanese_texts"]["ファームウェアを書換え"]
+                  if slot["text_offset"] == "0x5f59b")
+        self.assertEqual(fw["pointer_offsets"], ["0x4ccb0", "0x4cd98"])
+
+    def test_pointer_overrides_relocate_and_redirect_empty_strings(self):
+        component = bytearray(menu.C1_ALLOC_START + 32)
+        component[menu.EMPTY_STRING_OFFSET] = 0
+        component[menu.C1_ALLOC_START:] = b"\xFF" * 32
+        jp = "ファームウェアを書換え".encode("cp932")
+        masu = "ます。".encode("cp932")
+        component[0x100:0x100 + len(jp) + 1] = jp + b"\0"
+        component[0x120:0x120 + len(masu) + 1] = masu + b"\0"
+        component[0x40:0x44] = (core.COMPONENT1_BASE + 0x100).to_bytes(4, "big")
+        component[0x44:0x48] = (core.COMPONENT1_BASE + 0x120).to_bytes(4, "big")
+        overrides = {
+            0x40: {"pointer_offset": 0x40, "jp": "ファームウェアを書換え", "zh": "ABC"},
+            0x44: {"pointer_offset": 0x44, "jp": "ます。", "zh": ""},
+        }
+        written, skipped = menu.apply_pointer_overrides(component, overrides, {})
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(written), 2)
+        self.assertEqual(int.from_bytes(component[0x40:0x44], "big"),
+                         core.COMPONENT1_BASE + menu.C1_ALLOC_START)
+        self.assertEqual(component[menu.C1_ALLOC_START:menu.C1_ALLOC_START + 4], b"ABC\0")
+        self.assertEqual(int.from_bytes(component[0x44:0x48], "big"),
+                         core.COMPONENT1_BASE + menu.EMPTY_STRING_OFFSET)
+
+    def test_pointer_overrides_loaded_separately_with_source(self):
+        overrides = menu.load_pointer_overrides(WORDS, self.catalog)
+        self.assertIn(0x29d74, overrides)
+        self.assertEqual(overrides[0x29d74]["zh"], "Chinese")
+        self.assertIn(0x4cd98, overrides)
+        for ptr_off, entry in overrides.items():
+            self.assertTrue(entry["source"], f"0x{ptr_off:x} 缺少 source 说明")
+        shared = menu.collect_shared_targets(self.catalog, self.translations)
+        self.assertIn(0x1c1d0, shared)
+        self.assertIn(0x3a66c, shared)
+
 
 class WordlistFileTests(unittest.TestCase):
     def test_schema_and_string_types(self):
@@ -257,9 +300,15 @@ class WordlistFileTests(unittest.TestCase):
         self.assertIn("glossary", data)
         for key, value in data["translations"].items():
             self.assertIsInstance(key, str)
+            self.assertFalse(key.startswith("@"))
             self.assertIsInstance(value, list)
             self.assertEqual(len(value), 2)
             self.assertTrue(all(isinstance(item, str) for item in value))
+        for key, value in data.get("pointer_overrides", {}).items():
+            self.assertIsInstance(key, str)
+            self.assertFalse(key.startswith("@"))
+            self.assertEqual(set(value.keys()), {"source", "jp", "zh"})
+            self.assertTrue(all(isinstance(value[f], str) for f in ("source", "jp", "zh")))
 
     def test_translations_are_chinese_or_latin_only(self):
         data = json.loads(WORDS.read_text(encoding="utf-8"))
