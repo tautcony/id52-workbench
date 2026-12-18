@@ -53,10 +53,10 @@ def lzss_decompress(data: bytes, length: int) -> bytes:
     """Okumura LZSS：4KiB 环形缓冲，游标初值 0xFEE，flag 字节 LSB first，匹配 3..18 字节。"""
     if not 0 < length <= 32 * 1024 * 1024:
         raise ValueError(f"解码长度异常: {length}")
-    ring = bytearray(4096)
-    cursor = 0xFEE
+    # 前置零区模拟初始窗口，匹配可直接从已解码部分切片。
+    out = bytearray(4096)
+    length += 4096
     pos = 0
-    out = bytearray()
     while len(out) < length:
         if pos >= len(data):
             raise ValueError("LZSS flag 流截断")
@@ -71,8 +71,6 @@ def lzss_decompress(data: bytes, length: int) -> bytes:
                 v = data[pos]
                 pos += 1
                 out.append(v)
-                ring[cursor] = v
-                cursor = (cursor + 1) & 0xFFF
             else:
                 if pos + 2 > len(data):
                     raise ValueError("LZSS 匹配对截断")
@@ -82,14 +80,15 @@ def lzss_decompress(data: bytes, length: int) -> bytes:
                 count = (hi & 0x0F) + 3
                 if len(out) + count > length:
                     raise ValueError("匹配超出声明长度")
-                for j in range(count):
-                    v = ring[(start + j) & 0xFFF]
-                    out.append(v)
-                    ring[cursor] = v
-                    cursor = (cursor + 1) & 0xFFF
+                distance = ((len(out) + 0xFEE - start) & 0xFFF) or 4096
+                source = len(out) - distance
+                chunk = out[source:source + count]
+                if distance < count:
+                    chunk = (chunk * ((count + distance - 1) // distance))[:count]
+                out.extend(chunk)
     if pos != len(data):
         raise ValueError(f"压缩流未消费完: 剩余 {len(data) - pos} 字节")
-    return bytes(out)
+    return bytes(memoryview(out)[4096:])
 
 
 def lzss_compress(data: bytes, depth: int = 48, *, progress=None) -> bytes:
@@ -101,10 +100,17 @@ def lzss_compress(data: bytes, depth: int = 48, *, progress=None) -> bytes:
     table: dict[bytes, list[int]] = {}
     pos = 0
     next_update = 0
+    # 分批清理旧索引，只带入仍可引用的 4096 - 18 字节，不改变编码边界。
+    next_reset = 65536
     while pos < n:
         if progress and pos >= next_update:
             progress(pos, n)
             next_update = pos + 64 * 1024
+        if pos >= next_reset:
+            table.clear()
+            for j in range(pos - 4078, pos):
+                table.setdefault(data[j:j + 3], []).append(j)
+            next_reset = pos + 65536
         flag_offset = len(out)
         out.append(0xFF)
         for bit in range(8):
@@ -113,18 +119,23 @@ def lzss_compress(data: bytes, depth: int = 48, *, progress=None) -> bytes:
             best_len, best_start = 0, 0
             if pos >= 8 and pos + 3 <= n:
                 key = data[pos:pos + 3]
-                for cand in reversed(table.get(key, ())[-depth:]):
-                    dist = pos - cand
-                    if dist > 4078:
-                        continue
-                    limit = min(18, n - pos)
-                    ln = 3
-                    while ln < limit and data[cand + ln] == data[pos + ln]:
-                        ln += 1
-                    if ln > best_len:
-                        best_len, best_start = ln, (0xFEE + cand) & 0xFFF
-                        if ln == 18:
+                candidates = table.get(key)
+                if candidates and pos - candidates[-1] <= 4078:
+                    target = data[pos:pos + 18]
+                    limit = len(target)
+                    for rank, cand in enumerate(reversed(candidates)):
+                        if pos - cand > 4078 or (depth > 0 and rank >= depth):
                             break
+                        if best_len and data[cand + best_len] != data[pos + best_len]:
+                            continue
+                        if data.startswith(target, cand):
+                            best_len, best_start = limit, (0xFEE + cand) & 0xFFF
+                            break
+                        ln = 3
+                        while ln < limit and data[cand + ln] == data[pos + ln]:
+                            ln += 1
+                        if ln > best_len:
+                            best_len, best_start = ln, (0xFEE + cand) & 0xFFF
             if best_len >= 3:
                 out.extend((best_start & 0xFF, ((best_start >> 4) & 0xF0) | (best_len - 3)))
                 out[flag_offset] &= ~(1 << bit) & 0xFF
@@ -132,9 +143,8 @@ def lzss_compress(data: bytes, depth: int = 48, *, progress=None) -> bytes:
             else:
                 out.append(data[pos])
                 step = 1
-            for i in range(pos, pos + step):
-                if i + 3 <= n:
-                    table.setdefault(data[i:i + 3], []).append(i)
+            for i in range(pos, min(pos + step, n - 2)):
+                table.setdefault(data[i:i + 3], []).append(i)
             pos += step
     if progress:
         progress(n, n)
@@ -212,7 +222,7 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
 
 
 def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None] | None = None,
-         trailer: bytes = TRAILER, *, progress=None) -> bytes:
+         trailer: bytes = TRAILER, *, progress=None, on_verify=None) -> bytes:
     """复用未改组件的原始存储流，使其封装字节保持一致。"""
     if len(images) != 4 or len(versions) != FIELD_COUNT:
         raise ValueError("需要 4 个组件与 7 个版本字段")
@@ -228,9 +238,6 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
     for index, image in enumerate(images):
         reuse = preserved[index] if preserved else None
         if reuse is not None:
-            plain = autokey_decode(reuse, feedbacks[index])
-            if lzss_decompress(plain, len(image)) != image:
-                raise ValueError(f"component{index + 1}: 复用段与原图不一致，拒绝复用")
             blocks.append(reuse)
             continue
         update = None
@@ -241,8 +248,6 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
         if stream[0] != 0xFF:
             raise ValueError(f"component{index + 1}: 压缩流首字节不是 0xFF")
         block = autokey_encode(stream, feedbacks[index])
-        if lzss_decompress(autokey_decode(block, feedbacks[index]), len(image)) != image:
-            raise ValueError(f"component{index + 1}: 编解码往返校验失败")
         blocks.append(block)
 
     out = bytearray(MAGIC)
@@ -254,7 +259,17 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
         out.extend(block)
         out.extend(hashlib.md5(block).digest())
     out.extend(trailer)
-    return bytes(out)
+    result = bytes(out)
+    del out, blocks
+    if on_verify:
+        on_verify("  回读 DAT，核对四个组件、头部和 trailer")
+    decoded, report = unpack(result)
+    for index, (_, actual) in enumerate(decoded):
+        if actual != images[index]:
+            raise ValueError(f"component{index + 1}: 编解码往返校验失败")
+    if report["header_versions"] != versions or report["trailer_hex"] != trailer.hex():
+        raise ValueError("头部字段或 trailer 不一致")
+    return result
 
 
 def word_swap(raw: bytes) -> bytes:
@@ -596,10 +611,8 @@ def cmd_pack(args) -> int:
     changed = [i + 1 for i in range(4) if images[i] != base_images[i][1]]
     print(f"改动组件: {changed or '无'}")
     print(f"输出 {args.out}: {len(out)} 字节 (原 {len(base_raw)}, {len(out) - len(base_raw):+d})")
-    check, rep = unpack(out)
-    ok = all(check[i][1] == images[i] for i in range(4))
-    print("回读校验:", "通过" if ok else "失败")
-    return 0 if ok else 1
+    print("回读校验: 通过")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
