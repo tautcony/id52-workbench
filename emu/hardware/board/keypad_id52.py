@@ -27,6 +27,7 @@ SIDE_KEYS: dict[str, int] = {
 }
 
 # Active-LOW latch bits 4..1 select rows KS0..KS3, respectively.
+TXLED_BIT = 1 << 6  # IC38 QG
 KS0_BIT = 1 << 4
 KS1_BIT = 1 << 3
 KS2_BIT = 1 << 2
@@ -60,7 +61,7 @@ class KeypadMatrix(KeypadDevice):
     def __init__(self) -> None:
         super().__init__()
         self._shift_reg: int = 0xFFFF
-        self._latched_rows: int = 0xFFFF
+        self._latched_rows: int = 0xFFFF & ~TXLED_BIT
 
     def _install(self) -> None:
         assert self._gpio is not None
@@ -68,6 +69,9 @@ class KeypadMatrix(KeypadDevice):
         gpio.set_default_pull(PORT3, (1 << PIN_PWR_SW) | (1 << PIN_SQL), high=True)
         gpio.watch_pin(PORTC, PIN_CK, self._on_sr_clk)
         gpio.watch_pin(PORTJ, PIN_LIOSTB, self._on_sr_latch)
+
+    def tx_led_on(self) -> bool:
+        return bool(self._latched_rows & TXLED_BIT)
 
     def active_columns(self, row_mask: int | None = None) -> int:
         """Return 8-bit active-LOW column byte for Sub-CPU status payload[50]."""
@@ -84,7 +88,7 @@ class KeypadMatrix(KeypadDevice):
 
     def _reset_state(self) -> None:
         self._shift_reg = 0xFFFF
-        self._latched_rows = 0xFFFF
+        self._latched_rows = 0xFFFF & ~TXLED_BIT
 
     def _on_sr_clk(self, _port: int, _pin: int, old_lvl: int, new_lvl: int) -> None:
         if self._gpio is None:

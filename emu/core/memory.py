@@ -199,6 +199,7 @@ class MemoryBus:
         *,
         strict: bool = False,
         strict_devices: bool = False,
+        has_psram: bool = True,
         diagnostics: bool = False,
     ) -> None:
         self.faci: faci.FlashController | None = None
@@ -220,7 +221,7 @@ class MemoryBus:
         self.code_chip = Chip(self.rom)
         self.ram_low = bytearray(self.RAM_LOW_SIZE)
         self.ram_high = bytearray(self.RAM_HIGH_SIZE)
-        self.ext_ram = bytearray(self.EXT_RAM_SIZE)
+        self.ext_ram = bytearray(self.EXT_RAM_SIZE if has_psram else 0)
         self.strict = strict
         self.strict_devices = strict_devices
         self.diagnostics_enabled = diagnostics
@@ -708,7 +709,7 @@ class MemoryBus:
             return self.ram_low, addr
         if self.RAM_HIGH_BASE <= addr and addr + size <= self.RAM_HIGH_BASE + self.RAM_HIGH_SIZE:
             return self.ram_high, addr - self.RAM_HIGH_BASE
-        if self.EXT_RAM_BASE <= addr and addr + size <= self.EXT_RAM_BASE + self.EXT_RAM_SIZE:
+        if self.EXT_RAM_BASE <= addr and addr + size <= self.EXT_RAM_BASE + len(self.ext_ram):
             return self.ext_ram, addr - self.EXT_RAM_BASE
         if not write:
             if self.ROM_BASE <= addr and addr + size <= self.rom_end:

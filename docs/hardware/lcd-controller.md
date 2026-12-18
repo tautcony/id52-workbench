@@ -75,17 +75,19 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 
 ### TXLED 与 BLED（1.27，已确认）
 
-板级框图显示 DS7 双色指示灯由 LED SW 驱动，输入为主 CPU 的 `TXLED`（红）和 `BLED`（绿）。以下基于原厂 ROM、默认 EEPROM 夹具（`build/tests/fixtures/eeprom.bin`）在启动 6500 ticks 后对照 `ANOISE`/`BNOISE`（`PORTC.0`/`PORTC.1`）、待机与 PTT 确认：
+板级框图显示 DS7 双色指示灯由 LED SW 驱动，输入为 `TXLED`（红）和 `BLED`（绿）。以下基于原厂 ROM、默认 EEPROM 夹具（`build/tests/fixtures/eeprom.bin`）在启动 6500 ticks 后对照 `ANOISE`/`BNOISE`（`PORTC.0`/`PORTC.1`）、待机与 PTT 确认：
 
 - **`BLED`（绿灯，高电平有效）= `PF5`（`PORTF.PODR` `0x8C02F` bit5）**
   - `0xFFF0155B` 读取 `PORTC.PIDR`（`0x8C04C`）的 `bit0`（`ANOISE`）和 `bit1`（`BNOISE`），`0` 表示无噪声（静噪打开），`1` 表示有噪声（静噪关闭）。
   - `0xFFEB8840` 刷新函数查询两路静噪状态 `0xFFEB5295(0/1)`，任一路打开时调用 `0xFFF01431(1)` 将 `PF5` 置高，两路都关闭（含发射和关机）时调用 `0xFFF01431(0)` 将 `PF5` 拉低；关机路径 `0xFFEB8E15` 也会清零 `PF5`。
   - 模拟器初始化已为 `PORTC` bit0/bit1 设置默认上拉 `1`（待机无信号），此前因无上拉默认呈 `0`（静噪常开）导致开机后 `PF5` 一直保持高电平。
   - `Busy LED` 设置项在 RAM `0x3D67B`（descriptor 位于文件偏移 `0x2E1B8`，英文串 `0xFFE57B47`），运行时结构体副本位于 `0x41F73`（`0x41B18 + 1115`），并在 `0xFFE866AB`（`0x3BBD4 + 6823`）直接读取。
-- **`TXLED`（红灯，高电平有效）= `PG0`（`PORTG.PODR` `0x8C030` bit0）**
-  - 发射状态机在进入发射时由 `0xFFEFE9CB` 对 `PG0` 置位（`0→1`），结束发射时由 `0xFFEFE815` 清零（`1→0`）；待机、Busy（`ANOISE=0`）、`SQL` 和关机下均为 `0`。
+- **`TXLED`（红灯，高电平有效）**
+  - ID-52 手册 9-8 将 TXLED 接到 IC38 QG（引脚 6），对应 16 位移位链锁存值 bit6。1.27 在 tick 6500 后空闲、按住 PTT、释放各 300 ticks，锁存值依次为 `0x0281 → 0x52C0 → 0x0281`。
+  - `0xFFEFE9CB` 和 `0xFFEFE815` 确实同步置位和清零 PG0，但仅凭时序相关不能把它当成灯的驱动脚。单测独立改变 PG0 和锁存值来区分两者。
+  - ID-50 手册 9-6 将 TXLED 直接接到 IC44 P61。两机的 BLED 均接 PF5。
 - **模拟器与 UI 映射**
-  - `EmuSession.tx_led_on()` 读取 `PG0`、`EmuSession.busy_led_on()` 读取 `PF5`（均在 `panel_powered()` 且非 `deep_standby` 下有效），在 `state_dict()` 中导出 `tx_led_on` 与 `busy_led_on`，Web UI 在同一颗 `TX / BUSY` 双色灯珠上呈现红/绿状态。
+  - `EmuSession.tx_led_on()` 按机型读取 IC38 QG 或 P61、`EmuSession.busy_led_on()` 读取 `PF5`（均在 `panel_powered()` 且非 `deep_standby` 下有效），在 `state_dict()` 中导出 `tx_led_on` 与 `busy_led_on`，Web UI 在同一颗 `TX / BUSY` 双色灯珠上呈现红/绿状态。
 
 ### 主→Sub-CPU TX 命令与 STM32 GPIO 附记（1.27 / 3.02-E00）
 

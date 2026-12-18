@@ -5,13 +5,19 @@ import { useConsole } from '../console'
 import { DEVICE_TREE, ROOT_NODE, type DeviceNode } from '../deviceTree'
 
 const { state, audioEnabled } = useConsole()
+const tree = computed(() => state.value?.model !== 'ID-50' ? DEVICE_TREE : DEVICE_TREE.map(group => ({
+  ...group,
+  nodes: group.nodes.filter(node => node.id !== 'power').map(node =>
+    node.id === 'subcpu' ? { ...node, label: '面板输入' } : node,
+  ),
+})))
 const activeId = ref<string>(ROOT_NODE.id)
 
 const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
   if (activeId.value === ROOT_NODE.id) {
     return { groupLabel: '系统', node: ROOT_NODE }
   }
-  for (const group of DEVICE_TREE) {
+  for (const group of tree.value) {
     const found = group.nodes.find(n => n.id === activeId.value)
     if (found) return { groupLabel: group.label, node: found }
   }
@@ -32,7 +38,7 @@ const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
           <span>{{ ROOT_NODE.label }}</span>
         </button>
 
-        <div v-for="group in DEVICE_TREE" :key="group.id" class="tree-group">
+        <div v-for="group in tree" :key="group.id" class="tree-group">
           <div class="tree-group-title">
             <span>{{ group.label }}</span>
             <code class="tree-group-id">{{ group.id }}</code>

@@ -5,6 +5,7 @@ import { fmt, useConsole } from '../console'
 
 const { state, apply, busy } = useConsole()
 const sub = computed(() => state.value?.devices.subcpu)
+const direct = computed(() => state.value?.model === 'ID-50')
 const key = ref('SQL')
 const ticks = ref(100)
 
@@ -22,13 +23,13 @@ watch(
 <template>
   <div v-if="sub">
     <div class="control-heading">
-      <h2>Sub-CPU</h2>
-      <n-tag size="small" :type="sub.connected ? 'success' : 'default'" :bordered="false">
+      <h2>{{ direct ? '面板输入 · GPIO' : 'Sub-CPU' }}</h2>
+      <n-tag v-if="!direct" size="small" :type="sub.connected ? 'success' : 'default'" :bordered="false">
         {{ sub.connected ? '已连接' : '未连接' }}
       </n-tag>
     </div>
     <dl class="details" style="margin-top: 8px">
-      <div><dt>发送 / 接收帧</dt><dd class="mono-val">{{ fmt(sub.tx) }} / {{ fmt(sub.rx) }}</dd></div>
+      <div v-if="!direct"><dt>发送 / 接收帧</dt><dd class="mono-val">{{ fmt(sub.tx) }} / {{ fmt(sub.rx) }}</dd></div>
       <div><dt>DIAL / VOL</dt><dd class="mono-val">{{ sub.encoders.join(' / ') }}</dd></div>
       <div><dt>当前按键</dt><dd class="mono-val">{{ sub.pressed.join(' + ') || '无' }}</dd></div>
     </dl>
@@ -40,8 +41,8 @@ watch(
         按下并释放
       </n-button>
     </div>
-    <p class="legend">状态帧 · 53 字节</p>
-    <pre class="payload-box">{{ sub.payload }}</pre>
+    <p v-if="!direct" class="legend">状态帧 · 53 字节</p>
+    <pre v-if="!direct" class="payload-box">{{ sub.payload }}</pre>
   </div>
 </template>
 

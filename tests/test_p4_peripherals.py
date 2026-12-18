@@ -307,12 +307,16 @@ class KeypadAndAdcTests(unittest.TestCase):
         self.assertFalse(session.busy_led_on())
         session.gpio.pdr[PORTG] |= 1 << 0
         session.gpio.podr[PORTG] |= 1 << 0
+        self.assertFalse(session.tx_led_on())
+        _shift_out_16(session.mem, 0x52C0)
         self.assertTrue(session.panel_powered())
         self.assertTrue(session.backlight_on())
         self.assertTrue(session.tx_led_on())
         self.assertTrue(session.state_dict()["tx_led_on"])
         self.assertEqual(session.frame_png(), png_on)
         session.gpio.podr[PORTG] = 0
+        self.assertTrue(session.tx_led_on())
+        _shift_out_16(session.mem, 0x0281)
         self.assertFalse(session.backlight_on())
         self.assertFalse(session.state_dict()["backlight_on"])
         self.assertFalse(session.tx_led_on())

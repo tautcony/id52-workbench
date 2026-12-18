@@ -48,7 +48,6 @@ FB_HEIGHT = 280
 FB_STRIDE = 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
 _PORTG_BACKLIGHT_MASK = 1 << 7
-_PORTG_TXLED_MASK = 1 << 0
 _PORTF_BLED_MASK = 1 << 5
 _BLACK_FRAME = bytes(FB_SIZE)
 
@@ -118,6 +117,11 @@ class EmuSession:
             raise ValueError("EEPROM exceeds 256 KiB")
         self.eeprom = bytearray(eeprom.ljust(EEPROM_SIZE, b"\xff"))
         self.mounts = mounts or Mounts()
+        if ext_flash and not self.model.has_parallel_nor:
+            raise ValueError(f"{self.model.name} 无并行 Flash")
+        for key in self.mounts.inputs.keys() | self.mounts.outputs.keys() | self.mounts.overrides.keys():
+            if not self.model.supports_image(key):
+                raise ValueError(f"{self.model.name} 无 {key} 设备")
         self.chips = self.mounts.flash_chips(rom, ext_flash, self.dsp_rom)
         if "rx-code" in self.mounts.inputs or "rx-code" in self.mounts.outputs:
             self.rom = bytes(self.chips["rx-code"].data)
@@ -196,7 +200,8 @@ class EmuSession:
 
     def _reset(self, *, boot_steps: int = 60_000) -> None:
         parallel = self.chips.get("parallel") if self.model.has_parallel_nor else None
-        self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics)
+        self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics,
+                             has_psram=self.model.has_psram)
         self.mem.attach_flash(self.chips["rx-code"], self.chips["rx-data"])
         if parallel:
             self.mem.ext_flash = parallel.data
@@ -393,11 +398,11 @@ class EmuSession:
             "key_events": list(self._key_events),
             "key_ready": self._key_ready,
             "hold_start": self._hold_start,
-            "encoders": list(self.subcpu.encoders) if self.subcpu is not None else [0, 0],
+            "encoders": list(self.subcpu.encoders) if self.subcpu is not None else list(self._encoders),
             "encoder_events": list(self._encoder_events),
             "active_key": self._active_key,
             "pressed_key": self._pressed_key,
-            "pressed_keys": set(self.keypad.pressed_keys) if self.keypad is not None else set(),
+            "keypad": self.keypad.snapshot() if self.keypad is not None else None,
         }
         self._reset(boot_steps=0)
         self.system.restore_dps_state(dps)
@@ -424,8 +429,7 @@ class EmuSession:
         self._active_key = saved["active_key"]
         self._pressed_key = saved["pressed_key"]
         if self.keypad is not None:
-            self.keypad.pressed_keys = set(saved["pressed_keys"])
-            self.keypad._sync_outputs()
+            self.keypad.restore(saved["keypad"])
         self._deep_standby = False
         self._deep_wake_pending = False
         self.status = "reset"
@@ -530,10 +534,12 @@ class EmuSession:
         self._pressed_key = key
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
-        if self.subcpu is None:
-            return
-        self.subcpu.adjust_encoder(idx, delta)
-        self._encoders[idx] = self.subcpu.encoders[idx]
+        if self.subcpu is not None:
+            self.subcpu.adjust_encoder(idx, delta)
+            self._encoders[idx] = self.subcpu.encoders[idx]
+        elif self.keypad is not None:
+            self.keypad.adjust_encoder(idx, delta)
+            self._encoders[idx] = (self._encoders[idx] + delta) & 0xFF
 
     def _parse_encoder(self, action: dict[str, Any]) -> tuple[int, int]:
         raw_name = str(action.get("encoder", "")).strip().upper()
@@ -581,8 +587,12 @@ class EmuSession:
                 _, key = self._key_events.popleft()
                 self._set_key(key)
             while self._encoder_events and self._encoder_events[0][0] <= self.ticks:
+                if self.keypad is not None and self.keypad.encoder_busy():
+                    break
                 _, idx, delta = self._encoder_events.popleft()
                 self._apply_encoder(idx, delta)
+            if self.keypad is not None:
+                self.keypad.tick_encoders()
             self._run_steps(STEPS_PER_TICK)
             self.ticks += 1
             self.mem.current_tick = self.ticks
@@ -662,9 +672,7 @@ class EmuSession:
     def tx_led_on(self) -> bool:
         if not self.panel_powered() or self._deep_standby:
             return False
-        if not (self.gpio.pdr[PORTG] & _PORTG_TXLED_MASK):
-            return False
-        return bool(self.gpio.podr[PORTG] & _PORTG_TXLED_MASK)
+        return self.keypad is not None and self.keypad.tx_led_on()
 
     def busy_led_on(self) -> bool:
         if not self.panel_powered() or self._deep_standby:
@@ -745,9 +753,8 @@ class EmuSession:
             elif kind == "key_release":
                 self._set_key(None)
             elif kind == "encoder":
-                idx, delta = self._parse_encoder(payload)
+                self.schedule_encoder(payload)
                 settle = _clamp_int(payload.get("ticks"), 1, 200, ENCODER_SETTLE_TICKS)
-                self._apply_encoder(idx, delta)
                 self._advance_ticks(settle)
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             else:
@@ -782,6 +789,7 @@ class EmuSession:
             visible_fb = fb if visible else self._black_frame()
             return {
                 "seq": self.seq,
+                "model": self.model.name,
                 "devices": monitor.telemetry(self),
                 "pc": f"{self.cpu.pc:08X}",
                 "sp": f"{self.cpu.r[0]:08X}",
@@ -790,7 +798,8 @@ class EmuSession:
                 "ticks": self.ticks,
                 "emulated_ms": self.ticks,
                 "wall_ms": round(self.exec_wall_ms, 1),
-                "queued_inputs": len(self._key_events) + len(self._encoder_events),
+                "queued_inputs": (len(self._key_events) + len(self._encoder_events)
+                                  + int(self.keypad is not None and self.keypad.encoder_busy())),
                 "tick_irq": self.icu.delivered[164],
                 "tick_deferred": 0,
                 "tick_pending": self.icu.is_pending(164),

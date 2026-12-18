@@ -1,4 +1,5 @@
 export interface EmulatorState {
+  model: string
   devices: Devices
   seq: number
   pc: string

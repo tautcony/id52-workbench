@@ -100,7 +100,7 @@ watch(() => state.value?.ticks, (now, before) => {
         <div class="file">{{ source(v.id) }}</div>
       </section>
     </div>
-    <div class="row">
+    <div v-if="state?.model !== 'ID-50'" class="row">
       <div class="line"><strong>界面资源与字库</strong><span class="file">{{ source('parallel') }}</span></div>
       <div v-if="devices?.nor?.banks.length" class="banks">
         <div v-for="(bank, i) in devices.nor.banks" :key="i">
@@ -111,7 +111,7 @@ watch(() => state.value?.ticks, (now, before) => {
       <span v-else class="legend">无资源版本标记</span>
     </div>
     <h2 class="status-title">实时状态</h2>
-    <div v-if="devices" class="row">
+    <div v-if="devices && state?.model !== 'ID-50'" class="row">
       <div class="line"><strong>副控通信</strong><span class="file">{{ source('sub-code') }}</span></div>
       <div class="legend">
         <b :class="{ ok: devices.subcpu.connected }">{{ devices.subcpu.connected ? '已连接' : '未连接' }}</b>

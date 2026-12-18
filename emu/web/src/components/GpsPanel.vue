@@ -30,7 +30,7 @@ function sendNmea() {
 
 <template>
   <div class="control-heading">
-    <h2>GPS 接收机 (SCI2 · Sony GNSS)</h2>
+    <h2>GPS 接收机 (SCI2 · GSU-141A)</h2>
     <div v-if="state?.devices.gps" class="gps-presets">
       <n-button
         v-for="p in presets"

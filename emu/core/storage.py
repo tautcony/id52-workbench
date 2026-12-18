@@ -25,8 +25,8 @@ PARTS = {
         "IC27 · IS29GL256", "并行 NOR", 0x2000000, "RX · 05000000–05FFFFFF · PG4 选页", "缓冲编程", "界面资源与字库"
     ),
     "spi": Part("IC20 · EN25Q40B", "SPI NOR", 0x80000, "RX SCIFA10 ↔ DSP 引导", "SPI", "DSP 固件"),
-    "ic31": Part("IC31 + IC32 · GT24C1024", "IC31 · A2=0", 0x20000, "I²C · 逻辑偶数页", "I²C"),
-    "ic32": Part("IC31 + IC32 · GT24C1024", "IC32 · A2=1", 0x20000, "I²C · 逻辑奇数页", "I²C"),
+    "ic31": Part("IC31 + IC32 · GT24C1024", "IC31 · A1=1", 0x20000, "I²C · 逻辑偶数页", "I²C"),
+    "ic32": Part("IC31 + IC32 · GT24C1024", "IC32 · A1=0", 0x20000, "I²C · 逻辑奇数页", "I²C"),
     "sub-code": Part("IC2 · STM32L051R8", "程序 Flash", 0x10000, "副控 · 08000000–0800FFFF", "仅镜像", "副控固件"),
     "sub-eeprom": Part("IC2 · STM32L051R8", "片内 EEPROM", 0x800, "副控专用", "仅镜像"),
     "sub-ram": Part("IC2 · STM32L051R8", "片内 RAM", 0x2000, "副控专用", "未执行"),

@@ -8,7 +8,7 @@ export interface HardwareHint {
  * 后续逆向确认更多用途时，按 `<unit>:<ch>`、`<portIndex>:<bit>` 或向量号追加即可。
  */
 export const ADC_CHANNEL_HINTS: Record<string, HardwareHint> = {
-  '0:0': { label: 'BTDET', desc: 'P40 / AN000，蓝牙设备连接检测（已连接约 2.8 V，未连接 0 V）' },
+  '0:0': { label: 'BTDET', desc: 'P40 / AN000，电池包检测（装入约 2.8 V，取下 0 V）' },
   '0:1': { label: 'DCIN', desc: 'P41 / AN001，外部直流供电电压检测' },
   '0:2': { label: 'AWXALT', desc: 'P42 / AN002，A 频段气象警报音' },
   '0:3': { label: 'BWXALT', desc: 'P43 / AN003，B 频段气象警报音' },
@@ -18,13 +18,10 @@ export const ADC_CHANNEL_HINTS: Record<string, HardwareHint> = {
   '0:7': { label: 'BRSSI', desc: 'P47 / AN007，B 频段（下频段）S 表' },
 }
 
-export const GPIO_PIN_HINTS: Record<string, HardwareHint> = {
-  '0:0': { label: 'BTTXD', desc: 'IC5 HRM1016 蓝牙 UART TX' },
-  '0:1': { label: 'BTRXD', desc: 'IC5 HRM1016 蓝牙 UART RX' },
+const commonPins: Record<string, HardwareHint> = {
   '0:2': { label: 'OSCC', desc: '24 MHz 晶振控制' },
   '0:3': { label: 'BEEP', desc: '提示音输出' },
-  '0:5': { label: 'DIM', desc: 'DS12 LCD 背光调光' },
-  '0:7': { label: 'SCRES', desc: 'IC2 STM32L051R8H6 复位' },
+  '0:5': { label: 'DIM', desc: 'LCD 背光调光' },
   '1:0': { label: 'RTC_IRQ', desc: 'IC6 RX8130CE 中断' },
   '1:4': { label: 'ESIO', desc: 'IC31/IC32 GT24C1024 I2C SDA' },
   '1:5': { label: 'ECK', desc: 'IC31/IC32 GT24C1024 I2C SCL' },
@@ -33,25 +30,57 @@ export const GPIO_PIN_HINTS: Record<string, HardwareHint> = {
   '3:1': { label: 'PWR_SW', desc: 'S13 [PWR] 电源侧键，低电平有效' },
   '3:4': { label: 'DSP_REQ', desc: 'IC18 TMS320C5517 启动请求' },
   '3:5': { label: 'SQL', desc: 'S14 [SQL] 静噪侧键，低电平有效' },
-  '6:1': { label: 'LCD_CS', desc: 'DS12 LCD 片选' },
-  '6:2': { label: 'ROM_CS', desc: 'IC27 IS29GL256 片选' },
-  '6:3': { label: 'SCSCK', desc: 'IC2 Sub-CPU 同步时钟' },
   '6:5': { label: 'RTC_SDA', desc: 'IC6 RX8130CE I2C SDA' },
-  '6:6': { label: 'SCTXD', desc: 'IC2 Sub-CPU 同步 MOSI' },
-  '6:7': { label: 'SCTRG', desc: 'IC2 Sub-CPU 请求 REQ' },
   '7:0': { label: 'RTC_SCL', desc: 'IC6 RX8130CE I2C SCL' },
   '8:0': { label: 'CODEC_CLK', desc: 'IC25 TLV320AIC3105 I2C SCL' },
-  '8:1': { label: 'CODEC_DATA', desc: 'IC25 TLV320AIC3105 I2C SDA' },
+  '8:2': { label: 'CODEC_DATA', desc: 'IC25 TLV320AIC3105 I2C SDA' },
   '12:0': { label: 'ANOISE', desc: 'A 频段噪声静噪' },
   '12:1': { label: 'BNOISE', desc: 'B 频段噪声静噪' },
+  '15:5': { label: 'BLED', desc: 'DS7 接收指示灯（绿），高电平有效' },
+  '16:7': { label: 'KEY_LIGHT', desc: '按键背光控制' },
+  '18:5': { label: 'DSP_DEMP' },
+  '1:2': { label: 'G_RXD', desc: 'GPS 接收 · SCI2' },
+  '1:3': { label: 'G_TXD', desc: 'GPS 发送 · SCI2' },
+}
+
+export const GPIO_PIN_HINTS: Record<string, HardwareHint> = {
+  ...commonPins,
+  '0:0': { label: 'BTTXD', desc: 'IC5 HRM1016 蓝牙 UART TX' },
+  '0:1': { label: 'BTRXD', desc: 'IC5 HRM1016 蓝牙 UART RX' },
+  '0:7': { label: 'SCRES', desc: 'IC2 STM32L051R8H6 复位' },
+  '6:2': { label: 'LCD_CS', desc: 'DS12 LCD 片选' },
+  '6:3': { label: 'ROM_CS', desc: 'IC27 IS29GL256 片选' },
+  '6:4': { label: 'SCSCK', desc: 'IC2 Sub-CPU 同步时钟' },
+  '6:6': { label: 'SCTXD', desc: 'IC2 Sub-CPU 同步 MOSI' },
+  '6:7': { label: 'SCTRG', desc: 'IC2 Sub-CPU 请求 REQ' },
   '12:5': { label: 'CK', desc: 'IC37/IC38 SN74HC595 移位时钟' },
   '12:6': { label: 'DATA', desc: 'IC37/IC38 SN74HC595 串行数据' },
-  '15:5': { label: 'BLED', desc: 'DS7 接收指示灯（绿），高电平有效' },
-  '16:0': { label: 'TXLED', desc: 'DS7 发射指示灯（红），高电平有效' },
   '16:1': { label: 'SCACK', desc: 'IC2 Sub-CPU 应答 ACK' },
   '16:6': { label: 'SCRXD', desc: 'IC2 Sub-CPU 同步 MISO' },
-  '16:7': { label: 'KEY_LIGHT', desc: '按键背光控制' },
   '18:3': { label: 'LIOSTB', desc: 'IC37/IC38 SN74HC595 锁存' },
+  '6:1': { label: 'RAM_CS', desc: 'IC28 PSRAM 片选' },
+  '16:4': { label: 'YOBI1', desc: 'IC27 并行 Flash 选页' },
+}
+
+export const ID50_PIN_HINTS: Record<string, HardwareHint> = {
+  ...commonPins,
+  '6:1': { label: 'TXLED', desc: 'DS7 发射指示灯（红），高电平有效' },
+  '11:0': { label: 'DIUD1', desc: 'DIAL 方向' },
+  '11:1': { label: 'DIUD2', desc: 'VOL 方向' },
+  '11:2': { label: 'DICK1', desc: 'DIAL 时钟' },
+  '11:3': { label: 'DICK2', desc: 'VOL 时钟' },
+  '11:4': { label: 'MIC_PTT', desc: '外接麦克风 PTT' },
+  '11:5': { label: 'INTPTT', desc: '机身 PTT，低电平有效' },
+  '6:6': { label: 'CODEC_RESET' },
+  '10:4': { label: 'G_RES', desc: 'GPS 复位' },
+  '10:5': { label: 'GPSC', desc: 'GPS 供电控制' },
+  '14:0': { label: 'I0' },
+  '14:1': { label: 'I1' },
+  '18:3': { label: 'DSP_REMP' },
+  ...Object.fromEntries(['LCDDT', 'LCDCS', 'LCDCK', 'LCDRS', 'LCDRES'].map((label, i) =>
+    [`9:${i + 2}`, { label, desc: 'DS1 单色 LCD' }])),
+  ...Object.fromEntries([0, 1, 2, 3].map(i => [`5:${i}`, { label: `KS${i}`, desc: '键盘行选' }])),
+  ...Object.fromEntries([0, 1, 2].map(i => [`13:${i}`, { label: `KR${i}`, desc: '键盘列输入' }])),
 }
 
 export const IRQ_VECTOR_HINTS: Record<number, HardwareHint> = {

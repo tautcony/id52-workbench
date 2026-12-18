@@ -1,4 +1,4 @@
-"""SCI2 Sony GNSS (CXD5603/CXD5605) GPS receiver model for the ID-52 emulator."""
+"""SCI2 GPS UNIT (GSU-141A) for ID-50 and ID-52, using the Sony GNSS protocol."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def _format_lon(lon: float) -> tuple[str, str]:
 
 
 class GpsSerial:
-    """Emulates the Sony GNSS receiver attached to RX64M SCI2 (``0x0008A040``)."""
+    """Emulates the Sony GNSS receiver attached to RX SCI2 (``0x0008A040``)."""
 
     def __init__(
         self,

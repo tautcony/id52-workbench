@@ -2,11 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NSelect, NTag } from 'naive-ui'
 import { hex, useConsole } from '../console'
-import { GPIO_PIN_HINTS } from '../hardwareHints'
+import { GPIO_PIN_HINTS, ID50_PIN_HINTS } from '../hardwareHints'
 
 const { state, apply } = useConsole()
 
-// IC1 (R5F571MLDDBG) 实际封装存在的端口与引脚位（不含不存在的 PH 及未引出位）
+// 主控封装存在的端口与引脚位（不含不存在的 PH 及未引出位）
 const PORT_DEFS: { label: string; value: number; bits: number[] }[] = [
   { label: 'P0', value: 0, bits: [7, 5, 3, 2, 1, 0] },
   { label: 'P1', value: 1, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
@@ -35,7 +35,7 @@ const pin = ref(1)
 const currentPortDef = computed(() => portByValue[port.value] ?? PORT_DEFS[0])
 const pins = computed(() => currentPortDef.value.bits.map(value => ({ label: `${currentPortDef.value.label}${value}`, value })))
 const currentPort = computed(() => state.value?.devices.gpio[port.value])
-const currentPinHint = computed(() => GPIO_PIN_HINTS[`${port.value}:${pin.value}`])
+const currentPinHint = computed(() => (state.value?.model === 'ID-50' ? ID50_PIN_HINTS : GPIO_PIN_HINTS)[`${port.value}:${pin.value}`])
 
 watch(port, () => {
   const validBits = currentPortDef.value.bits
