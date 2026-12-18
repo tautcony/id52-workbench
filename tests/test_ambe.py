@@ -136,9 +136,56 @@ class Ambe2400Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             unpack_id50_frame(b"\x00" * 5)
 
+    def test_default_pyambe2400_backend_and_dsp_integration(self) -> None:
+        dec = Ambe2400Decoder(backend="pyambe2400")
+        self.assertTrue(dec.available)
+        self.assertEqual(dec.backend, "pyambe2400")
+        self.assertIsNone(dec.library_path)
+
+        mem = MemoryBus(b"")
+        gpio = GpioController()
+        gpio.install(mem)
+        icu = Icu()
+        audio = AudioSink(mem)
+        dsp = DspProtocol(ambe=dec)
+        dsp.install(mem, gpio, icu)
+        dsp.attach_audio(audio)
+
+        _sci1_exchange(mem, gpio, b"\xff" * 23)
+        frame_payload = bytes.fromhex("5397329f2f8e")
+        packet = bytes((8, 0x12)) + frame_payload + b"\xff"
+        _sci1_exchange(mem, gpio, packet)
+        self.assertEqual(_sci1_exchange(mem, gpio, b"\xff" * 5), bytes.fromhex("04020040ff"))
+
+        diag = dsp.diagnostics()
+        self.assertEqual(diag["ambe_decoder"], "pyambe2400")
+        self.assertEqual(diag["ambe_frames_decoded"], 1)
+
+        dsp.tick(AMBE_FRAME_MS)
+        audio.tick(AMBE_FRAME_MS)
+        pcm = audio.take()
+        self.assertEqual(len(pcm), AMBE_SAMPLES_PER_FRAME * 4)
+        samples = struct.unpack(f"<{AMBE_SAMPLES_PER_FRAME * 2}h", pcm)
+        self.assertGreater(max(abs(s) for s in samples), 100)
+        self.assertEqual(audio.dsp_frames_consumed, AMBE_SAMPLES_PER_FRAME)
+        self.assertFalse(dsp.diagnostics()["speech_playing"])
+
+        # Regression: prev_mp.L == 56 (b0 == 120) must not overflow log2Ml[intk + 1].
+        max_l_frame = bytes.fromhex("f00000000000")
+        py_edge = Ambe2400Decoder(backend="pyambe2400")
+        self.assertEqual(len(py_edge.decode_frame(max_l_frame)), AMBE_SAMPLES_PER_FRAME)
+        self.assertEqual(len(py_edge.decode_frame(frame_payload)), AMBE_SAMPLES_PER_FRAME)
+
+        # Compare voiced frame output against host libmbe when installed.
+        c_dec = Ambe2400Decoder(backend="mbelib")
+        if c_dec.available:
+            py_dec = Ambe2400Decoder(backend="pyambe2400")
+            self.assertEqual(py_dec.decode_frame(frame_payload), c_dec.decode_frame(frame_payload))
+
     def test_missing_library_degrades_gracefully(self) -> None:
         dec = Ambe2400Decoder(library_path="/nonexistent/libmbe.dylib")
         self.assertFalse(dec.available)
+        self.assertIsNone(dec.backend)
         self.assertIsNone(dec.library_path)
         self.assertEqual(dec.decode_frame(bytes.fromhex("5397329f2f8e")), ())
         self.assertEqual(dec.frames_decoded, 0)
@@ -148,6 +195,7 @@ class Ambe2400Tests(unittest.TestCase):
             lib_path = _compile_stub_lib(Path(tmp))
             dec = Ambe2400Decoder(library_path=lib_path)
             self.assertTrue(dec.available)
+            self.assertEqual(dec.backend, "mbelib")
 
             mem = MemoryBus(b"")
             gpio = GpioController()

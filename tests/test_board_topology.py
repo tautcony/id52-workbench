@@ -215,16 +215,19 @@ class BoardTopologyTests(unittest.TestCase):
             s = create_runtime_session(root, 0)
             s._advance_ticks(6500)
             self.assertTrue(s.dsp.diagnostics()["ready"])
-            # Long-press QUICK (SPCH) triggers multi-word SCI1 0x12 speech playback.
+            # Long-press QUICK (SPCH) triggers multi-word SCI1 0x12 speech playback
+            # (real-time 20 ms/frame AMBE-2400 synthesis across ~8 words / ~212 frames).
             s.begin_hold({"key": "QUICK"})
             s._advance_ticks(1500)
             s.end_hold()
-            s._advance_ticks(4500)
+            s._advance_ticks(6000)
             dsp = s.dsp.diagnostics()
             self.assertGreaterEqual(dsp["speech_words"], 4)
             self.assertGreaterEqual(dsp["speech_frames"], 100)
+            self.assertEqual(dsp["ambe_frames_decoded"], dsp["speech_frames"])
             self.assertFalse(dsp["speech_playing"])
             self.assertEqual(s.audio.frames_consumed, 0)
+            self.assertGreaterEqual(s.audio.dsp_frames_consumed, dsp["speech_frames"] * 160)
             for addr in (0x9A21, 0x9A22, 0x9A23, 0x9A24, 0x156DD, 0xD187):
                 self.assertEqual(s.mem.read_u8(addr), 0, f"RAM 0x{addr:X} 未归零")
 

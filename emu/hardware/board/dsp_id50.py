@@ -108,7 +108,7 @@ class DspProtocol(DspDevice):
             "speech_frames": self._speech_frames,
             "speech_words": self._speech_words,
             "speech_playing": self._speech_playing,
-            "ambe_decoder": self._ambe.library_path,
+            "ambe_decoder": self._ambe.library_path or self._ambe.backend,
             "ambe_frames_decoded": self._ambe.frames_decoded,
         })
         return info
