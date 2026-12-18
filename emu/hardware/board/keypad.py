@@ -62,6 +62,18 @@ class KeypadDevice:
         self.pressed_keys = {str(key) for key in data.get("pressed_keys", [])}
         self._sync_outputs()
 
+    def encoder_busy(self) -> bool:
+        return False
+
+    def tick_encoders(self) -> None:
+        pass
+
+    def adjust_encoder(self, idx: int, delta: int) -> None:
+        raise ValueError("当前面板无直连编码器")
+
+    def tx_led_on(self) -> bool:
+        return False
+
     def _install(self) -> None:
         pass
 

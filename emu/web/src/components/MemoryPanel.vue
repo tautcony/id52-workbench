@@ -2,9 +2,10 @@
 import { rxHighMapping } from '../rxMemory'
 import { ref } from 'vue'
 import { NButton, NEmpty, NInput, NInputNumber } from 'naive-ui'
-import { hex } from '../console'
+import { hex, useConsole } from '../console'
 
-const address = ref('0x4B21A')
+const { state } = useConsole()
+const address = ref(state.value?.model === 'ID-50' ? '0xE9E9' : '0x4B21A')
 const length = ref(53)
 const result = ref('')
 const loading = ref(false)
@@ -46,7 +47,7 @@ async function read() {
     <n-input-number v-model:value="length" size="small" :min="1" :max="4096" :precision="0" />
     <n-button attr-type="submit" type="primary" size="small" :loading="loading">读取 RAM</n-button>
   </form>
-  <p class="legend">IC1 主 RAM 00000000–0007FFFF · {{ rxHighMapping }} · IC28 外部 PSRAM 07000000–071FFFFF</p>
+  <p class="legend">主 RAM 00000000–0007FFFF · {{ rxHighMapping }}<template v-if="state?.model !== 'ID-50'"> · IC28 外部 PSRAM 07000000–071FFFFF</template></p>
   <pre v-if="result" class="scroll mem-dump">{{ result }}</pre>
   <n-empty v-else size="small" description="输入地址并点击「读取 RAM」" style="margin: 18px 0" />
 </template>

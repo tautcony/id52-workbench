@@ -77,6 +77,8 @@ def open_directory(
         require_size(path, PARTS[key].size)
         (mounts.outputs if key in WRITABLE else mounts.inputs)[key] = path
     for key in ("rx-ram", "rx-high", "sram", "sub-ram", "dsp-rom", "dsp-ram"):
+        if not profile.supports_image(key):
+            continue
         path = root / (key + ".bin")
         if path.exists():
             require_size(path, PARTS[key].size)

@@ -28,6 +28,7 @@ const details = computed(() => {
         ? '关闭'
         : `开启 (${s.backlight_dac ?? 0})`
   return [
+    { key: '机型', value: s.model },
     { key: '运行模式', value: realtime.value ? '实时 · 1×' : '不限速' },
     { key: '指令步数', value: fmt(s.steps) },
     { key: 'PC', value: `0x${s.pc}` },
@@ -40,8 +41,10 @@ const details = computed(() => {
       key: 'TX/BUSY 灯',
       value: s.tx_led_on ? 'TX（红）' : s.busy_led_on ? 'BUSY（绿）' : '灭',
     },
-    { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
-    { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
+    ...(s.model === 'ID-50' ? [] : [
+      { key: s.battery_type === 'dry' ? '干电池' : '锂电池', value: (s.battery_mv / 1000).toFixed(1) + ' V' },
+      { key: '外部输入', value: s.external_connected ? (s.external_mv / 1000).toFixed(1) + ' V' : '已断开' },
+    ]),
     { key: 'RTC', value: s.devices.rtc.replace('T', ' ') },
     {
       key: 'GPS',

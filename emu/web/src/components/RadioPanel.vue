@@ -43,7 +43,7 @@ const screenBrightness = computed(() => {
         <span
           class="led-indicator"
           :class="{ 'is-tx-on': state?.tx_led_on, 'is-busy-on': !state?.tx_led_on && state?.busy_led_on }"
-          :title="state?.tx_led_on ? 'TX / BUSY 指示灯：TX 发射中（红灯，PG0 高电平）' : state?.busy_led_on ? 'TX / BUSY 指示灯：BUSY 接收中（绿灯，PF5 高电平）' : 'TX / BUSY 指示灯：灭'"
+          :title="state?.tx_led_on ? 'TX / BUSY 指示灯：TX 发射中（红灯，TXLED 高电平）' : state?.busy_led_on ? 'TX / BUSY 指示灯：BUSY 接收中（绿灯，PF5 高电平）' : 'TX / BUSY 指示灯：灭'"
         >
           <i class="led-lamp" aria-hidden="true" />
           <span>TX / BUSY</span>

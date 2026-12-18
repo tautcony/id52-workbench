@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from collections import deque
+from typing import Any
+
 from emu.hardware.board.keypad import KeypadDevice
-from emu.hardware.onchip.gpio import PORT3, PORT5, PORTD, GpioController
+from emu.hardware.onchip.gpio import PORT3, PORT5, PORT6, PORTB, PORTD, GpioController
 
 # Side keys on PORT3 (active-LOW external inputs, idle HIGH = 1).
 PIN_PWR_SW = 1  # PORT3.bit1
@@ -37,6 +40,56 @@ class KeypadId50(KeypadDevice):
 
     kind = "id50"
 
+    def __init__(self) -> None:
+        super().__init__()
+        self._edges: deque[int] = deque()
+        self._phase = [0, 0]
+        self._delay = 0
+
+    def tx_led_on(self) -> bool:
+        assert self._gpio is not None
+        return bool(self._gpio.pdr[PORT6] & self._gpio.podr[PORT6] & 0x02)
+
+    def adjust_encoder(self, idx: int, delta: int) -> None:
+        # J1.05 counts both DICK edges. Each detent spans half a Gray cycle.
+        edge = (idx + 1) if delta > 0 else -(idx + 1)
+        self._edges.extend([edge] * (2 * abs(delta)))
+
+    def encoder_busy(self) -> bool:
+        return bool(self._edges or self._delay)
+
+    def tick_encoders(self) -> None:
+        if self._delay:
+            self._delay -= 1
+        elif self._edges:
+            edge = self._edges.popleft()
+            idx = abs(edge) - 1
+            self._phase[idx] = (self._phase[idx] + (1 if edge > 0 else -1)) % 4
+            self._drive_encoders()
+            self._delay = 5  # Hold for six 1 ms polls, including debounce.
+
+    def _drive_encoders(self) -> None:
+        assert self._gpio is not None
+        for idx, phase in enumerate(self._phase):
+            pins = (3, 1, 0, 2)[phase]
+            self._gpio.set_external_input(PORTB, idx, pins & 1)
+            self._gpio.set_external_input(PORTB, idx + 2, pins >> 1)
+
+    def _reset_state(self) -> None:
+        self._edges.clear()
+        self._phase = [0, 0]
+        self._delay = 0
+
+    def snapshot(self) -> dict[str, Any]:
+        return {**super().snapshot(), "edges": list(self._edges),
+                "phase": list(self._phase), "delay": self._delay}
+
+    def restore(self, data: dict[str, Any]) -> None:
+        self._edges = deque(data.get("edges", []))
+        self._phase = list(data.get("phase", [0, 0]))
+        self._delay = int(data.get("delay", 0))
+        super().restore(data)
+
     def _install(self) -> None:
         assert self._gpio is not None
         gpio: GpioController = self._gpio
@@ -57,6 +110,8 @@ class KeypadId50(KeypadDevice):
         self._gpio.set_external_input(
             PORT3, PIN_PWR_SW, 0 if "PWR" in self.pressed_keys else 1
         )
+        self._drive_encoders()
+        self._gpio.set_external_input(PORTB, 5, 0 if "PTT" in self.pressed_keys else 1)
         self._sync_matrix()
 
     def _sync_matrix(self) -> None:

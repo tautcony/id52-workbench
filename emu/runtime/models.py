@@ -12,7 +12,7 @@ from emu.hardware.board.keypad_id50 import KeypadId50
 from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.mono_lcd import MonoLcdController
-from emu.hardware.onchip.gpio import PORT3, PORTC, PORTG
+from emu.hardware.onchip.gpio import PORT3, PORTB, PORTC, PORTG
 
 
 @dataclass(frozen=True)
@@ -31,6 +31,17 @@ class BoardModel:
     dsp_kind: str = "id52-sci1"
     keypad_kind: str = "none"
     dsp_flash_seed: Callable[[bytearray], None] | None = None
+    has_psram: bool = True
+    cpu_label: str = "IC1 · RX71M"
+
+    def supports_image(self, key: str) -> bool:
+        if key.startswith("sub-"):
+            return self.has_subcpu
+        if key == "parallel":
+            return self.has_parallel_nor
+        if key == "sram":
+            return self.has_psram
+        return True
 
     def create_lcd(self) -> Any:
         """Instantiate the LCD controller configured for this model."""
@@ -93,7 +104,10 @@ ID50_MODEL = BoardModel(
     required_images=("rx-code", "rx-data", "spi"),
     has_subcpu=False,
     has_parallel_nor=False,
-    has_gps=False,
+    has_psram=False,
+    cpu_label="IC44 · RX64M",
+    has_gps=True,
+    gpio_pulls=((PORTB, 0x10, True), (PORTC, 0x03, True)),  # MIC_PTT, ANOISE/BNOISE
     lcd_kind="id50-mono",
     dsp_kind="id50-sci1",
     keypad_kind="id50",

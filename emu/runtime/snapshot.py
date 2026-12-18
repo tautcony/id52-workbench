@@ -529,7 +529,8 @@ def apply_snapshot(
         raise SnapshotError("ram_low.bin 大小不匹配")
     if len(ram_high) != len(session.mem.ram_high):
         raise SnapshotError("ram_high.bin 大小不匹配")
-    if len(ext_ram) == 0x800000 and not any(ext_ram[len(session.mem.ext_ram):]):
+    legacy_psram = not session.model.has_psram and len(ext_ram) == session.mem.EXT_RAM_SIZE
+    if (legacy_psram or len(ext_ram) == 0x800000) and not any(ext_ram[len(session.mem.ext_ram):]):
         ext_ram = ext_ram[:len(session.mem.ext_ram)]
     if len(ext_ram) != len(session.mem.ext_ram):
         raise SnapshotError("ext_ram.bin 大小不匹配")

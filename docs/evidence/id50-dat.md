@@ -28,4 +28,4 @@ LZSS 精确消费和首次解码记录的 SHA-256。流后的两个 256 字节�
 
 第二段（196608 字节）为 TI C55x DSP `0x09AA` 引导镜像（`3.01-000`），与 ID-52 的 `component3.bin` 同格式，含两段引导头（`0x0000` 入口 `0x00f34e`、`0x10000` 入口 `0x00a8ac`）。主控另会读取 SPI Flash `0x3FFEE` 的出厂引导版本 `0.10-000`；DAT 不含该区域，`id52 runtime` 生成目录时按 ID-50 模型补写该字段；已有目录需重新生成。
 
-当前边界：ID-50 无 STM32 Sub-CPU 与 16 MiB 并行 NOR（`component4.bin`），且使用单色点阵屏，因此 `id52 runtime`、`emu`、`catalog` 与 `build` 仍仅面向 ID-52。已定位并验证组件签名与全局签名，但样本只有公钥、没有私钥，暂不开放修改后重封装（`id52 pack`）。
+`id52 runtime` 和模拟器已支持 ID-50 的双组件目录，板级差异与验证见[设备树](../hardware/external-peripherals.md)。`catalog` 和 `build` 仍面向 ID-52。已定位并验证组件签名与全局签名，但样本只有公钥、没有私钥，暂不开放修改后重封装（`id52 pack`）。
