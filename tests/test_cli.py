@@ -1,6 +1,8 @@
 """Command routing for the firmware tools and RX emulator."""
 
+import hashlib
 import io
+import random
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -50,6 +52,34 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(counts[-1], (len(data), len(data)))
         self.assertGreater(len(counts), 2)
         self.assertEqual(counts, sorted(counts))
+
+    def test_lzss_matches_previous_output_across_index_resets(self):
+        rng = random.Random(52)
+        window = rng.randbytes(4078)
+        data = window * 2 + bytes(range(255)) * 500 + b"abcde" * 15000 + bytes(65536) + rng.randbytes(200)
+        encoded = firmware.dat.lzss_compress(data)
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(),
+                         "922adb827e65c4bd256faa8b9a1eab6c797da58d2d6712c72386fed535eb2ed5")
+        self.assertEqual(firmware.dat.lzss_decompress(encoded, len(data)), data)
+
+    def test_lzss_initial_window_overlap_and_bad_streams(self):
+        decode = firmware.dat.lzss_decompress
+        self.assertEqual(decode(bytes.fromhex("00 ee ff"), 18), bytes(18))
+        self.assertEqual(decode(bytes.fromhex("03 41 42 ee ff"), 20), b"AB" * 10)
+        for raw, length in (("", 1), ("01", 1), ("00 ee", 3), ("00 ee ff", 17), ("01 41 42", 1)):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode(bytes.fromhex(raw), length)
+
+    def test_pack_validates_reused_blocks_on_final_readback(self):
+        codec = firmware.dat
+        versions = ["1.00"] * 7
+        images = [b"abcdefgh" * 10] * 4
+        original = codec.pack(images, versions)
+        size = codec.parse_header(original)["sizes"][0][0]
+        stored = original[codec.HEADER_SIZE:codec.HEADER_SIZE + size]
+        images[0] = b"12345678" * 10
+        with self.assertRaisesRegex(ValueError, "component1"):
+            codec.pack(images, versions, [stored, None, None, None])
 
     def test_top_level_help_groups_commands_without_changing_routing(self):
         output = io.StringIO()

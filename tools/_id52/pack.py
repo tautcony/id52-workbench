@@ -178,24 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     reused = [str(d["index"]) for d in details if d["unchanged"]]
     if reused:
         progress.line("  复用未修改的组件 " + "、".join(reused))
+    if base_report["trailer_hex"] != codec.TRAILER.hex():
+        raise ValueError("基准 DAT 的 trailer 非标准，不能装包")
     out = codec.pack(images, base_report["header_versions"], preserved=preserved,
-                     progress=progress.count if args.progress else None)
-
-    progress.line("  回读 DAT，核对四个组件、头部和 trailer")
-    check_images, check_report = codec.unpack(out)
-    ok = True
-    for i, image in enumerate(images):
-        got = hashlib.sha256(check_images[i][1]).hexdigest()
-        want = hashlib.sha256(image).hexdigest()
-        if got != want:
-            ok = False
-            print(f"✗ component{i + 1} 回读不一致")
-    header_ok = (check_report["header_versions"] == base_report["header_versions"]
-                 and out[-2:] == bytes.fromhex(base_report["trailer_hex"])
-                 and out[-2:] == codec.TRAILER)
-    if not header_ok:
-        ok = False
-        print("✗ 头部字段或 trailer 不一致")
+                     progress=progress.count if args.progress else None, on_verify=progress.line)
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -213,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(f"输出 : {out_path}  ({len(out)} 字节, {len(out) - len(base_raw):+d})")
     print(f"SHA-256 : {hashlib.sha256(out).hexdigest()}")
-    print(f"回读 : {'通过（四组件内容与输入完全一致，头部与 trailer 合规）' if ok else '失败'}")
+    print("回读 : 通过（四组件内容与输入完全一致，头部与 trailer 合规）")
     if all(d["unchanged"] for d in details) and out == base_raw:
         print("结论 : 未做任何改动，输出与官方原包逐字节相同")
-    return 0 if ok else 1
+    return 0
