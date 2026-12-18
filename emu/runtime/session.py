@@ -25,7 +25,7 @@ from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES, KeypadMatrix
 from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.rtc import CalendarClock
-from emu.hardware.board.spiflash import ScifaSpiFlash, extract_dsp_version
+from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.board.subcpu import POWER_PRESETS, SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import PORT3, PORTG, GpioController
@@ -245,7 +245,8 @@ class EmuSession:
         self.sdhi.install(self.mem, self.icu)
 
         previous = getattr(self, "subcpu", None)
-        self.subcpu = SubCpuDevice()
+        sub_code = self.chips.get("sub-code")
+        self.subcpu = SubCpuDevice(firmware=sub_code.data if sub_code else None)
         self.subcpu.install(self.gpio)
         if previous is not None:
             self.subcpu.set_power(**previous.power_state(), notify=False)
@@ -728,7 +729,7 @@ class EmuSession:
             snapshot["eeprom"] = {
                 "writes": self.eeprom_dev.writes,
             }
-            snapshot["dsp"] = extract_dsp_version(bytes(self.spiflash.data[:0x40000]))
+            snapshot["dsp"] = self.dsp.diagnostics()
             snapshot["gps"] = self.gps.diagnostics()
             return snapshot
 

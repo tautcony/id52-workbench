@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 
 from emu.hardware.onchip.gpio import PORT4, PORT6, PORTG, GpioController
@@ -30,6 +31,25 @@ ENCODER_OFFSET = 48
 INPUT_STATUS_OFFSET = 51
 PLL_LOCK_OFFSET = 52
 PLL_LOCK_BITS = 0x0C
+DEFAULT_VERSION = b"302E00"
+# 副控固件镜像（加载于 08000000）内固定的 8 字节版本串，如 "2.20-E00"；
+# 其前 8 字节是另一个版本串（1.00-E00 / 1.01-E00，含义未确认），其后是 2 个指针。
+VERSION_OFFSET = 0x7FF0
+VERSION_LENGTH = 8
+_VERSION_RE = re.compile(rb"\d\.\d\d-E\d\d")
+
+
+def find_version(sub_code: bytes | None) -> bytes:
+    """读取副控固件在固定偏移处的版本，返回其状态帧 0..5 字节上报的格式。
+
+    2.20-E00 去掉 `.` 与 `-` 后为 b"220E00"。没有副控镜像（如仅有 RX 组件的测试夹具）
+    或该位置不是版本串时使用默认值。
+    """
+    if sub_code:
+        raw = bytes(sub_code[VERSION_OFFSET:VERSION_OFFSET + VERSION_LENGTH])
+        if _VERSION_RE.fullmatch(raw):
+            return raw.replace(b".", b"").replace(b"-", b"")
+    return DEFAULT_VERSION
 
 
 def escape_payload(payload: bytes) -> bytes:
@@ -72,7 +92,9 @@ def encode_frame(offset: int, payload: bytes, start: int = FRAME_START) -> bytes
 class SubCpuDevice:
     """Emulates the ID-52 Sub-CPU attached via GPIO bit-bang on PORT6/PORTG."""
 
-    def __init__(self, connected: bool = True) -> None:
+    def __init__(self, connected: bool = True, firmware: bytes | None = None) -> None:
+        """firmware 为副控固件镜像（component2），版本从中识别。"""
+        self.version = find_version(firmware)
         self.connected: bool = connected
         self.encoders: list[int] = [0, 0]
         self.key_columns: int = 0xFF
@@ -194,7 +216,7 @@ class SubCpuDevice:
     def build_status_payload(self) -> bytes:
         """Build the 53-byte Sub-CPU status payload."""
         buf = bytearray(STATUS_PAYLOAD_LEN)
-        buf[0:6] = b"302E00"
+        buf[0:6] = self.version
         buf[6:12] = b"010000"
         buf[32:48] = b"\x0C\x00" * 8
         for offset, sample in zip((36, 38, 40), self._power_samples()):
