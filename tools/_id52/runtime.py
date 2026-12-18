@@ -28,6 +28,9 @@ def create_directory(
     images, report = dat.unpack(dat.read_source(source))
     seeds = {}
     for key, (name, data) in zip(COMPONENTS, images, strict=True):
+        if key == "rx-code" and len(data) < COMPONENT_SIZES[key]:
+            # Plus 的 RX 代码较短（如 1.13 为 0x1F8000），按末端对齐（复位向量在 FFFFFFFC），前部补 0xFF。
+            data = data.rjust(COMPONENT_SIZES[key], b"\xff")
         if len(data) != COMPONENT_SIZES[key]:
             raise ValueError(f"{name} 长度不符合 ID-52 组件布局")
         seeds[key] = data

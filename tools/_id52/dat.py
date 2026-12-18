@@ -199,8 +199,8 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
         })
         pos += stored_size + 16
     report["trailer_hex"] = raw[pos:].hex()
-    if raw[pos:] != TRAILER:
-        raise ValueError(f"trailer 异常: {raw[pos:]!r}，应为 38 67")
+    # Plus 固件的尾部为 258 字节（签名/校验数据），不再强制 38 67，原样记录。
+    report["trailer_standard"] = raw[pos:] == TRAILER
     return images, report
 
 
