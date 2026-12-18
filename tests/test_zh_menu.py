@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import sys
 import tempfile
@@ -64,6 +65,78 @@ class MenuCatalogTests(unittest.TestCase):
                 self.assertEqual(address, core.COMPONENT1_BASE + offset)
                 self.assertEqual(pointer, address - slot["icon_prefix_bytes"])
                 self.assertEqual(self.main[offset:offset + slot["slot_bytes"]], source.encode("cp932") + b"\0")
+
+    def test_physical_slots_and_language_boundaries(self):
+        refs = self.catalog["text_references"]
+        self.assertEqual(refs["0x55bb0"]["en"], ["0x29df8", "0x29e40"])
+        self.assertNotIn("jp", refs["0x55bb0"])
+        self.assertEqual(refs["0x573d7"]["jp"], ["0x2c0d8"])
+        self.assertEqual(refs["0x5bd7f"]["pointer_count"], 13)
+        self.assertIn("0x2a82c", {ptr for ref in refs.values() for ptr in ref.get("jp", ())})
+        physical = set()
+        for offset, ref in refs.items():
+            slots = [ptr for lang in ("en", "jp", "candidate") for ptr in ref.get(lang, ())]
+            self.assertFalse(physical.intersection(slots), offset)
+            physical.update(slots)
+            self.assertEqual(len(slots), len(set(slots)))
+            self.assertEqual(len(slots), ref["pointer_count"])
+            for ptr in slots:
+                target = cat.pointer_at(self.main, int(ptr, 16))
+                if target != int(offset, 16):
+                    self.assertEqual(target + 1, int(offset, 16))
+                    self.assertIn(self.main[target], range(1, 32))
+        for entries in self.catalog["japanese_texts"].values():
+            for entry in entries:
+                english = refs[entry["text_offset"]].get("en", ())
+                for ptr in entry.get("pointer_offsets", [entry["pointer_offset"]]):
+                    self.assertNotIn(ptr, english)
+
+    def test_dialog_review_resolves_overrides_per_use(self):
+        self.assertEqual(len(self.catalog["dialogs"]), 327)
+        report = {"skipped_entries": [], "written_entries": [
+            {"offset": "0x5f59b", "zh": "正在写入固件。"},
+            {"pointer_offset": "0x4ccb8", "offset": "0x5b9ab", "zh": ""},
+            {"pointer_offset": "0x4cd98", "offset": "0x18fdcc", "zh": "要写入固件"},
+        ]}
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
+            path = menu.write_reference_review(Path(directory), self.catalog, report)
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                rows = {row["pointer_offset"]: row for row in csv.DictReader(stream)}
+        self.assertEqual(rows["0x4ccb8"]["effective"], "")
+        self.assertTrue(rows["0x4ccb0"]["context_zh"].startswith("正在写入固件。こ"))
+        self.assertEqual(rows["0x4cd98"]["context_zh"], "要写入固件ますか？")
+        self.assertEqual(rows["0x4cd98"]["context_jp"], "ファームウェアを書換えますか？")
+
+    def test_reviewed_dialog_contexts_and_usb_warning(self):
+        overrides = menu.collect_shared_targets(self.catalog, self.translations)
+        overrides.update(menu.load_pointer_overrides(WORDS, self.catalog))
+        refs = self.catalog["text_references"]
+
+        def line(ptr, offset):
+            if int(ptr, 16) in overrides:
+                return overrides[int(ptr, 16)]["zh"]
+            record = self.targets.get(int(offset, 16))
+            return record["zh"] if record else refs[offset]["text"]
+
+        dialogs = {}
+        for dialog in self.catalog["dialogs"]:
+            slots = sorted(dialog["jp"].items(), key=lambda pair: int(pair[0], 16))
+            text = "".join(line(ptr, off) for ptr, off in slots[:6])
+            dialogs[dialog["offset"]] = text
+            self.assertFalse(has_kana(text), dialog["offset"])
+            self.assertNotRegex(text, r"部分完成|修正完成|电台可能导致电台|超过[0-9]+的部分|。。")
+            self.assertEqual(text.count("#"), sum(refs[off]["text"].count("#") for _, off in slots[:6]))
+        self.assertIn("发送图片历史保存失败", dialogs["0x48a08"])
+        self.assertIn("接收图片历史保存失败", dialogs["0x48bf8"])
+        self.assertIn("部分存储数据已清除。", dialogs["0x464bc"])
+        self.assertIn("超过25条的部分未能导入", dialogs["0x4b314"])
+        self.assertIn("超过50条的部分未能导入", dialogs["0x4bc24"])
+        self.assertTrue(dialogs["0x4cc74"].startswith("正在写入固件。此过程"))
+        self.assertEqual(dialogs["0x4cd5c"], "要写入固件吗?")
+        self.assertIn("电台可能无法正常开机。", dialogs["0x4c9bc"])
+        warning = "".join(line(hex(ptr), hex(cat.pointer_at(self.main, ptr)))
+                          for ptr in (0x41154, 0x4113c, 0x41124))
+        self.assertEqual(warning, "处理期间请勿拔出USB线或关闭电源。")
 
     def test_catalog_with_edited_address_is_rejected(self):
         saved = json.loads(STOCK_CATALOG.read_text(encoding="utf-8"))
@@ -177,17 +250,36 @@ class MenuCatalogTests(unittest.TestCase):
         for offset, label in {0x5b9c4: "是", 0x5b9c9: "否", 0x5b9dd: "确认取消编辑",
                               0x5e4c1: "以下功能正在运行", 0x5e4eb: "  通联日志",
                               0x54485: "语音发送", 0x59a84: "小时",
-                              0x5b5c0: "时间"}.items():
+                              0x5b5c0: "小时"}.items():
             self.assertEqual(self.targets[offset]["zh"], label)
         fonts = [f for f in core.read_fonts(self.main, self.nor) if f["index"] in menu.TARGET_FONTS]
         labels = [r["zh"] for r in self.targets.values()] + list(filter(None, menu_tiles.LABELS))
         chars = sorted({c for label in labels for c in label if proto.is_hanzi(c)})
-        stock = menu.stock_codes(chars, fonts, self.nor)
-        injected = sorted(set(chars) - stock.keys())
-        shared = set.intersection(*(set(proto.free_slots(f, self.nor, None)) for f in fonts))
-        available = sorted(code for code in shared if code & 255 >= 32)
-        self.assertLessEqual(len(injected), len(available))
-        mapping = stock | dict(zip(injected, available))
+        patched_nor, glyphs = proto.inject(chars, fonts, self.nor,
+                                          str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"),
+                                          redraw_hanzi=True)
+        mapping = {char: int(code, 16) for char, code in glyphs["mapping"].items()}
+        self.assertEqual(set(mapping), set(chars))
+        self.assertIn("置", glyphs["redrawn_native"])
+        self.assertEqual(mapping["置"], core.encode_sjis("置"))
+        for font in fonts:
+            index = font["index"]
+            for char, code in mapping.items():
+                glyph = core.glyph_of(font, patched_nor, code)
+                record = glyphs["records"][char][index]
+                self.assertEqual(glyph["offset"], record["bitmap_offset"])
+                self.assertGreater(record["ink_px"], 0)
+                self.assertNotEqual(glyph, core.glyph_of(font, self.nor, code))
+            width, _, height = proto.reference_metrics(font, self.nor)
+            for char in "设置":
+                pixels = proto.rasterize(char, str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"),
+                                         width, height, pixel_format=font["pixel_format"])["rows"]
+                blank = 3 if font["pixel_format"] == "gray2" else 15
+                while min(pixels[0]) == blank:
+                    pixels.pop(0)
+                while min(pixels[-1]) == blank:
+                    pixels.pop()
+                self.assertEqual(core.glyph_raster(font, patched_nor, mapping[char]), pixels)
         patched = bytearray(self.main)
         written, _ = menu.apply_patches(patched, self.targets, mapping)
         written_offsets = {int(item["offset"], 16) for item in written}
@@ -200,7 +292,7 @@ class MenuCatalogTests(unittest.TestCase):
         for offset, label in {
             0x570f5: "屏幕截图 电源键",
             0x57141: "屏幕截图 保存格式",
-            0x573d7: "CI-V USB/Bluetooth→REMOTE 收发联动地址",
+            0x573d7: "USB/BT→遥控联动地址",
             0x58a7f: "直升机",
         }.items():
             self.assertEqual(self.targets[offset]["zh"], label)
@@ -281,16 +373,54 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertEqual(int.from_bytes(component[0x44:0x48], "big"),
                          core.COMPONENT1_BASE + menu.EMPTY_STRING_OFFSET)
 
+    def test_only_display_language_gets_chinese_choices(self):
+        component = bytearray(self.main)
+        labels = json.loads(WORDS.read_text(encoding="utf-8"))["display_language"]
+        overrides = {}
+        tables = menu.split_display_language(component, self.catalog, labels, overrides)
+        display = int(tables["display"], 16)
+        mapping = {"中": 0xE020, "文": 0xE021, "英": 0xE022, "语": 0xE023, "日": 0xE024}
+        _, skipped = menu.apply_pointer_overrides(component, overrides, mapping, display + 16)
+        self.assertFalse(skipped)
+        _, skipped = menu.apply_patches(component, {o: self.targets[o] for o in (0x55b18, 0x55b1d)}, mapping)
+        self.assertFalse(skipped)
+        self.assertEqual(component[0x29d70:0x29d80], self.main[0x29d70:0x29d80])
+        for slot in (0x2bdac, 0x2e71c, 0x2e760):
+            table = cat.pointer_at(component, slot)
+            choices = [proto.decode_text(cat.read_cstr(component, cat.pointer_at(component, table + i)), mapping)
+                       for i in (0, 4, 8, 12)]
+            if slot == 0x2e71c:
+                self.assertEqual(choices, ["English", "Chinese", "英语", "中文"])
+            else:
+                self.assertEqual(choices, ["English", "Japanese", "英语", "日语"])
+
+    def test_squelch_labels_and_dprs_terms(self):
+        self.assertEqual(self.targets[0x5482c]["zh"], "Unproto地址")
+        for off in (0x56396, 0x563a2, 0x563b0, 0x563ba):
+            self.assertNotIn(hex(off), self.translations)
+        lengths = {int(item["offset"], 16): int(item["length_offset"], 16)
+                   for item in self.catalog["ascii_strings"] if "length_offset" in item}
+        for first in (0x3d1a4, 0x4342c):
+            for i, label in enumerate(["全开", "自动", *(f"等级{n}" for n in range(1, 10))]):
+                ptr = first + 12 * i
+                off = cat.pointer_at(self.main, ptr)
+                self.assertEqual(lengths[off], ptr + 4)
+                self.assertEqual(self.targets[off]["zh"], label)
+
     def test_pointer_overrides_loaded_separately_with_source(self):
         overrides = menu.load_pointer_overrides(WORDS, self.catalog)
-        self.assertIn(0x29d74, overrides)
-        self.assertEqual(overrides[0x29d74]["zh"], "Chinese")
+        self.assertNotIn(0x29d74, overrides)
         self.assertIn(0x4cd98, overrides)
         for ptr_off, entry in overrides.items():
             self.assertTrue(entry["source"], f"0x{ptr_off:x} 缺少 source 说明")
         shared = menu.collect_shared_targets(self.catalog, self.translations)
         self.assertIn(0x1c1d0, shared)
         self.assertIn(0x3a66c, shared)
+        ascii_by_off = {item["offset"]: item for item in self.catalog["ascii_strings"]}
+        self.assertEqual(ascii_by_off["0x5902c"]["category"], "single_lang_ui")
+        self.assertEqual(ascii_by_off["0x5905d"]["category"], "single_lang_ui")
+        self.assertEqual(self.targets[0x5902c]["zh"], "使用反射器")
+        self.assertEqual(self.targets[0x5905d]["zh"], "回声测试")
 
 
 class WordlistFileTests(unittest.TestCase):

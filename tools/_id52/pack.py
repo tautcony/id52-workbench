@@ -9,6 +9,7 @@ import struct
 from pathlib import Path
 
 from . import dat as codec
+from .progress import Progress
 
 EM_RX = 173
 EM_ARM = 40
@@ -126,7 +127,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prefer", choices=("auto", "elf", "bin"), default="auto",
                     help="同一组件同时存在 .elf 与 .bin 时用哪个；auto=内容一致才通过，"
                          "不一致则报错要求明确选择")
+    ap.add_argument("--progress", action="store_true", help="显示装包进度")
     args = ap.parse_args(argv)
+    progress = Progress(args.progress)
+    progress.line("  解包基准 DAT，比较组件差异")
 
     base_raw = codec.read_source(Path(args.base))
     base_images, base_report = codec.unpack(base_raw)
@@ -171,8 +175,13 @@ def main(argv: list[str] | None = None) -> int:
                                   + base_report["components"][index]["stored_size"]]
                          if unchanged else None)
 
-    out = codec.pack(images, base_report["header_versions"], preserved=preserved)
+    reused = [str(d["index"]) for d in details if d["unchanged"]]
+    if reused:
+        progress.line("  复用未修改的组件 " + "、".join(reused))
+    out = codec.pack(images, base_report["header_versions"], preserved=preserved,
+                     progress=progress.count if args.progress else None)
 
+    progress.line("  回读 DAT，核对四个组件、头部和 trailer")
     check_images, check_report = codec.unpack(out)
     ok = True
     for i, image in enumerate(images):

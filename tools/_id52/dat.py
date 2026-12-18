@@ -8,6 +8,7 @@ import json
 import struct
 import unicodedata
 import zlib
+from functools import partial
 from pathlib import Path
 
 MAGIC = bytes.fromhex("33886677")
@@ -91,7 +92,7 @@ def lzss_decompress(data: bytes, length: int) -> bytes:
     return bytes(out)
 
 
-def lzss_compress(data: bytes, depth: int = 48) -> bytes:
+def lzss_compress(data: bytes, depth: int = 48, *, progress=None) -> bytes:
     """用最近匹配优先的 LZSS 编码。首组使用字面量，满足 Autokey 的 0xFF 锚点。"""
     n = len(data)
     if not 0 < n <= 32 * 1024 * 1024:
@@ -99,7 +100,11 @@ def lzss_compress(data: bytes, depth: int = 48) -> bytes:
     out = bytearray()
     table: dict[bytes, list[int]] = {}
     pos = 0
+    next_update = 0
     while pos < n:
+        if progress and pos >= next_update:
+            progress(pos, n)
+            next_update = pos + 64 * 1024
         flag_offset = len(out)
         out.append(0xFF)
         for bit in range(8):
@@ -131,6 +136,8 @@ def lzss_compress(data: bytes, depth: int = 48) -> bytes:
                 if i + 3 <= n:
                     table.setdefault(data[i:i + 3], []).append(i)
             pos += step
+    if progress:
+        progress(n, n)
     return bytes(out)
 
 
@@ -205,7 +212,7 @@ def unpack(raw: bytes) -> tuple[list[tuple[str, bytes]], dict]:
 
 
 def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None] | None = None,
-         trailer: bytes = TRAILER) -> bytes:
+         trailer: bytes = TRAILER, *, progress=None) -> bytes:
     """复用未改组件的原始存储流，使其封装字节保持一致。"""
     if len(images) != 4 or len(versions) != FIELD_COUNT:
         raise ValueError("需要 4 个组件与 7 个版本字段")
@@ -226,7 +233,11 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
                 raise ValueError(f"component{index + 1}: 复用段与原图不一致，拒绝复用")
             blocks.append(reuse)
             continue
-        stream = lzss_compress(image)
+        update = None
+        if progress:
+            label = f"component{index + 1} 压缩 (B)"
+            update = partial(progress, label)
+        stream = lzss_compress(image, progress=update)
         if stream[0] != 0xFF:
             raise ValueError(f"component{index + 1}: 压缩流首字节不是 0xFF")
         block = autokey_encode(stream, feedbacks[index])

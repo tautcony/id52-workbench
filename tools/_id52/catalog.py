@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -206,6 +207,14 @@ def iter_items(data: bytes, limit: int = 400) -> list[dict]:
                              for delta in range(0x14, 0x44, 4)],
             "option_table": hexs(pointer_at(data, record + 0x14)),
         })
+        for lang, primary in (("en", record), ("jp", record + LANG_STRIDE)):
+            if read_u32(data, primary) == read_u32(data, primary + 4):
+                items[-1][lang + "_slots"] = [hexs(primary), hexs(primary + 4)]
+            else:
+                target = pointer_at(data, primary + 4)
+                raw = read_cstr(data, target) if target is not None else None
+                if raw and decode(raw, "cp932") is not None:
+                    items[-1][lang + "_secondary"] = {"slot": hexs(primary + 4), "offset": hexs(target)}
     # 表尾的空标签是占位记录。
     while items and not (items[-1]["en"] or items[-1]["jp"]):
         items.pop()
@@ -253,13 +262,11 @@ def iter_quick_menus(data: bytes) -> tuple[list[dict], list[int]]:
 def iter_options(data: bytes, items: list[dict], quick_subs: list[int] | None = None) -> list[dict]:
     """条目 +0x14 与快捷菜单子表指向选项指针表：前半英文、后半日文，两侧条数相同。"""
     tables: dict[int, int] = {}
-    for item in items:
-        table = item["option_table"]
-        if table is None:
-            continue
-        offset = int(table, 0)
+    item_tables = sorted({int(item["option_table"], 16) for item in items if item["option_table"]})
+    for index, offset in enumerate(item_tables):
+        limit = item_tables[index + 1] if index + 1 < len(item_tables) else ITEM_TABLE
         count = 0
-        while count < 64:
+        while offset + count * 4 < limit:
             target = pointer_at(data, offset + count * 4)
             if target is None or read_cstr(data, target) is None:
                 break
@@ -281,7 +288,11 @@ def iter_options(data: bytes, items: list[dict], quick_subs: list[int] | None = 
 
     options: list[dict] = []
     by_key: dict[tuple[str, int], dict] = {}
-    for offset, count in sorted(tables.items()):
+    starts = sorted(tables)
+    for index, offset in enumerate(starts):
+        count = tables[offset]
+        if index + 1 < len(starts):
+            count = min(count, (starts[index + 1] - offset) // 4)
         half = count // 2 if count % 2 == 0 else count
         for lang, start, stop in (("en", 0, half), ("jp", half, count)):
             for position in range(start, stop):
@@ -302,6 +313,7 @@ def iter_options(data: bytes, items: list[dict], quick_subs: list[int] | None = 
                     slot_hex = hexs(word)
                     if slot_hex not in slots:
                         slots.append(slot_hex)
+                        existing.setdefault("slot_tables", {existing["slot"]: existing["table"]})[slot_hex] = hexs(offset)
                     continue
                 entry = {"lang": lang, "text": text, "offset": hexs(target),
                          "slot": hexs(word), "table": hexs(offset),
@@ -322,6 +334,90 @@ def unique_texts(entries: list[dict], key: str) -> list[str]:
     return out
 
 
+# 两种表均为六组 (属性, 正文指针) 和两个按钮指针，语言块尾部长度不同。
+DIALOG_TABLES = ((0x43544, 213, 0x3C), (0x49C6C, 114, 0x38))
+DIALOG_FIELDS = (4, 12, 20, 28, 36, 44, 48, 52)
+
+
+def iter_dialogs(data: bytes) -> list[dict]:
+    dialogs = []
+    for start, count, stride in DIALOG_TABLES:
+        for index in range(count):
+            base = start + index * (2 * stride + 4)
+            if base + stride + 56 > len(data):
+                break
+            record = {"offset": hexs(base)}
+            for lang, block in (("en", base), ("jp", base + stride)):
+                slots = {}
+                for delta in DIALOG_FIELDS:
+                    word = block + delta
+                    if not read_u32(data, word) and delta >= 48:
+                        slots[hexs(word)] = None
+                        continue
+                    target = pointer_at(data, word)
+                    raw = read_cstr(data, target) if target is not None else None
+                    if decode(raw, "ascii" if lang == "en" else "cp932") is None:
+                        break
+                    slots[hexs(word)] = hexs(target)
+                if len(slots) != len(DIALOG_FIELDS):
+                    break
+                record[lang] = slots
+            else:
+                dialogs.append(record)
+    return dialogs
+
+
+def text_references(data: bytes, catalog: dict) -> dict:
+    """按文本偏移合并物理槽位，结构化表的语言证据优先于扫描。"""
+    refs = {}
+
+    def add(offset, lang, slot):
+        refs.setdefault(offset, {}).setdefault(lang, set()).add(slot)
+
+    for page in catalog["pages"]:
+        for field, slot in page["slots"].items():
+            add(page["offsets"][field], field[:2], slot)
+    for item in catalog["items"] + catalog["quick_menus"]:
+        for lang in ("en", "jp"):
+            for slot in item.get(lang + "_slots", [item[lang + "_slot"]]):
+                add(item[lang + "_offset"], lang, slot)
+            secondary = item.get(lang + "_secondary")
+            if secondary:
+                add(secondary["offset"], lang, secondary["slot"])
+    for option in catalog["options"]:
+        for slot in option.get("slots", [option["slot"]]):
+            add(option["offset"], option["lang"], slot)
+    for dialog in catalog["dialogs"]:
+        for lang in ("en", "jp"):
+            for slot, offset in dialog[lang].items():
+                if offset is not None:
+                    add(offset, lang, slot)
+    for item in catalog["ui_strings"] + catalog["ascii_strings"]:
+        for slot in item.get("pointer_offsets", [item["pointer_offset"]]):
+            add(item["offset"], "candidate", slot)
+
+    # 已知菜单文本也可能在表外被复用。保留匹配值，但不据此决定写入。
+    offsets = {int(key, 16): key for key in refs}
+    for i, (value,) in enumerate(struct.iter_unpack(">I", data[:len(data) // 4 * 4])):
+        if value - BASE in offsets:
+            add(offsets[value - BASE], "candidate", hexs(i * 4))
+
+    result = {}
+    for offset in sorted(refs, key=lambda s: int(s, 16)):
+        groups = refs[offset]
+        known = groups.get("en", set()) | groups.get("jp", set())
+        if "candidate" in groups:
+            groups["candidate"] -= known
+        raw = read_cstr(data, int(offset, 16), 256)
+        entry = {"text": decode(raw, "cp932"), "slot_bytes": len(raw) + 1,
+                 "pointer_count": len(known | groups.get("candidate", set()))}
+        for lang in ("en", "jp", "candidate"):
+            if groups.get(lang):
+                entry[lang] = sorted(groups[lang], key=lambda s: int(s, 16))
+        result[offset] = entry
+    return result
+
+
 def index_japanese_texts(catalog: dict) -> dict[str, list[dict]]:
     english_offsets = {
         page["offsets"][field] for page in catalog["pages"] for field in ("en_title", "en_label")
@@ -331,6 +427,8 @@ def index_japanese_texts(catalog: dict) -> dict[str, list[dict]]:
     english_offsets.update(item["en_offset"] for item in catalog["items"])
     english_offsets.update(qm["en_offset"] for qm in catalog.get("quick_menus", ()))
     english_offsets.update(option["offset"] for option in catalog["options"] if option["lang"] == "en")
+    references = catalog.get("text_references", {})
+    english_offsets.update(offset for offset, ref in references.items() if ref.get("en"))
     index: dict[str, list[dict]] = {}
 
     def add(text, where, pointer, offset, size, *, english=None, icon=0,
@@ -359,16 +457,37 @@ def index_japanese_texts(catalog: dict) -> dict[str, list[dict]]:
                 icon=page["icon"] if field == "label" else 0)
     for item in catalog["items"]:
         add(item["jp"], f"item[{item['index']}]", item["jp_slot"], item["jp_offset"],
-            item["jp_size"], english=item["en"])
+            item["jp_size"], english=item["en"], pointer_offsets=item.get("jp_slots"))
     for option in catalog["options"]:
         if option["lang"] == "jp":
             add(option["text"], f"option[{option['table']}]", option["slot"], option["offset"], option["size"],
                 pointer_offsets=option.get("slots"))
     for qm in catalog.get("quick_menus", ()):
         add(qm["jp"], f"quick[{qm['jp_slot']}]", qm["jp_slot"], qm["jp_offset"], qm["jp_size"], english=qm["en"])
-    for item in catalog.get("ui_strings", ()):
-        add(item["jp"], "ui", item["pointer_offset"], item["offset"], item["size"],
-            pointer_offsets=item.get("pointer_offsets"))
+    for section, key in (("ascii_strings", "text"), ("ui_strings", "jp")):
+        for item in catalog.get(section, ()):
+            if section == "ascii_strings" and item["category"] != "single_lang_ui":
+                continue
+            ref = references.get(item["offset"], {})
+            structured = set(ref.get("en", ())) | set(ref.get("jp", ()))
+            slots = [ptr for ptr in item.get("pointer_offsets", [item["pointer_offset"]])
+                     if ptr not in structured]
+            if slots:
+                add(item[key], item.get("category", "ui"), slots[0], item["offset"], item["size"],
+                    pointer_offsets=slots)
+    indexed = {ptr for entries in index.values() for entry in entries
+               for ptr in entry.get("pointer_offsets", [entry["pointer_offset"]])}
+    for item in catalog["items"]:
+        secondary = item.get("jp_secondary")
+        if secondary and secondary["slot"] not in indexed:
+            offset = secondary["offset"]
+            ref = references[offset]
+            add(ref["text"], f"item[{item['index']}].secondary", secondary["slot"], offset, ref["slot_bytes"])
+            indexed.add(secondary["slot"])
+    for offset, ref in references.items():
+        slots = [ptr for ptr in ref.get("jp", ()) if ptr not in indexed]
+        if slots and ref["text"]:
+            add(ref["text"], "dialog", slots[0], offset, ref["slot_bytes"], pointer_offsets=slots)
     return dict(sorted(index.items()))
 
 
@@ -381,6 +500,8 @@ def iter_ui_strings(component1: bytes, pages: list[dict], unpaired: list[dict],
     for page in pages:
         for field in ("jp_title", "jp_label", "en_title", "en_label"):
             known.add(int(page["offsets"][field], 16))
+            # 图标 0x09、0x0d 也能被解码为文本空白，排除含图标的原始入口。
+            known.add(pointer_at(component1, int(page["slots"][field], 16)))
     for page in unpaired:
         for offset in page.get("offsets", {}).values():
             known.add(int(offset, 16))
@@ -435,19 +556,128 @@ def iter_ui_strings(component1: bytes, pages: list[dict], unpaired: list[dict],
     return ui_strings
 
 
+_NON_UI_ASCII_RE = re.compile(
+    r"^(C:\\|.*%.*|.*ABCD.*|.*abcd.*|DX3867.*|ICOM.*|API52.*|IcomClone.*|\.\w+$)"
+)
+
+
+def iter_ascii_strings(component1: bytes, pages: list[dict], unpaired: list[dict],
+                       items: list[dict], options: list[dict],
+                       quick_menus: list[dict], ui_strings: list[dict],
+                       start: int = 0x10000) -> list[dict]:
+    """提取并分类所有其余被大端指针引用的可打印 ASCII 字符串，确保基线不遗漏。"""
+    known = set()
+    for page in pages:
+        for field in ("jp_title", "jp_label", "en_title", "en_label"):
+            known.add(int(page["offsets"][field], 16))
+            # 图标 0x09、0x0d 也能被解码为文本空白，排除含图标的原始入口。
+            known.add(pointer_at(component1, int(page["slots"][field], 16)))
+    for page in unpaired:
+        for offset in page.get("offsets", {}).values():
+            known.add(int(offset, 16))
+    for item in items:
+        known.add(int(item["jp_offset"], 16))
+        known.add(int(item["en_offset"], 16))
+    for qm in quick_menus:
+        known.add(int(qm["jp_offset"], 16))
+        known.add(int(qm["en_offset"], 16))
+    for opt in options:
+        known.add(int(opt["offset"], 16))
+    for ui in ui_strings:
+        known.add(int(ui["offset"], 16))
+
+    jp_ptr_words = {
+        int(ptr, 16)
+        for ui in ui_strings
+        for ptr in ui.get("pointer_offsets", (ui["pointer_offset"],))
+    }
+
+    pointers: dict[int, list[int]] = {}
+    for i, (value,) in enumerate(struct.iter_unpack(">I", component1[:len(component1) // 4 * 4])):
+        offset = value - BASE
+        if start <= offset < len(component1):
+            pointers.setdefault(offset, []).append(i * 4)
+
+    def classify(text: str, refs: list[int]) -> str:
+        if _NON_UI_ASCII_RE.match(text):
+            return "system"
+        if any(0x26390 <= p < 0x26D50 for p in refs):
+            return "en_menu_table"
+        if any(0x25B70 <= p < 0x26390 for p in refs):
+            return "sd_path"
+        if any(0x37AC0 <= p < 0x38430 for p in refs):
+            return "aprs_symbol_en"
+        if any(0x40000 <= p < 0x52000 for p in refs):
+            return "en_dialog_or_paired"
+        for p in refs:
+            if any(abs(p - jp_p) <= 0x18 for jp_p in jp_ptr_words):
+                return "en_paired"
+        if any(p < 0x52000 for p in refs):
+            return "single_lang_ui"
+        return "code_or_other"
+
+    ascii_strings = []
+    pos = start
+    limit = len(component1)
+    while pos < limit:
+        if component1[pos] == 0:
+            pos += 1
+            continue
+        nul = component1.find(b"\x00", pos, limit)
+        if nul < 0:
+            break
+        raw = component1[pos:nul]
+        if pos not in known and pos in pointers and 2 <= len(raw) <= 200 and raw.isascii():
+            try:
+                text = raw.decode("ascii")
+            except UnicodeDecodeError:
+                text = ""
+            if text and all(ch.isprintable() or ch in "\r\n\t" for ch in text):
+                refs = pointers[pos]
+                entry = {
+                    "offset": hexs(pos),
+                    "pointer_offset": hexs(refs[0]),
+                    "size": len(raw) + 1,
+                    "category": classify(text, refs),
+                    "text": text,
+                }
+                if len(refs) > 1:
+                    entry["pointer_offsets"] = [hexs(r) for r in refs]
+                ascii_strings.append(entry)
+        pos = nul + 1
+    # 1.27 的两个静噪表均为 (标志, 文本指针, 字节长度) 三元组。
+    by_offset = {int(item["offset"], 16): item for item in ascii_strings}
+    labels = ["OPEN", "AUTO", *(f"LEVEL{i}" for i in range(1, 10))]
+    for first in (0x3D1A4, 0x4342C):
+        records = []
+        for index, label in enumerate(labels):
+            slot = first + index * 12
+            item = by_offset.get(pointer_at(component1, slot))
+            if (not item or item["text"] != label or item["pointer_offset"] != hexs(slot)
+                    or read_u32(component1, slot - 4) != 0x01000000
+                    or read_u32(component1, slot + 4) != len(label) << 24):
+                break
+            records.append((item, slot))
+        else:
+            for item, slot in records:
+                item.update(category="single_lang_ui", length_offset=hexs(slot + 4))
+    return ascii_strings
+
+
 def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None) -> dict:
     pages, unpaired = iter_pages(component1)
     items = iter_items(component1)
     quick_menus, quick_subs = iter_quick_menus(component1)
     options = iter_options(component1, items, quick_subs)
     ui_strings = iter_ui_strings(component1, pages, unpaired, items, options, quick_menus)
+    ascii_strings = iter_ascii_strings(component1, pages, unpaired, items, options, quick_menus, ui_strings)
 
     def stats(entries, key):
         texts = unique_texts(entries, key)
         return {"entries": len(entries), "unique": len(texts)}
 
     catalog = {
-        "schema": "id52-text-catalog-v4",
+        "schema": "id52-text-catalog-v5",
         "source": {
             "dat": source.name,
             "dat_sha256": dat_sha256 or hashlib.sha256(read_source(source)).hexdigest(),
@@ -466,6 +696,8 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
         "quick_menus": quick_menus,
         "options": options,
         "ui_strings": ui_strings,
+        "ascii_strings": ascii_strings,
+        "dialogs": iter_dialogs(component1),
         "stats": {
             "pages": stats(pages, "jp_title"),
             "item_labels": stats(items, "jp"),
@@ -473,8 +705,10 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
                         "unique_en": len({o["text"] for o in options if o["lang"] == "en"}),
                         "unique_jp": len({o["text"] for o in options if o["lang"] == "jp"})},
             "ui_strings": stats(ui_strings, "jp"),
+            "ascii_strings": stats(ascii_strings, "text"),
         },
     }
+    catalog["text_references"] = text_references(component1, catalog)
     catalog["japanese_texts"] = index_japanese_texts(catalog)
     return catalog
 
@@ -490,6 +724,7 @@ def print_summary(catalog: dict) -> None:
     if "ui_strings" in stats:
         print(f"独立界面串: {stats['ui_strings']['entries']} 条"
               f"（唯一日文 {stats['ui_strings']['unique']}）")
+    print(f"双语弹窗  : {len(catalog['dialogs'])} 组")
     shared = [i for i in catalog["items"] if i["shared_text"]]
     print(f"英文/日文共用同一字符串的条目: {len(shared)}")
     for item in shared[:5]:
@@ -498,8 +733,19 @@ def print_summary(catalog: dict) -> None:
 
 def write_catalog(path: Path, catalog: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(catalog, ensure_ascii=False, indent=2) + "\n",
-                    encoding="utf-8")
+    sections = []
+    for key, value in catalog.items():
+        if key == "dialogs":
+            rows = [json.dumps(row, ensure_ascii=False) for row in value]
+            body = "[\n    " + ",\n    ".join(rows) + "\n  ]"
+        elif key == "text_references":
+            rows = [f'"{offset}": ' + json.dumps(row, ensure_ascii=False)
+                    for offset, row in value.items()]
+            body = "{\n    " + ",\n    ".join(rows) + "\n  }"
+        else:
+            body = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n  ")
+        sections.append(f'  "{key}": {body}')
+    path.write_text("{\n" + ",\n".join(sections) + "\n}\n", encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -23,7 +23,9 @@ uv sync --locked
 uv run --locked id52 build --verify
 ```
 
-构建流程会自动从 `52E127.dat` 提取原厂文案清单并与 `wordlists/id52e_127_menu_catalog.json` 核对，随后按偏移写回中文译文、注入缺失汉字字形、重绘九宫格主菜单标签，并执行回读测宽校验。
+构建流程会自动从 `52E127.dat` 提取原厂文案清单并与 `wordlists/id52e_127_menu_catalog.json` 核对，随后按偏移写回中文译文、重绘全部译文汉字、重绘九宫格主菜单标签，并执行回读测宽校验。
+
+构建进度写入标准错误，摘要写入标准输出。终端按字形数量和组件压缩字节数刷新进度条，重定向时按约 25% 的间隔记录。加 `--no-progress` 可关闭进度，保留摘要及错误信息。
 
 构建产物默认输出至 `build/zh/`：
 
@@ -34,7 +36,7 @@ uv run --locked id52 build --verify
 | `menu/component4.patched.bin` | 注入新增汉字字形与九宫格位图后的外部资源镜像 |
 | `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
 | `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
-| `menu/glyphs.json` | 复用的原厂汉字（`stock_mapping`）与新增光栅化字形（`mapping`）映射 |
+| `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
 | `menu/52E127-zh-full-verify-only.dat` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
 
 ### 2. 生成运行目录并启动
@@ -66,7 +68,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 ### 关键约束与处理机制
 
 - **英文分支隔离**：清单通过 `ascii_only` 与 `shared_with_english` 标记中英文共用槽位，构建时自动跳过这些槽位，确保英文界面保持字节级原样。
-- **字库复用与动态注入**：菜单正文区最大显示宽度为 `296 px`。构建时优先复用字体 0、3、4 共有的原厂汉字（`stock_mapping`），缺失汉字通过 `NotoSansSC-Regular.otf` 光栅化后追加写入 `component4`（`mapping`）。
+- **统一中文字体**。构建时用 `NotoSansSC-Regular.otf` 重绘全部译文汉字，覆盖字体 0、3、4 及九宫格中文标签。三套字库已有的汉字保留编码并替换点阵，其余汉字使用共用外字槽。菜单正文宽度预算为 `296 px`。
 - **九宫格主菜单重绘**：由 [menu_tiles.py](tools/_id52/menu_tiles.py) 生成浅色与深色主题下的普通/选中态 RGB565 位图，直接替换 `component4` 中对应的图像资源槽位。
 
 ---
