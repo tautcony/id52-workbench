@@ -10,6 +10,7 @@ import re
 import struct
 from pathlib import Path
 
+from . import bitmaps
 from .dat import COMPONENT1_BASE as BASE
 from .dat import read_source, unpack
 
@@ -664,7 +665,11 @@ def iter_ascii_strings(component1: bytes, pages: list[dict], unpaired: list[dict
     return ascii_strings
 
 
-def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None) -> dict:
+def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None, *,
+                  component4: bytes | None = None) -> dict:
+    if component4 is None:
+        component4 = dict(unpack(read_source(source))[0])["component4.bin"]
+    images, groups = bitmaps.inventory(component1, component4)
     pages, unpaired = iter_pages(component1)
     items = iter_items(component1)
     quick_menus, quick_subs = iter_quick_menus(component1)
@@ -677,9 +682,10 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
         return {"entries": len(entries), "unique": len(texts)}
 
     catalog = {
-        "schema": "id52-text-catalog-v5",
+        "schema": "id52-text-catalog-v6",
         "source": {
             "dat": source.name,
+            "component4_sha256": bitmaps.STOCK_HASH,
             "dat_sha256": dat_sha256 or hashlib.sha256(read_source(source)).hexdigest(),
             "component1_sha256": hashlib.sha256(component1).hexdigest(),
             "component1_size": len(component1),
@@ -697,6 +703,8 @@ def build_catalog(component1: bytes, source: Path, dat_sha256: str | None = None
         "options": options,
         "ui_strings": ui_strings,
         "ascii_strings": ascii_strings,
+        "bitmaps": images,
+        "bitmap_texts": groups,
         "dialogs": iter_dialogs(component1),
         "stats": {
             "pages": stats(pages, "jp_title"),
@@ -735,10 +743,10 @@ def write_catalog(path: Path, catalog: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     sections = []
     for key, value in catalog.items():
-        if key == "dialogs":
+        if key in ("dialogs", "bitmaps"):
             rows = [json.dumps(row, ensure_ascii=False) for row in value]
             body = "[\n    " + ",\n    ".join(rows) + "\n  ]"
-        elif key == "text_references":
+        elif key in ("text_references", "bitmap_texts"):
             rows = [f'"{offset}": ' + json.dumps(row, ensure_ascii=False)
                     for offset, row in value.items()]
             body = "{\n    " + ",\n    ".join(rows) + "\n  }"
@@ -751,8 +759,9 @@ def write_catalog(path: Path, catalog: dict) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52 catalog", description="ID-52 固件文案清单提取")
     parser.add_argument("--dat", type=Path, default=STOCK_DAT)
-    parser.add_argument("--components", type=Path, help="核对已有目录中的原厂 component1.bin")
+    parser.add_argument("--components", type=Path, help="核对已有目录中的原厂 component1.bin 和 component4.bin")
     parser.add_argument("--out", type=Path, help=f"默认输出 {STOCK_CATALOG}")
+    parser.add_argument("--bitmap-dir", type=Path, help="导出带图像 ID 的 component4 原图总览")
     args = parser.parse_args(argv)
 
     images, report = unpack(read_source(args.dat))
@@ -761,7 +770,13 @@ def main(argv: list[str] | None = None) -> int:
         path = args.components / "component1.bin"
         if path.read_bytes() != component1:
             parser.error(f"{path} 与原厂固件 {args.dat} 的 component1 不一致")
-    catalog = build_catalog(component1, args.dat, report["input_sha256"])
+    component4 = dict(images)["component4.bin"]
+    if args.components is not None and (args.components / "component4.bin").read_bytes() != component4:
+        parser.error("component4 与原厂固件不一致")
+    catalog = build_catalog(component1, args.dat, report["input_sha256"], component4=component4)
+    if args.bitmap_dir:
+        bitmaps.atlas(component4, catalog["bitmaps"], args.bitmap_dir)
+    print(f"位图资源  : {len(catalog['bitmaps'])} 张，双语标签 {len(catalog['bitmap_texts'])} 组")
     out = args.out or (STOCK_CATALOG if args.dat.resolve() == STOCK_DAT.resolve() else BUILD_CATALOG)
     write_catalog(out, catalog)
     print_summary(catalog)

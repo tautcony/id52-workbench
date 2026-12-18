@@ -33,7 +33,12 @@ uv run --locked id52 build --verify
 |---|---|
 | `menu_catalog.json` | 当次构建提取的原厂文案与偏移清单 |
 | `menu/component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
-| `menu/component4.patched.bin` | 注入新增汉字字形与九宫格位图后的外部资源镜像 |
+| `menu/menu_tiles.png` | 九宫格位图核对图，含两种主题和选中状态 |
+| `menu/bitmaps/index.html` | 全部位图左右对照，可搜索、放大和筛选改动 |
+| `menu/bitmaps/changes.png` | 本次变更的全部位图，左原厂、右汉化 |
+| `menu/bitmaps/{before,after}/` | 两套同版式总览及 `images/000.png` 至 `images/841.png` 原尺寸单图 |
+| `menu/bitmap_labels.png` | 写入目标和 FM 收音机位图，左原图、右构建结果 |
+| `menu/component4.patched.bin` | 写入字形与位图后的外部资源镜像 |
 | `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
 | `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
 | `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
@@ -69,7 +74,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 
 - **英文分支隔离**：清单通过 `ascii_only` 与 `shared_with_english` 标记中英文共用槽位，构建时自动跳过这些槽位，确保英文界面保持字节级原样。
 - **统一中文字体**。构建时用 `NotoSansSC-Regular.otf` 重绘全部译文汉字，覆盖字体 0、3、4 及九宫格中文标签。三套字库已有的汉字保留编码并替换点阵，其余汉字使用共用外字槽。菜单正文宽度预算为 `296 px`。
-- **九宫格主菜单重绘**：由 [menu_tiles.py](tools/_id52/menu_tiles.py) 生成浅色与深色主题下的普通/选中态 RGB565 位图，直接替换 `component4` 中对应的图像资源槽位。
+- **九宫格主菜单重绘**：由 [menu_tiles.py](tools/_id52/menu_tiles.py) 生成浅色与深色主题下的普通/选中态 RGB565 位图，直接替换 `component4` 中对应的图像资源槽位。标签和倒影在同一张图中，文字统一维护在 `zh_cn_menu.json` 的 `bitmap_translations` 中，另含写入目标和 FM 收音机标签。原厂清单的 `bitmaps` 覆盖 842 张图，`bitmap_texts` 按英日分支、主题和选中状态组织 12 组标签。详见[位图资源与倒影恢复](docs/evidence/menu-catalog.md#九宫格位图标签与倒影)。
 
 ---
 

@@ -44,7 +44,9 @@ class MenuCatalogTests(unittest.TestCase):
         images, report = core.unpack(STOCK.read_bytes())
         cls.main = images[0][1]
         cls.nor = images[3][1]
-        cls.catalog = cat.build_catalog(cls.main, STOCK, report["input_sha256"])
+        cls.catalog = cat.build_catalog(cls.main, STOCK, report["input_sha256"], component4=cls.nor)
+        cls.bitmap_labels = menu_tiles.translations(cls.catalog, json.loads(WORDS.read_text(encoding="utf-8")))
+        cls.tiles = [cls.bitmap_labels.get(str(i)) for i in range(347, 357)]
         cls.pages = cls.catalog["pages"]
         cls.items = cls.catalog["items"]
         cls.options = cls.catalog["options"]
@@ -253,7 +255,7 @@ class MenuCatalogTests(unittest.TestCase):
                               0x5b5c0: "小时"}.items():
             self.assertEqual(self.targets[offset]["zh"], label)
         fonts = [f for f in core.read_fonts(self.main, self.nor) if f["index"] in menu.TARGET_FONTS]
-        labels = [r["zh"] for r in self.targets.values()] + list(filter(None, menu_tiles.LABELS))
+        labels = [r["zh"] for r in self.targets.values()] + list(filter(None, self.tiles))
         chars = sorted({c for label in labels for c in label if proto.is_hanzi(c)})
         patched_nor, glyphs = proto.inject(chars, fonts, self.nor,
                                           str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"),
@@ -297,22 +299,95 @@ class MenuCatalogTests(unittest.TestCase):
         }.items():
             self.assertEqual(self.targets[offset]["zh"], label)
 
+    def test_bitmap_inventory_and_words(self):
+        rows = self.catalog["bitmaps"]
+        self.assertEqual([r["id"] for r in rows], list(range(842)))
+        for theme in ("light_roles", "dark_roles"):
+            self.assertEqual(sorted(i for r in rows for i in r[theme]), list(range(444)))
+        self.assertEqual(rows[8]["light_roles"], [8, 10])
+        groups = self.catalog["bitmap_texts"]
+        self.assertEqual(groups["347"]["ids"], [347, 357, 735, 745])
+        self.assertEqual(set(groups) - set(self.bitmap_labels), {"353"})
+        self.assertEqual(menu_tiles.translations(self.catalog, {}), {})
+        for key, pair in (("409", ["DESTINATION", "目标"]), ("410", ["误", "目标"]), ("440", ["FMラジオ", ""])):
+            with self.assertRaises(ValueError):
+                menu_tiles.translations(self.catalog, {"bitmap_translations": {key: pair}})
+
+    def test_bitmap_badges_only_change_text_area(self):
+        font = ROOT / "assets/fonts/NotoSansSC-Regular.otf"
+        result = menu_tiles.render_badges(self.nor, self.catalog, self.bitmap_labels, font)
+        restored = bytearray(result)
+        for i in (410, 798, 440, 820):
+            row = self.catalog["bitmaps"][i]
+            offset, w = int(row["offset"], 16), row["width"]
+            x, y, end, bottom = (3, 1, 68, 15) if w == 71 else (23, 0, 150, 20)
+            stop = offset + w * row["height"] * 2
+            self.assertNotEqual(result[offset:stop], self.nor[offset:stop])
+            for j in range(y, bottom):
+                start = offset + (j * w + x) * 2
+                stop = offset + (j * w + end) * 2
+                restored[start:stop] = self.nor[start:stop]
+        self.assertTrue(restored == self.nor)
+        with self.assertRaises(ValueError):
+            menu_tiles.render_badges(self.nor, self.catalog, {"440": "超宽" * 8}, font)
+
+    def test_full_bitmap_review(self):
+        from _id52 import bitmaps
+        from PIL import Image
+
+        patched = menu_tiles.render_badges(self.nor, self.catalog, {"410": "目标"},
+                                           ROOT / "assets/fonts/NotoSansSC-Regular.otf")
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
+            out = Path(directory)
+            bitmaps.export_review(self.nor, patched, self.catalog, [410, 798], out)
+            html = (out / "index.html").read_text(encoding="utf-8")
+            self.assertEqual(html.count("<section "), 842)
+            self.assertEqual(html.count('class="changed"'), 2)
+            self.assertTrue((out / "changes.png").is_file())
+            for name, data in (("before", self.nor), ("after", patched)):
+                base = out / name
+                self.assertEqual(len(list(base.glob("*.png"))), 4)
+                self.assertEqual(len(list((base / "images").glob("*.png"))), 842)
+                for i in (0, 410, 798, 841):
+                    row = self.catalog["bitmaps"][i]
+                    expected = bitmaps.rgb_image(data, int(row["offset"], 16), row["width"], row["height"])
+                    with Image.open(base / "images" / f"{i:03}.png") as image:
+                        self.assertEqual(image.size, expected.size)
+                        self.assertEqual(image.tobytes(), expected.tobytes())
+
     def test_menu_tiles_preserve_english_gps_and_selection_frame(self):
         font = core.read_fonts(self.main, self.nor)[3]
-        labels = list(filter(None, menu_tiles.LABELS))
+        labels = list(filter(None, self.tiles))
         mapping = {c: core.encode_sjis("日") for c in "".join(labels) if proto.is_hanzi(c)}
-        result = menu_tiles.render(self.nor, font, mapping)
+        result = menu_tiles.render(self.nor, font, mapping, self.tiles)
         for first in (347, 357, 735, 745):
             for i in range(10):
                 start = menu_tiles.tile_offset(self.nor, first + i)
                 end = start + 106 * 24 * 2
-                if menu_tiles.LABELS[i]:
+                if self.tiles[i]:
                     self.assertNotEqual(result[start:end], self.nor[start:end])
                 else:
                     self.assertEqual(result[start:end], self.nor[start:end])
-                self.assertEqual(result[start:start + 8], self.nor[start:start + 8])
+                # 标签第一行紧接图标，包含原厂倒影。两侧边框和下部圆角也必须保留。
+                self.assertEqual(result[start:start + 212], self.nor[start:start + 212])
+                self.assertEqual(result[start + 19 * 212:end], self.nor[start + 19 * 212:end])
+                for y in range(19):
+                    row = start + y * 212
+                    self.assertEqual(result[row:row + 8], self.nor[row:row + 8])
+                    self.assertEqual(result[row + 204:row + 212], self.nor[row + 204:row + 212])
                 en = menu_tiles.tile_offset(self.nor, first + i - 20)
                 self.assertEqual(result[en:en + 5088], self.nor[en:en + 5088])
+
+    def test_menu_reflections_under_text(self):
+        # 频谱倒影有彩色条纹，同一格的英日文字遮挡位置不同。
+        light, dark = menu_tiles._background(self.nor, 9)
+        for pixels, flat in ((light, 0xffff), (dark, 0)):
+            row = pixels[7 * 106 + 25:7 * 106 + 81]
+            self.assertGreater(len(set(row)), 4)
+            self.assertGreater(sum(v != flat for v in row), 30)
+            self.assertEqual(menu_tiles._blend(row[0], 0x2945, 15), row[0])
+            self.assertEqual(menu_tiles._blend(row[0], 0x2945, 0), 0x2945)
+        self.assertEqual(menu_tiles.review_image(self.nor).size, (424, 790))
 
     def test_shared_suffix_is_preserved_and_overlaps_are_rejected(self):
         component = bytearray(8) + bytearray(b"abcdef\0")
