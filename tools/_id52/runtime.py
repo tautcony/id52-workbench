@@ -9,7 +9,8 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from emu.core.storage import PARTS, Mounts
-from emu.runtime.images import COMPONENT_SIZES, COMPONENTS, EEPROM, IMAGES, MANIFEST, SD, read_eeprom, validate_sd
+from emu.runtime.images import EEPROM, IMAGES, MANIFEST, SD, read_eeprom, validate_sd
+from emu.runtime.models import resolve_model
 from emu.utils.icf import EEPROM_SIZE, parse_icf
 
 from . import dat
@@ -25,21 +26,26 @@ def create_directory(
     settings = parse_icf(icf.read_text(encoding="ascii")) if icf else read_eeprom(eeprom) if eeprom else b""
     if sd:
         validate_sd(sd)
-    images, report = dat.unpack(dat.read_source(source))
+    images, report = dat.unpack(dat.read_source(source), allow_id50=True)
+    profile = resolve_model(report.get("model", "ID-52"))
     seeds = {}
-    for key, (name, data) in zip(COMPONENTS, images, strict=True):
-        if key == "rx-code" and len(data) < COMPONENT_SIZES[key]:
-            # Plus 的 RX 代码较短（如 1.13 为 0x1F8000），按末端对齐（复位向量在 FFFFFFFC），前部补 0xFF。
-            data = data.rjust(COMPONENT_SIZES[key], b"\xff")
-        if len(data) != COMPONENT_SIZES[key]:
-            raise ValueError(f"{name} 长度不符合 ID-52 组件布局")
+    for key, (name, data) in zip(profile.components, images, strict=True):
+        expected = profile.component_sizes[key]
+        if key == "rx-code" and len(data) < expected:
+            # Plus 与 ID-50 的 RX 代码较短（0x1F8000），按末端对齐（复位向量在 FFFFFFFC），前部补 0xFF。
+            data = data.rjust(expected, b"\xff")
+        if len(data) != expected:
+            raise ValueError(f"{name} 长度不符合 {profile.name} 组件布局")
+        if key == "spi" and len(data) < PARTS[key].size:
+            data = data.ljust(PARTS[key].size, b"\xff")
         seeds[key] = data
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".id52-") as tmp:
         staging = Path(tmp) / "device"
         staging.mkdir()
         mounts = Mounts()
-        for key, filename in IMAGES.items():
+        for key in profile.required_images:
+            filename = IMAGES[key]
             image = mounts.load(key, seeds.get(key, b""))
             (staging / filename).write_bytes(image.data)
         (staging / EEPROM).write_bytes(settings.ljust(EEPROM_SIZE, b"\xff"))
@@ -47,11 +53,12 @@ def create_directory(
             shutil.copyfile(sd, staging / SD)
         manifest = {
             "format": "id52-runtime-v1",
+            "model": profile.name,
             "dat_sha256": report["input_sha256"],
             "versions": report["header_versions"],
             "components": [
                 {"source": name, "target": IMAGES[key], "offset": PARTS[key].offset, "size": len(data)}
-                for key, (name, data) in zip(COMPONENTS, images, strict=True)
+                for key, (name, data) in zip(profile.components, images, strict=True)
             ],
             "eeprom_source": "icf" if icf else "bin" if eeprom else "blank",
         }

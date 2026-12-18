@@ -63,7 +63,8 @@ class ModelAbstractionTests(unittest.TestCase):
         state = session.state_dict()
         self.assertIsNone(state["power_source"])
         telem = monitor.telemetry(session)
-        self.assertIsNone(telem["subcpu"])
+        self.assertFalse(telem["subcpu"]["connected"])
+        self.assertEqual(telem["subcpu"]["keys"], [])
         self.assertIsNone(telem["gps"])
         self.assertIsNone(telem["nor"])
 

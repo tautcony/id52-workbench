@@ -349,26 +349,40 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "slave_driving_low": bool(eeprom_dev._slave_driving_low),
         },
         "lcd": {
+            "kind": session.model.lcd_kind,
             "generation": int(lcd.generation),
             "display_on": bool(lcd.display_on),
             "sleep_out": bool(lcd.sleep_out),
             "madctl": int(lcd.madctl),
             "colmod": int(lcd.colmod),
-            "x0": int(lcd._x0),
-            "y0": int(lcd._y0),
-            "x1": int(lcd._x1),
-            "y1": int(lcd._y1),
-            "cx": int(lcd._cx),
-            "cy": int(lcd._cy),
-            "cmd": int(lcd._cmd),
-            "params": _bytes_to_hex(lcd._params),
-            "in_ramwr": bool(lcd._in_ramwr),
-            "ramwr_pixels": int(lcd._ramwr_pixels),
-            "ramwr_expected": int(lcd._ramwr_expected),
             "total_frames": int(lcd.total_frames),
             "total_pixels": int(lcd.total_pixels),
             "command_count": int(lcd.command_count),
             "invalid_writes": int(lcd.invalid_writes),
+            **(
+                {
+                    "page": int(lcd._page),
+                    "col": int(lcd._col),
+                    "contrast": int(lcd.contrast),
+                    "pending_cmd": lcd._pending_cmd,
+                    "shift": int(lcd._shift),
+                    "bits": int(lcd._bits),
+                }
+                if hasattr(lcd, "_page")
+                else {
+                    "x0": int(lcd._x0),
+                    "y0": int(lcd._y0),
+                    "x1": int(lcd._x1),
+                    "y1": int(lcd._y1),
+                    "cx": int(lcd._cx),
+                    "cy": int(lcd._cy),
+                    "cmd": int(lcd._cmd),
+                    "params": _bytes_to_hex(lcd._params),
+                    "in_ramwr": bool(lcd._in_ramwr),
+                    "ramwr_pixels": int(lcd._ramwr_pixels),
+                    "ramwr_expected": int(lcd._ramwr_expected),
+                }
+            ),
         },
         "rtc": {
             "start": rtc.start.isoformat(),
@@ -525,7 +539,7 @@ def apply_snapshot(
         raise SnapshotError("ext_ram.bin 大小不匹配")
     if len(eeprom_bin) != EEPROM_SIZE:
         raise SnapshotError("eeprom.bin 大小不匹配")
-    if len(lcd_gram) != FB_SIZE:
+    if len(lcd_gram) != len(session.lcd._gram):
         raise SnapshotError("lcd_gram.bin 大小不匹配")
     if len(cpu_d["r"]) != 16:
         raise SnapshotError("CPU 寄存器数量无效")
@@ -789,27 +803,35 @@ def apply_snapshot(
     # Apply LcdController.
     lcd = session.lcd
     _copy_into_bytearray(lcd._gram, lcd_gram, "lcd_gram.bin")
-    lcd._cached_frame = bytes(lcd._gram)
-    lcd._committed_frame = lcd._cached_frame
-    lcd._dirty = False
+    lcd._dirty = True
     lcd._committed_dirty = False
+    lcd._cached_frame = lcd.frame_bytes()
+    lcd._committed_frame = lcd._cached_frame
     lcd.generation = int(lcd_d["generation"])
     lcd.committed_generation = lcd.generation
     lcd.display_on = bool(lcd_d["display_on"])
     lcd.sleep_out = bool(lcd_d["sleep_out"])
     lcd.madctl = int(lcd_d["madctl"])
     lcd.colmod = int(lcd_d["colmod"])
-    lcd._x0 = int(lcd_d["x0"])
-    lcd._y0 = int(lcd_d["y0"])
-    lcd._x1 = int(lcd_d["x1"])
-    lcd._y1 = int(lcd_d["y1"])
-    lcd._cx = int(lcd_d["cx"])
-    lcd._cy = int(lcd_d["cy"])
-    lcd._cmd = int(lcd_d["cmd"])
-    lcd._params = bytearray(_hex_to_bytes(lcd_d["params"], name="lcd.params"))
-    lcd._in_ramwr = bool(lcd_d["in_ramwr"])
-    lcd._ramwr_pixels = int(lcd_d["ramwr_pixels"])
-    lcd._ramwr_expected = int(lcd_d["ramwr_expected"])
+    if hasattr(lcd, "_page"):
+        lcd._page = int(lcd_d["page"])
+        lcd._col = int(lcd_d["col"])
+        lcd.contrast = int(lcd_d["contrast"])
+        lcd._pending_cmd = lcd_d["pending_cmd"]
+        lcd._shift = int(lcd_d["shift"])
+        lcd._bits = int(lcd_d["bits"])
+    else:
+        lcd._x0 = int(lcd_d["x0"])
+        lcd._y0 = int(lcd_d["y0"])
+        lcd._x1 = int(lcd_d["x1"])
+        lcd._y1 = int(lcd_d["y1"])
+        lcd._cx = int(lcd_d["cx"])
+        lcd._cy = int(lcd_d["cy"])
+        lcd._cmd = int(lcd_d["cmd"])
+        lcd._params = bytearray(_hex_to_bytes(lcd_d["params"], name="lcd.params"))
+        lcd._in_ramwr = bool(lcd_d["in_ramwr"])
+        lcd._ramwr_pixels = int(lcd_d["ramwr_pixels"])
+        lcd._ramwr_expected = int(lcd_d["ramwr_expected"])
     lcd.total_frames = int(lcd_d["total_frames"])
     lcd.total_pixels = int(lcd_d["total_pixels"])
     lcd.command_count = int(lcd_d["command_count"])
