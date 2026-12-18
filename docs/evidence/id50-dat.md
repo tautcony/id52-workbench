@@ -26,6 +26,6 @@ LZSS 精确消费和首次解码记录的 SHA-256。流后的两个 256 字节�
 
 第一段含 `1.05-000`、`DX4389 V3.41` 与 `Smalight OS for RX600(BIG) Ver3.10`。按末端对齐 `0x100000000 - 0x1F8000`，基址为 `0xFFE08000`，复位向量 `0xFFFFE7E1`（RX 变长指令可奇地址对齐）。`id52 disasm --rom component1.bin 0xFFFFE7E1 0xFFFFE855` 解出标准 RX 启动序列（`MVTC #0x404, CR10`、`MVTC R14, CR12`、`BSR.A 0xFFE08430`）。Display 和 PTT Lock 的段内偏移为 `0x4D656` 和 `0x50781`。
 
-第二段（196608 字节）为 TI C55x DSP `0x09AA` 引导镜像（`3.01-000`），与 ID-52 的 `component3.bin` 同格式，含两段引导头（`0x0000` 入口 `0x00f34e`、`0x10000` 入口 `0x00a8ac`）。
+第二段（196608 字节）为 TI C55x DSP `0x09AA` 引导镜像（`3.01-000`），与 ID-52 的 `component3.bin` 同格式，含两段引导头（`0x0000` 入口 `0x00f34e`、`0x10000` 入口 `0x00a8ac`）。主控另会读取 SPI Flash `0x3FFEE` 的出厂引导版本 `0.10-000`；DAT 不含该区域，`id52 runtime` 生成目录时按 ID-50 模型补写该字段；已有目录需重新生成。
 
 当前边界：ID-50 无 STM32 Sub-CPU 与 16 MiB 并行 NOR（`component4.bin`），且使用单色点阵屏，因此 `id52 runtime`、`emu`、`catalog` 与 `build` 仍仅面向 ID-52。已定位并验证组件签名与全局签名，但样本只有公钥、没有私钥，暂不开放修改后重封装（`id52 pack`）。

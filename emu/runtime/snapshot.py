@@ -288,7 +288,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "read_addr": int(spiflash._read_addr),
             "rdid_index": int(spiflash._rdid_index),
         },
-        "dsp": {
+        "dsp": dsp.snapshot() if hasattr(dsp, "snapshot") else {
             "registers": _bytes_to_hex(dsp._registers),
             "position": int(dsp._position),
         },
@@ -736,8 +736,11 @@ def apply_snapshot(
 
     # Apply DspSerial.
     dsp = session.dsp
-    _copy_into_bytearray(dsp._registers, _hex_to_bytes(dsp_d["registers"], expected_len=len(dsp._registers), name="dsp.registers"), "dsp.registers")
-    dsp._position = int(dsp_d["position"])
+    if hasattr(dsp, "restore"):
+        dsp.restore(dsp_d)
+    else:
+        _copy_into_bytearray(dsp._registers, _hex_to_bytes(dsp_d["registers"], expected_len=len(dsp._registers), name="dsp.registers"), "dsp.registers")
+        dsp._position = int(dsp_d["position"])
 
     # Apply S12AdController.
     adc = session.adc

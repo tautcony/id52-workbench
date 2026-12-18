@@ -33,7 +33,7 @@ from emu.core.cpu import RxCpu
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus
 from emu.hardware.board.audio import AudioSink
-from emu.hardware.board.dsp import DspSerial
+from emu.hardware.board.dsp_id52 import DspSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.keypad import KeypadMatrix
 from emu.hardware.board.lcd import LcdController

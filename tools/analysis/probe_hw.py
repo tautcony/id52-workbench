@@ -91,9 +91,10 @@ def create_session(
 def create_runtime_session(root: Path, boot_ticks: int, *, diagnostics: bool = False) -> EmuSession:
     """Boot a runtime directory with all persistent storage kept in memory."""
     device = open_directory(root, read_only=True)
+    model_kwargs = {"model": device.model} if getattr(device, "model", "ID-52") != "ID-52" else {}
     session = EmuSession(
         b"", b"", eeprom=device.eeprom, sd_image=device.sd_image,
-        mounts=device.mounts, diagnostics=diagnostics,
+        mounts=device.mounts, diagnostics=diagnostics, **model_kwargs,
     )
     if boot_ticks > 0:
         session._advance_ticks(boot_ticks)
