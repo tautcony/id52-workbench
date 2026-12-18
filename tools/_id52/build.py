@@ -18,6 +18,9 @@ from . import text as firmware_text
 from .display.layout import TEXT_BUDGET
 
 TARGET_FONTS = (0, 3, 4)         # 菜单正文所用字体；三套共用同一组外字码位
+C1_ALLOC_START = 0x18FDCC         # component1 末段 0xFF 空洞起点
+C1_ALLOC_END = 0x1FD800           # component1 末段 0xFF 空洞终点
+EMPTY_STRING_OFFSET = 0x5B9AB     # 原厂空字符串 "" 所在偏移
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = Path("build/zh/menu")
 
@@ -139,10 +142,159 @@ def pointer_table_words(catalog: dict) -> set[int]:
         record = int(item["record_offset"], 16)
         words.update({record, record + 0x04, record + 0x0C, record + 0x10})
     for option in catalog.get("options", ()):
-        words.add(int(option["slot"], 16))
+        for slot in option.get("slots", (option["slot"],)):
+            words.add(int(slot, 16))
+    for qm in catalog.get("quick_menus", ()):
+        words.update({int(qm["en_slot"], 16), int(qm["jp_slot"], 16)})
     for ui in catalog.get("ui_strings", ()):
-        words.add(int(ui["pointer_offset"], 16))
+        for ptr in ui.get("pointer_offsets", (ui["pointer_offset"],)):
+            words.add(int(ptr, 16))
     return words
+
+
+def collect_shared_targets(catalog: dict,
+                           translations: dict[str, str | tuple[str, str]]) -> dict[int, dict]:
+    """为与英文共用文本的日文指针槽位生成重定位目标，避免直接改写英文字符串。"""
+    sources = catalog.get("japanese_texts")
+    if sources is None:
+        sources = catalog_tool.index_japanese_texts(catalog)
+    by_offset: dict[int, list[tuple[str, dict]]] = {}
+    for source, slots in sources.items():
+        for slot in slots:
+            if slot["shared_with_english"]:
+                by_offset.setdefault(int(slot["text_offset"], 16), []).append((source, slot))
+
+    overrides: dict[int, dict] = {}
+
+    def add_slots(slot: dict, source: str, zh: str) -> None:
+        for ptr_hex in slot.get("pointer_offsets", (slot["pointer_offset"],)):
+            ptr = int(ptr_hex, 16)
+            overrides[ptr] = {
+                "pointer_offset": ptr,
+                "source": f"{slot['where']} (与英文共用文本 {slot['text_offset']})",
+                "jp": source,
+                "zh": zh,
+            }
+
+    for key, value in translations.items():
+        if isinstance(value, tuple):
+            expected_jp, zh = value
+            offset = int(key, 16)
+            for source, slot in by_offset.get(offset, ()):
+                if source == expected_jp and zh and zh != source:
+                    add_slots(slot, source, zh)
+            continue
+        source, zh = key, value
+        if not zh or zh == source:
+            continue
+        for slot in sources.get(source, ()):
+            if slot["shared_with_english"]:
+                add_slots(slot, source, zh)
+    return overrides
+
+
+def load_pointer_overrides(path: Path, catalog: dict) -> dict[int, dict]:
+    """从词表读取 pointer_overrides（按指针槽位重定位，带 source 来源说明）。"""
+    def unique_keys(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise BuildError(f"{path} 的 pointer_overrides 含重复键：{key!r}")
+            result[key] = value
+        return result
+
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+    raw = data.get("pointer_overrides")
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise BuildError(f"{path} 的 pointer_overrides 必须是字典")
+    size = catalog["source"]["component1_size"]
+    overrides: dict[int, dict] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str) or key.startswith("@"):
+            raise BuildError(f"{path} 的 pointer_overrides 键必须是十六进制偏移：{key!r}")
+        if not isinstance(value, dict) or not all(isinstance(value.get(f), str) for f in ("source", "jp", "zh")):
+            raise BuildError(f"{path} 的 pointer_overrides[{key!r}] 必须包含 source/jp/zh 字符串")
+        pointer_offset = int(key, 16)
+        if pointer_offset % 4 != 0 or not (0 <= pointer_offset + 4 <= size):
+            raise BuildError(f"指针槽位越界或未四字节对齐：{key}")
+        overrides[pointer_offset] = {
+            "pointer_offset": pointer_offset,
+            "source": value["source"],
+            "jp": value["jp"],
+            "zh": value["zh"],
+        }
+    return overrides
+
+
+def apply_pointer_overrides(component1: bytearray, overrides: dict[int, dict],
+                            mapping: dict[str, int],
+                            alloc_start: int = C1_ALLOC_START,
+                            alloc_end: int = C1_ALLOC_END) -> tuple[list[dict], list[dict]]:
+    """在 component1 空闲 0xFF 区域写入重定位译文（相同译文自动去重复用）并改写指针槽位。"""
+    written, skipped = [], []
+    cursor = alloc_start
+    allocated: dict[bytes, int] = {}
+    for pointer_offset in sorted(overrides):
+        record = overrides[pointer_offset]
+        expected_jp, zh = record["jp"], record["zh"]
+        source = record.get("source", f"0x{pointer_offset:x}")
+        target = int.from_bytes(component1[pointer_offset:pointer_offset + 4], "big") - core.COMPONENT1_BASE
+        if target < 0 or target >= len(component1):
+            raise BuildError(f"指针槽位 0x{pointer_offset:x} 未指向 component1")
+        end = component1.find(b"\0", target)
+        if end < 0 or bytes(component1[target:end]) != expected_jp.encode("cp932"):
+            raise BuildError(f"指针槽位 0x{pointer_offset:x} 原文不符：期望 {expected_jp!r}")
+        if zh == "":
+            if component1[EMPTY_STRING_OFFSET] != 0:
+                raise BuildError(f"空串偏移 0x{EMPTY_STRING_OFFSET:x} 不是 NUL")
+            component1[pointer_offset:pointer_offset + 4] = (core.COMPONENT1_BASE + EMPTY_STRING_OFFSET).to_bytes(4, "big")
+            written.append({
+                "offset": f"0x{EMPTY_STRING_OFFSET:x}",
+                "pointer_offset": f"0x{pointer_offset:x}",
+                "size": 1,
+                "zh": "",
+                "jp": expected_jp,
+                "en": None,
+                "refs": [source],
+                "bytes_written": 1,
+                "spare": 0,
+                "relocated": True,
+            })
+            continue
+        buffer, missing = firmware_text.encode_zh(zh, mapping)
+        need = len(buffer) + 1
+        entry = {
+            "offset": f"0x{cursor:x}",
+            "pointer_offset": f"0x{pointer_offset:x}",
+            "size": need,
+            "zh": zh,
+            "jp": expected_jp,
+            "en": None,
+            "refs": [source],
+            "bytes_written": need,
+            "spare": 0,
+            "relocated": True,
+        }
+        if missing:
+            entry["skip"] = "无法编码：" + "".join(missing)
+            skipped.append(entry)
+            continue
+        payload = buffer + b"\0"
+        if payload in allocated:
+            addr_off = allocated[payload]
+            entry["offset"] = f"0x{addr_off:x}"
+        else:
+            if cursor + need > alloc_end or any(b != 0xFF for b in component1[cursor:cursor + need]):
+                raise BuildError(f"component1 空闲区 0x{cursor:x} 空间不足或非 0xFF")
+            component1[cursor:cursor + need] = payload
+            allocated[payload] = cursor
+            addr_off = cursor
+            cursor += need
+        component1[pointer_offset:pointer_offset + 4] = (core.COMPONENT1_BASE + addr_off).to_bytes(4, "big")
+        written.append(entry)
+    return written, skipped
 
 
 def is_text_boundary(raw: bytes, delta: int) -> bool:
@@ -373,12 +525,15 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
         check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
     translations = load_translations(words)
     targets = collect_targets(catalog, translations)
+    overrides = collect_shared_targets(catalog, translations)
+    overrides.update(load_pointer_overrides(words, catalog))
     render_tiles = words.resolve() == ROOT / "wordlists/zh_cn_menu.json"
     if catalog_path is None:
         generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
-    texts = sorted({record["zh"] for record in targets.values()})
+    texts = sorted({record["zh"] for record in targets.values()}
+                   | {record["zh"] for record in overrides.values() if record["zh"]})
     if render_tiles:
         texts.extend(label for label in menu_tiles.LABELS if label)
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
@@ -398,8 +553,11 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     if render_tiles:
         patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping)
     patched_c1 = bytearray(component1)
-    written, skipped = apply_patches(patched_c1, targets, mapping,
-                                     pointer_table_words(catalog))
+    ptr_words = pointer_table_words(catalog)
+    ov_written, ov_skipped = apply_pointer_overrides(patched_c1, overrides, mapping)
+    written, skipped = apply_patches(patched_c1, targets, mapping, ptr_words)
+    written = ov_written + written
+    skipped = ov_skipped + skipped
 
     out.mkdir(parents=True, exist_ok=True)
     (out / "component1.patched.bin").write_bytes(bytes(patched_c1))
