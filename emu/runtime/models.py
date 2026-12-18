@@ -7,6 +7,7 @@ from typing import Any
 
 from emu.hardware.board.dsp import DspSerial
 from emu.hardware.board.lcd import LcdController
+from emu.hardware.board.mono_lcd import MonoLcdController
 from emu.hardware.onchip.gpio import PORT3, PORTC, PORTG
 
 
@@ -30,7 +31,7 @@ class BoardModel:
         if self.lcd_kind == "st7796s":
             return LcdController()
         if self.lcd_kind == "id50-mono":
-            raise NotImplementedError("ID-50 单色 LCD 控制器尚未实现")
+            return MonoLcdController()
         raise ValueError(f"未知 LCD 类型：{self.lcd_kind!r}")
 
     def create_dsp(self, rom: bytes = b"") -> Any:
@@ -38,7 +39,7 @@ class BoardModel:
         if self.dsp_kind == "id52-sci1":
             return DspSerial(rom)
         if self.dsp_kind == "id50-sci1":
-            raise NotImplementedError("ID-50 DSP 协议尚未实现")
+            return DspSerial(rom, expected_size=0x30000, backup_offset=0x2FFEE)
         raise ValueError(f"未知 DSP 类型：{self.dsp_kind!r}")
 
 
@@ -71,7 +72,7 @@ ID50_MODEL = BoardModel(
     has_subcpu=False,
     has_parallel_nor=False,
     has_gps=False,
-    gpio_pulls=(),
+    gpio_pulls=((18, 1 << 5, True),),
     lcd_kind="id50-mono",
     dsp_kind="id50-sci1",
 )

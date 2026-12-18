@@ -45,39 +45,40 @@ def _decode_dsp_version_field(data: bytes | bytearray, offset: int) -> str | Non
     return "".join(chars)
 
 
-def extract_dsp_version(data: bytes | bytearray) -> dict:
-    """Extract and validate the DSP firmware version from a 256 KiB SPI flash image.
-
-    Checks both ``0x10020`` and ``0x3FFEE`` (16-byte UTF-16BE / 16-bit BE ASCII,
-    e.g. ``"3.61-000"``) and verifies image size and cross-offset consistency.
-    """
+def extract_dsp_version(
+    data: bytes | bytearray,
+    *,
+    expected_size: int = SPI_FLASH_SIZE,
+    backup_offset: int = DSP_VERSION_OFFSET_BACKUP,
+) -> dict:
+    """Extract and validate the DSP firmware version from a SPI flash DSP image."""
     size = len(data)
     warnings: list[str] = []
 
     if size == 0:
-        warnings.append("SPI flash image is empty (expected 262144 bytes / 0x40000)")
-    elif size != SPI_FLASH_SIZE:
+        warnings.append(f"SPI flash image is empty (expected {expected_size} bytes / 0x{expected_size:X})")
+    elif size != expected_size:
         warnings.append(
             f"SPI flash image size mismatch: got 0x{size:X} ({size} bytes), "
-            f"expected 0x{SPI_FLASH_SIZE:X} ({SPI_FLASH_SIZE} bytes)"
+            f"expected 0x{expected_size:X} ({expected_size} bytes)"
         )
 
     v1 = _decode_dsp_version_field(data, DSP_VERSION_OFFSET_PRIMARY)
-    v2 = _decode_dsp_version_field(data, DSP_VERSION_OFFSET_BACKUP)
+    v2 = _decode_dsp_version_field(data, backup_offset)
 
     if v1 is None:
         warnings.append(f"Failed to decode DSP version at 0x{DSP_VERSION_OFFSET_PRIMARY:05X}")
     if v2 is None:
-        warnings.append(f"Failed to decode DSP version at 0x{DSP_VERSION_OFFSET_BACKUP:05X}")
+        warnings.append(f"Failed to decode DSP version at 0x{backup_offset:05X}")
 
     consistent = v1 is not None and v1 == v2
     if v1 is not None and v2 is not None and v1 != v2:
         warnings.append(
             f"DSP version mismatch: 0x{DSP_VERSION_OFFSET_PRIMARY:05X}={v1!r} "
-            f"!= 0x{DSP_VERSION_OFFSET_BACKUP:05X}={v2!r}"
+            f"!= 0x{backup_offset:05X}={v2!r}"
         )
 
-    valid = size == SPI_FLASH_SIZE and consistent
+    valid = size == expected_size and consistent
     return {
         "version": v1 if v1 is not None else v2,
         "at_10020": v1,
@@ -92,8 +93,16 @@ def extract_dsp_version(data: bytes | bytearray) -> dict:
 class DspSerial:
     """Clock the DSP boot frame over SCI1 when P25 selects the endpoint."""
 
-    def __init__(self, rom: bytes = b"") -> None:
-        self.version_info = extract_dsp_version(rom)
+    def __init__(
+        self,
+        rom: bytes = b"",
+        *,
+        expected_size: int = SPI_FLASH_SIZE,
+        backup_offset: int = DSP_VERSION_OFFSET_BACKUP,
+    ) -> None:
+        self.version_info = extract_dsp_version(
+            rom, expected_size=expected_size, backup_offset=backup_offset
+        )
         version = self.version_info["version"]
         # The main CPU expects twenty boot-info bytes. Use the flash version
         # and zero-fill the rest of the modeled payload.

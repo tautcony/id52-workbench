@@ -271,7 +271,7 @@ class EmuSession:
         self.eeprom_dev.install(self.gpio)
 
         self.lcd = self.model.create_lcd()
-        self.lcd.install(self.mem)
+        self.lcd.install(self.mem, self.gpio)
 
         self.rtc = CalendarClock(datetime.now())
         self.rtc.install(
@@ -627,22 +627,28 @@ class EmuSession:
             f"{register_text}；可能是未模拟的硬件就绪位轮询"
         )
 
-    @staticmethod
-    def _render_png_from_raw(raw: bytes) -> bytes:
-        rgb = bytearray(FB_WIDTH * FB_HEIGHT * 3)
+    def _render_png_from_raw(self, raw: bytes) -> bytes:
+        width, height = self.lcd.width, self.lcd.height
+        stride = width * 2
+        rgb = bytearray(width * height * 3)
         pos = 0
-        for y in range(FB_HEIGHT):
-            row_off = y * FB_STRIDE
-            for x in range(FB_WIDTH):
+        for y in range(height):
+            row_off = y * stride
+            for x in range(width):
                 p = (raw[row_off + x * 2] << 8) | raw[row_off + x * 2 + 1]
                 rgb[pos] = ((p >> 11) & 0x1F) * 255 // 31
                 rgb[pos + 1] = ((p >> 5) & 0x3F) * 255 // 63
                 rgb[pos + 2] = (p & 0x1F) * 255 // 31
                 pos += 3
-        img = Image.frombytes("RGB", (FB_WIDTH, FB_HEIGHT), bytes(rgb))
+        img = Image.frombytes("RGB", (width, height), bytes(rgb))
         buf = io.BytesIO()
         img.save(buf, format="PNG")
         return buf.getvalue()
+
+    def _black_frame(self) -> bytes:
+        if self.lcd.width == FB_WIDTH and self.lcd.height == FB_HEIGHT:
+            return _BLACK_FRAME
+        return bytes(self.lcd.width * self.lcd.height * 2)
 
     def panel_powered(self) -> bool:
         # PF5 also falls during PTT. Infer shutdown from WAIT with the light off.
@@ -676,13 +682,13 @@ class EmuSession:
 
     def render_png(self) -> bytes:
         with self.lock:
-            raw = self.lcd.frame_bytes() if self.display_visible() else _BLACK_FRAME
+            raw = self.lcd.frame_bytes() if self.display_visible() else self._black_frame()
         return self._render_png_from_raw(raw)
 
     def frame_raw(self) -> bytes:
-        """Return raw 179,200-byte big-endian RGB565 framebuffer without PNG encoding."""
+        """Return raw big-endian RGB565 framebuffer without PNG encoding."""
         with self.lock:
-            return self.lcd.frame_bytes() if self.display_visible() else _BLACK_FRAME
+            return self.lcd.frame_bytes() if self.display_visible() else self._black_frame()
 
     def frame_png(self) -> bytes:
         """同一 LCD generation 与可见状态下复用已编码的 PNG，自动刷新时不必每帧重渲染。"""
@@ -692,7 +698,7 @@ class EmuSession:
             key = (gen, visible)
             if self._png is not None and self._png_key == key:
                 return self._png
-            self._png = self._render_png_from_raw(raw if visible else _BLACK_FRAME)
+            self._png = self._render_png_from_raw(raw if visible else self._black_frame())
             self._png_key = key
             return self._png
 
@@ -773,7 +779,7 @@ class EmuSession:
             gen, fb = self.lcd.snapshot()
             backlight = self.backlight_on()
             visible = self.display_visible()
-            visible_fb = fb if visible else _BLACK_FRAME
+            visible_fb = fb if visible else self._black_frame()
             return {
                 "seq": self.seq,
                 "devices": monitor.telemetry(self),
@@ -795,7 +801,7 @@ class EmuSession:
                 "timer_merged": 0,
                 "steps_per_tick": STEPS_PER_TICK,
                 "fb_nonzero": len(visible_fb) - visible_fb.count(0),
-                "fb_total": FB_SIZE,
+                "fb_total": len(visible_fb),
                 "lcd_generation": gen,
                 "backlight_on": backlight,
                 "backlight_dac": self.audio.backlight_dac,

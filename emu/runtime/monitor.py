@@ -85,7 +85,8 @@ def telemetry(session):
                   "mask": gpio.ext_mask[i], "drive": gpio.ext_drive[i]} for i in range(19)],
         "adc": {"channels": [list(c) for c in session.adc._channels], "conversions": session.adc.conversions},
         "lcd": session.lcd.diagnostics(),
-        "subcpu": None if sub is None else {"connected": sub.connected, "tx": sub.tx_frames, "rx": sub.rx_frames,
+        "subcpu": {"connected": False, "tx": 0, "rx": 0, "encoders": [0, 0], "pressed": [], "keys": [], "payload": ""}
+        if sub is None else {"connected": sub.connected, "tx": sub.tx_frames, "rx": sub.rx_frames,
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),

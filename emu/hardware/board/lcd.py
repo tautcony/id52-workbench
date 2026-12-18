@@ -17,6 +17,9 @@ _MAX_PARAMS = 32
 class LcdController:
     """ST7796S / MIPI DCS LCD controller on the 16-bit 8080 parallel bus."""
 
+    width = WIDTH
+    height = HEIGHT
+
     def __init__(self) -> None:
         self._gram = bytearray(FB_SIZE)
         self._cached_frame: bytes = bytes(FB_SIZE)
@@ -49,7 +52,7 @@ class LcdController:
         self.command_count: int = 0
         self.invalid_writes: int = 0
 
-    def install(self, mem: MemoryBus) -> None:
+    def install(self, mem: MemoryBus, _gpio: Any = None) -> None:
         """Bind this controller to the parallel display I/O window."""
         mem.bind_display_io(read=self.read, write=self.write, name="lcd")
 
