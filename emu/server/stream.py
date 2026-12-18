@@ -85,11 +85,11 @@ class RealtimePacer:
             self.next_dispatch_ns = time.monotonic_ns() + self.chunk * 1_000_000 - self.RECOVERY_NS
         return True
 
-    def delay(self, ticks):
+    def delay(self, ticks, count=None):
         if not self.enabled:
             return 0.0
         now = time.monotonic_ns()
-        target = (ticks + self.chunk) * 1_000_000
+        target = (ticks + (self.chunk if count is None else count)) * 1_000_000
         if now - (self.anchor_ns + target) > self.MAX_LAG_NS:
             self.anchor_ns = now - target
         deadline = max(self.anchor_ns + target, self.next_dispatch_ns)
@@ -98,9 +98,11 @@ class RealtimePacer:
 
 class EmulatorStream:
     STATE_INTERVAL = 0.5
+    IDLE_BATCH = 50
 
     def __init__(self, session):
         self.session = session
+        self._driver_wake = threading.Event()
         self.pacer = RealtimePacer()
         self.run_elapsed_ns = 0
         self.run_ticks = 0
@@ -133,8 +135,35 @@ class EmulatorStream:
             if self.driver is not None:
                 self._start_clock()
 
+    def _batch(self):
+        if self.pacer.enabled:
+            idle = self.session.standby_idle_ticks(self.IDLE_BATCH)
+            if isinstance(idle, int) and idle > self.pacer.chunk:
+                return idle
+        return self.pacer.chunk
+
+    def _sync_idle(self):
+        """Timestamp incoming controls after elapsed idle time, never in the future."""
+        if self.driver is None or not self.pacer.enabled:
+            return
+        if isinstance(self.driver, threading.Thread):
+            self._driver_wake.set()
+        count = self._batch()
+        if count > self.pacer.chunk:
+            elapsed = (time.monotonic_ns() - self.pacer.anchor_ns) // 1_000_000 - self.session.ticks
+            if elapsed > 0:
+                self.session.handle_action({"type": "tick", "count": min(count, elapsed)})
+
+    def _dispatch(self):
+        count = self._batch()
+        delay = self.pacer.delay(self.session.ticks, count)
+        if not delay and (count > self.pacer.chunk or self.pacer.ready(self.session.ticks)):
+            self.session.handle_action({"type": "tick", "count": count})
+        return delay
+
     def remote_action(self, action):
         """Public controls queue inputs on the guest clock, even while paused."""
+        self._sync_idle()
         kind = action.get("type")
         if kind == "run":
             if self.driver is None:
@@ -166,18 +195,19 @@ class EmulatorStream:
 
     def _drive(self, epoch):
         session = self.session
-        pacer = self.pacer
         try:
             while True:
                 with session.lock:
                     if self.driver is not threading.current_thread() or epoch != session.snapshot_epoch:
                         break
-                    delay = pacer.delay(session.ticks)
-                    if not delay and pacer.ready(session.ticks):
-                        session.handle_action({"type": "tick", "count": pacer.chunk})
-                        if session.status.startswith("trap") or session.status == "breakpoint":
-                            break
-                time.sleep(delay)
+                    self._driver_wake.clear()
+                    delay = self._dispatch()
+                    if session.status.startswith("trap") or session.status == "breakpoint":
+                        break
+                if delay:
+                    self._driver_wake.wait(delay)
+                else:
+                    time.sleep(0)
         finally:
             with session.lock:
                 if self.driver is threading.current_thread():
@@ -217,7 +247,8 @@ class EmulatorStream:
     def messages(self, sock, ws, pacer):
         fragment = ""
         while True:
-            timeout = min(0.1, pacer.delay(self.session.ticks)) if self.driver is ws else 0.1
+            with self.session.lock:
+                timeout = min(0.1, pacer.delay(self.session.ticks, self._batch())) if self.driver is ws else 0.1
             if select.select([sock], [], [], timeout)[0]:
                 data = sock.recv(8192)
                 if not data:
@@ -264,6 +295,8 @@ class EmulatorStream:
                             raise ValueError("Expected a JSON object")
                         reply["id"] = action.get("id")
                         kind = action.get("type")
+                        if kind in ("settings", "key_hold", "key_release", "key_cancel"):
+                            self._sync_idle()
                         if kind == "settings":
                             interval = max(50, min(1000, int(action["interval"]))) / 1000
                             auto = bool(action["auto"])
@@ -294,8 +327,8 @@ class EmulatorStream:
                             audio_flush = kind == "reset"
                     except (ValueError, KeyError, TypeError, OverflowError) as exc:
                         reply["error"] = str(exc)
-                elif self.driver is ws and pacer.ready(session.ticks):
-                    session.handle_action({"type": "tick", "count": pacer.chunk})
+                elif self.driver is ws:
+                    self._dispatch()
 
                 if session.status.startswith("trap") or session.status == "breakpoint":
                     self._pause()

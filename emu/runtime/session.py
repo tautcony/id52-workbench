@@ -535,9 +535,28 @@ class EmuSession:
             raise ValueError("编码器队列已满")
         self._encoder_events.append((self.ticks, idx, delta))
 
+    def standby_idle_ticks(self, limit: int) -> int:
+        """Bound a powered-off batch by queued input and the RTC second edge."""
+        if self._deep_wake_pending or (not self._deep_standby and self.panel_powered()):
+            return 0
+        for queue in (self._key_events, self._encoder_events):
+            if queue:
+                limit = min(limit, queue[0][0] - self.ticks)
+        return max(0, min(limit, 1000 - (self.ticks - self.rtc.epoch_ms) % 1000))
+
     def _advance_ticks(self, count: int) -> None:
         """Advance RTOS and software timer interrupts on the guest timeline."""
-        for _ in range(count):
+        while count > 0:
+            if self._deep_standby and (idle := self.standby_idle_ticks(count)):
+                self.status = "waiting"
+                count -= idle
+                self.seq += idle
+                self.ticks += idle
+                self.mem.current_tick = self.ticks
+                self.rtc.advance(self.ticks)
+                self._check_stall()
+                continue
+            count -= 1
             while self._key_events and self._key_events[0][0] <= self.ticks:
                 _, key = self._key_events.popleft()
                 self._set_key(key)

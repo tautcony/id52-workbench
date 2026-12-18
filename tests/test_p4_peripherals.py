@@ -447,9 +447,9 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
         # Press PWR again -> IRQ1 wakes CPU and boots back to standby
-        session.keypad.press("PWR")
+        self.assertTrue(session.standby_idle_ticks(500))
+        session.schedule_key({"key": "PWR", "ticks": 500})
         session._advance_ticks(500)
-        session.keypad.release("PWR")
         session._advance_ticks(4500)
         self.assertFalse(session.cpu.waiting)
         self.assertTrue(session.backlight_on())
