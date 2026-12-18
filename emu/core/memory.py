@@ -217,6 +217,7 @@ class MemoryBus:
         self.ext_flash = bytearray(ext_flash)
         self.nor = nor.ParallelNor(self.ext_flash) if len(ext_flash) == nor.END else None
         self.ext_flash_end = self.EXT_FLASH_BASE + len(self.ext_flash)
+        self.code_chip = Chip(self.rom)
         self.ram_low = bytearray(self.RAM_LOW_SIZE)
         self.ram_high = bytearray(self.RAM_HIGH_SIZE)
         self.ext_ram = bytearray(self.EXT_RAM_SIZE)
@@ -283,6 +284,7 @@ class MemoryBus:
             )
 
     def attach_flash(self, code: Chip, data: Chip) -> None:
+        self.code_chip = code
         self.rom = code.data[0x200000:]
         self.code_len = len(self.rom)
         self.code = bytearray(self.code_len)
@@ -710,12 +712,17 @@ class MemoryBus:
             return self.ext_ram, addr - self.EXT_RAM_BASE
         if not write:
             if self.ROM_BASE <= addr and addr + size <= self.rom_end:
+                self.code_chip.record_read(size)
                 return self.rom, addr - self.ROM_BASE
             if self.CODE_FLASH_BASE <= addr and addr + size <= self.ROM_BASE:
+                self.code_chip.record_read(size)
                 return (self.faci.code.data if self.faci else self._ERASED_CODE_FLASH), addr - self.CODE_FLASH_BASE
             if self.EXT_FLASH_BASE <= addr and addr + size <= self.ext_flash_end:
+                if self.nor is not None:
+                    self.nor.chip.record_read(size)
                 return self.ext_flash, addr - self.EXT_FLASH_BASE + self.nor_page * nor.END
             if self.faci and faci.DATA <= addr and addr + size <= faci.DATA + 0x10000:
+                self.faci.data.record_read(size)
                 return self.faci.data.data, addr - faci.DATA
         return None, 0
 
@@ -734,7 +741,7 @@ class MemoryBus:
                 return region.read(addr, 1) & 0xFF
             return 0
         if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr)
+            return self.faci.read(addr, 1)
         self.unmapped_accesses.append(("r8", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read8 at 0x{addr:08X}")
@@ -759,7 +766,7 @@ class MemoryBus:
                     return region.read(addr, 2) & 0xFFFF
             return 0
         if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr)
+            return self.faci.read(addr, 2)
         self.unmapped_accesses.append(("r16", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read16 at 0x{addr:08X}")
@@ -783,7 +790,7 @@ class MemoryBus:
                     return region.read(addr, 4) & 0xFFFFFFFF
             return 0
         if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr)
+            return self.faci.read(addr, 4)
         self.unmapped_accesses.append(("r32", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read32 at 0x{addr:08X}")
@@ -901,5 +908,6 @@ class MemoryBus:
         # the general data-memory router on this path; RAM, MMIO, and unmapped
         # fetches retain the same handling as read_u8.
         if self.ROM_BASE <= addr < self.rom_end:
+            self.code_chip.record_read(1)
             return self.rom[addr - self.ROM_BASE]
         return self.read_u8(addr)

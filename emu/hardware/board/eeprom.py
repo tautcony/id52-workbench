@@ -46,6 +46,7 @@ class Eeprom24xxDevice:
         self.data = data
         self.eeprom_path = eeprom_path
         self.writes = 0
+        self.reads = 0
         self.split_paths: dict[str, Path] = {}
 
         self._gpio: GpioController | None = None
@@ -99,6 +100,7 @@ class Eeprom24xxDevice:
             self._in_slave_drive = False
 
     def _read_current_byte(self) -> int:
+        self.reads += 1
         logical = phys_to_logical(self._phys_addr)
         if 0 <= logical < len(self.data):
             return self.data[logical]

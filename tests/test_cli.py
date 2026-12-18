@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from emu import ui_server
+from emu.core.storage import PARTS
+from tests.runtime_fixture import write_runtime
 from tools._id52 import cli as firmware
 
 
@@ -78,13 +80,8 @@ class CommandTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 ui_server.main([])
 
-            rom = root / "rom"
-            rom.write_bytes(bytes(0x1ffffc) + bytes.fromhex("ffe00000"))
             fw_dir = root / "fw"
-            fw_dir.mkdir()
-            (fw_dir / "component1.bin").write_bytes(rom.read_bytes())
-            (fw_dir / "component3.bin").write_bytes(bytes(0x40000))
-            (fw_dir / "component4.bin").write_bytes(rom.read_bytes())
+            write_runtime(fw_dir)
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 ui_server.main(["--eeprom", str(clone), "--dir", str(fw_dir)])
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -97,7 +94,7 @@ class CommandTests(unittest.TestCase):
             ):
                 runtime.implementation.name = "cpython"
                 ui_server.main(["--icf", str(clone), "--dir", str(fw_dir)])
-                self.assertEqual(len(handler.call_args.args[0].dsp_rom), 0x40000)
+                self.assertEqual(len(handler.call_args.args[0].dsp_rom), PARTS["spi"].size)
             for flag, path in [("--icf", clone), ("--eeprom", raw)]:
                 with (
                     patch.object(ui_server, "ThreadingHTTPServer"),

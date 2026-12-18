@@ -186,6 +186,10 @@ class EmuSession:
         if cpu is not None:
             cpu.request_reschedule()
 
+    def _request_software_reset(self) -> None:
+        self._software_reset_pending = True
+        self._request_reschedule()
+
     def _reset(self, *, boot_steps: int = 60_000) -> None:
         parallel = self.chips.get("parallel")
         self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics)
@@ -203,7 +207,10 @@ class EmuSession:
         self.mem.diagnostic_context = self._diagnostic_context
         self.hooks = HookManager()
 
-        self.system = SystemController(install_spi_status=False)
+        self._software_reset_pending = False
+        self.system = SystemController(
+            install_spi_status=False, on_software_reset=self._request_software_reset
+        )
         self.system.install(self.mem)
         self.icu = Icu(on_change=self._request_reschedule)
         self.icu.install(self.mem)
@@ -343,6 +350,12 @@ class EmuSession:
                     self.status = "waiting"
                     continue
                 self.status = self.cpu.run(max_steps=budget)
+                if self._software_reset_pending:
+                    resets = self.system.software_resets
+                    self._reset(boot_steps=0)
+                    self.system.software_resets = resets
+                    self.status = "reset"
+                    break
                 if self.status == "breakpoint":
                     break
         except (RxTrap, MemoryErrorTrap) as exc:

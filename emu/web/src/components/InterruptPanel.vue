@@ -45,7 +45,7 @@ const visibleIrqs = computed(() => {
         <tbody>
           <tr v-for="irq in visibleIrqs" :key="irq.vector">
             <td class="mono-val" style="text-align: left">V{{ irq.vector }}</td>
-            <td class="legend">{{ IRQ_VECTOR_HINTS[irq.vector]?.label ?? '—' }}</td>
+            <td class="legend" :title="IRQ_VECTOR_HINTS[irq.vector]?.desc">{{ IRQ_VECTOR_HINTS[irq.vector]?.label ?? '—' }}</td>
             <td class="mono-val">{{ irq.priority }}</td>
             <td>
               <n-tag size="tiny" :type="irq.enabled ? 'success' : 'default'" :bordered="false">

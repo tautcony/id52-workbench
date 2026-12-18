@@ -252,6 +252,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "od_mask": _bytes_to_hex(gpio._od_mask),
         },
         "writeback": sorted(session.mounts.outputs),
+        "chip_reads": {key: chip.reads for key, chip in session.chips.items()},
         "chips": {key: chip.written for key, chip in session.chips.items()},
         "faci": {key: getattr(session.mem.faci, key) for key in
                  ("mode", "protect", "start", "end", "pending", "blank", "error")},
@@ -527,6 +528,7 @@ def apply_snapshot(
             chip = session.chips[key]
             chip.restore(blobs[f"chips/{key}.bin"])
             chip.written = int(written)
+            chip.reads = int(manifest.get("chip_reads", {}).get(key, 0))
         session.mem.refresh_code(0x200000, 0x200000)
         for key in ("mode", "protect", "start", "end", "pending", "blank", "error"):
             setattr(session.mem.faci, key, manifest["faci"][key])

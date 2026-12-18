@@ -21,12 +21,14 @@ class FlashController:
     def set_protect(self, value):
         self.protect = value & 3
 
-    def read(self, addr):
+    def read(self, addr, width):
+        if REG + 0x80 <= addr and addr + width <= REG + 0x84:
+            shift = 8 * (REG + 0x84 - addr - width)
+            return ((0x8000 | self.error) >> shift) & ((1 << (8 * width)) - 1)
         return {
             0x10: 0x10 if self.error else 0,
             0x30: self.start,
             0x34: self.end,
-            0x80: 0x8000 | self.error,
             0x84: self.mode,
             0xD4: self.blank,
         }.get(addr - REG, 0)

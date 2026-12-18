@@ -110,6 +110,8 @@ class SdCard:
         self.blocks = len(image) // BLOCK
         self.init_polls = init_polls
         self.path = path
+        self.reads = 0
+        self.writes = 0
         self.log: list[tuple[int, bool, int]] = []
         self.reset()
 
@@ -120,6 +122,7 @@ class SdCard:
         sector = bytes(data[:BLOCK])
         off = lba * BLOCK
         self.image[off : off + BLOCK] = sector
+        self.writes += len(sector)
         if self.path is not None:
             mode = "r+b" if self.path.exists() else "wb"
             with open(self.path, mode) as f:
@@ -451,6 +454,7 @@ class SdhiController:
             self.rx = bytearray(size)
         else:
             self.rx = bytearray(self.card.image[lba * BLOCK : lba * BLOCK + size])
+            self.card.reads += size
         self.info2 |= INFO2_RXRDY
         self._pump()
 
