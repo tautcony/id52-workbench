@@ -1,7 +1,14 @@
-"""Pure-Python AMBE-2400 / AMBE-3600x2400 (D-STAR) codec ported from mbelib."""
+"""Pure-Python AMBE-2400 / AMBE-3600x2400 (D-STAR) codec."""
 
 from .ambe2400 import (
+    AMBE_DATA_BITS,
+    DSTAR_FRAME_BYTES,
     Ambe2400Decoder,
+    DecodedData,
+    DecodedDataFloat,
+    DecodedFrame,
+    DecodedFrameFloat,
+    FrameStatus,
     ToneInfo,
     decode_ambe2400_parms,
     decode_tone_info,
@@ -40,8 +47,15 @@ from .mbe import (
 )
 
 __all__ = [
+    "AMBE_DATA_BITS",
     "Ambe2400Decoder",
+    "DSTAR_FRAME_BYTES",
+    "DecodedData",
+    "DecodedDataFloat",
+    "DecodedFrame",
+    "DecodedFrameFloat",
     "FRAME_SAMPLES",
+    "FrameStatus",
     "MBELIB_VERSION",
     "MbeParms",
     "ToneInfo",
