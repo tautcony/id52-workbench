@@ -42,9 +42,11 @@ from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import GPIO_BASE, PORT3, GpioController
 from emu.hardware.onchip.icu import Icu
+from emu.hardware.onchip.sdhi import SdCard
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.session import EmuSession
+from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES
 
 
 @dataclass
@@ -310,11 +312,42 @@ def build_cases() -> list[HwCase]:
     add(HwCase("Rtc_advance_tick", "rtc", rtc_advance))
     add(HwCase("Audio_tick_silent", "audio", audio_tick_silent))
 
-    # 7. Real firmware EmuSession comparison: diagnostics=True vs diagnostics=False
-    rom_p = ROOT / "build/127/component1.bin"
-    dsp_p = ROOT / "build/127/component3.bin"
-    ext_p = ROOT / "build/127/component4.bin"
-    eep_p = ROOT / "52_eeprom.bin"
+    # 7. In-memory storage protocol operations (no host-file I/O).
+    flash: ScifaSpiFlash = env_nodiag["spiflash"]
+    flash._start_command()
+    for byte in (0x03, 0, 0, 0):
+        flash._spi_tx_byte(byte)
+
+    def spi_read_bytes(n: int) -> None:
+        tx = flash._spi_tx_byte
+        for _ in range(n):
+            tx(0)
+
+    eeprom: Eeprom24xxDevice = env_nodiag["eeprom"]
+
+    def eeprom_read_bytes(n: int) -> None:
+        read = eeprom._read_current_byte
+        for i in range(n):
+            eeprom._phys_addr = i & 0x3FFFF
+            read()
+
+    card = SdCard(bytearray(1024 * 512))
+    sector = bytes(512)
+
+    def sd_write_sector(n: int) -> None:
+        write = card.write_sector
+        for i in range(n):
+            write(i % card.blocks, sector)
+
+    add(HwCase("SpiFlash_read_byte", "storage", spi_read_bytes, unit="byte"))
+    add(HwCase("Eeprom_read_byte", "storage", eeprom_read_bytes, unit="byte"))
+    add(HwCase("SdCard_write_sector", "storage", sd_write_sector, unit="sector"))
+
+    # 8. Real firmware EmuSession comparison: diagnostics=True vs diagnostics=False
+    rom_p = FIXTURES / "127/component1.bin"
+    dsp_p = FIXTURES / "127/component3.bin"
+    ext_p = FIXTURES / "127/component4.bin"
+    eep_p = DEFAULT_EEPROM
     if rom_p.exists() and ext_p.exists():
         rom = rom_p.read_bytes()
         dsp_b = dsp_p.read_bytes() if dsp_p.exists() else b""

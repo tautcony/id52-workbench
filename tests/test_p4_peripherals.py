@@ -41,10 +41,11 @@ from emu.hardware.onchip.gpio import PORT1, PORT3, PORTC, PORTF, PORTG, PORTJ, G
 from emu.hardware.onchip.icu import Icu
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
+from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILD_DIR = ROOT / "build"
-ICF_PATH = ROOT / "52_JPN_250909.icf"
+BUILD_DIR = FIXTURES
+ICF_PATH = FIXTURES / "52_JPN_250909.icf"
 
 
 def _shift_out_16(mem: MemoryBus, value: int) -> None:
@@ -75,15 +76,15 @@ class SpiFlashDspTests(unittest.TestCase):
                 continue
             found += 1
             info = extract_dsp_version(path.read_bytes())
-            self.assertTrue(info["valid"], f"build/{tag}: {info}")
-            self.assertTrue(info["consistent"], f"build/{tag}: {info}")
+            self.assertTrue(info["valid"], f"build/tests/fixtures/{tag}: {info}")
+            self.assertTrue(info["consistent"], f"build/tests/fixtures/{tag}: {info}")
             self.assertEqual(info["size"], SPI_FLASH_SIZE)
             self.assertEqual(info["warnings"], [])
             self.assertIsNotNone(info["version"])
             self.assertEqual(info["at_10020"], info["at_3ffee"])
             versions[tag] = info["version"]
         if found == 0:
-            self.skipTest("No build/*/component3.bin images present")
+            self.skipTest("No build/tests/fixtures/*/component3.bin images present")
         if "127" in versions:
             self.assertEqual(versions["127"], "3.61-000")
         if "122" in versions:
@@ -313,7 +314,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         ext_path = BUILD_DIR / "127" / "component4.bin"
         dsp_127_path = BUILD_DIR / "127" / "component3.bin"
         if not (rom_path.is_file() and ext_path.is_file() and dsp_127_path.is_file() and ICF_PATH.is_file()):
-            self.skipTest("build/127 firmware images or 52_JPN_250909.icf not available")
+            self.skipTest("build/tests/fixtures/127 firmware images or 52_JPN_250909.icf not available")
         self.rom = rom_path.read_bytes()
         self.ext = ext_path.read_bytes()
         self.dsp_127 = dsp_127_path.read_bytes()
@@ -336,7 +337,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
     def test_build_127_with_mismatched_122_dsp_reads_real_version(self) -> None:
         dsp_122_path = BUILD_DIR / "122" / "component3.bin"
         if not dsp_122_path.is_file():
-            self.skipTest("build/122/component3.bin not available")
+            self.skipTest("build/tests/fixtures/122/component3.bin not available")
         dsp_122 = dsp_122_path.read_bytes()
 
         session = EmuSession(self.rom, self.ext, eeprom=self.eeprom, dsp_rom=dsp_122)

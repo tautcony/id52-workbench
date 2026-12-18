@@ -31,10 +31,10 @@
 ## 2. SCIFA10 SPI Flash、DSP 串口、按键、ADC 与音频
 
 ### 2.1 SCIFA10 外部 SPI NOR Flash（`IC20`：`Eon EN25Q40B`，`emu/hardware/board/spiflash.py`）
-- `0x000D0040..0x000D0054` 为 **SCIFA10 时钟同步 SPI 模式**（`PORT1.bit6` 为低有效 `ROM_FCS_C` / `CS#`），连接外部 SPI NOR Flash（实机 `IC20: EN25Q40B`，4 Mbit / 512 KiB，由主控 `IC1` 与 DSP `IC18` 共享；模拟挂载 256 KiB `component3.bin`）。
+- `0x000D0040..0x000D0054` 为 **SCIFA10 时钟同步 SPI 模式**（`PORT1.bit6` 为低有效 `ROM_FCS_C` / `CS#`），连接外部 SPI NOR Flash（实机 `IC20: EN25Q40B`，4 Mbit / 512 KiB，由主控 `IC1` 与 DSP `IC18` 共享；模拟挂载完整 512 KiB `spi.bin`，更新组件初始化其低 256 KiB）。
 - 固件 `0xFFE8F565` 依次发送 `0x66`、`0x99`、`0x05`（RDSR）与 `0x03 0x03 0xFF 0xEE` 读取 18 字节，取奇数位 8 字节写入 `0x4BD50` 参与精确 `memcmp`：
   - `122`/`123` → `"3.41-000"`，`125` → `"3.51-000"`，`126`/`127` → `"3.61-000"`（五版 `0x10020` 与 `0x3FFEE` 两处一致）。
-- CLI 与 `EmuSession` 支持显式传入 `--dsp <component3.bin>`。
+- 模型支持写使能、页编程及 4 KiB / 64 KiB 擦除，提交后写回芯片镜像。旧目录可通过 CLI 的 `--dsp <component3.bin>` 提供初始内容。详见[运行目录与物理存储](storage.md)。
 
 ### 2.2 SCI1 DSP 启动串口（`IC18`：`TI TMS320C5517AZCHA20`，`emu/hardware/board/dsp.py`）
 - `DspSerial` 绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`）、`PORT3.4`（`REQ`）与 `ICU.IR[60]`（`SCI1_RXI`）。

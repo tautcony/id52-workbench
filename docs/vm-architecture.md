@@ -19,17 +19,20 @@
 [EmuSession](../emu/runtime/session.py) 在初始化或复位时，按“总线 → 片内外设 → 外部总线/从设备 → CPU”的顺序完成板级接线：
 
 ```text
-MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM)
+MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
+  ├── FACI (代码与数据 Flash 擦写)
   ├── SystemController (0x80000..)
   ├── Icu (0x87000..; before_ir_read -> timers.sync, on_change -> cpu.request_reschedule)
   ├── TimerUnit (CMT / TPU0..5 / CMTW0; 到期回调 -> icu, on_deadline_changed -> reschedule)
   ├── GpioController (0x8C000..; PORT3/PORTG 默认上拉 0xFF)
-  │     ├── ScifaSpiFlash (SCIFA10 + PORT1.6 CS#, 加载 component3.bin)
+  │     ├── ScifaSpiFlash (SCIFA10 + PORT1.6 CS#, 读写 IC20，运行目录对应 spi.bin)
   │     ├── DspSerial (SCI1 + PORT2.5 CS# / PORT3.4 REQ + ICU.IR[60])
   │     ├── SubCpuDevice (PORT6 / PORTG 5 线同步串行)
   │     ├── KeypadMatrix (PORTC 移位 + PORTJ.3 锁存 + PORT3 侧键 + Sub-CPU payload[50])
   │     ├── Eeprom24xxDevice (PORT1.14/15 I2C -> 256 KiB EEPROM)
   │     └── CalendarClock (PORT7.0/PORT6.5 I2C + ICU.IR[64] 1 Hz)
+  ├── GpsSerial (SCI2，Sony GNSS)
+  ├── SdhiController (SDHI / DMAC2，可选 SdCard)
   ├── S12AdController (S12AD0/1: 0x89000.. / 0x89100..)
   ├── LcdController (DISPLAY_IO: 0x06000000..0x0601FFFF)
   └── AudioSink (SSI/DMAC4 语音 PCM + CMT1/DMAC0/DAC 提示音)
@@ -89,7 +92,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 | 模块 | 实现文件 | 核心寄存器 / 地址 | 内部逻辑说明 |
 |---|---|---|---|
 | **RxCpu / rxops / HookManager** | [cpu.py](../emu/core/cpu.py), [rxops.py](../emu/core/rxops.py), [hooks.py](../emu/core/hooks.py) | `R0(SP)..R15`, `PC`, `PSW`, `INTB`, `ISP`, `USP`, `FPSW` | 实现 **RXv1/v2/v3 大端（`MDE=0`）**指令解码与执行：取指令按 32 位字内翻转（`addr ^ 3`），数据读写走大端总线；`WAIT` 置位 `waiting` 并由调度器快进至下一事件，中断到达时经 `trigger_interrupt()` 压栈切 `ISP` 唤醒；支持序列匹配的纯 RAM 等待/字节比较快路径（`_batch_startup_wait`、`_batch_byte_compare`），并在事件/中断变更时通过 `request_reschedule()` 提前交还调度权。`HookManager` 仅用于调试断点与单元测试，生产路径零外设 Hook。 |
-| **MemoryBus** | [memory.py](../emu/core/memory.py) | 全地址空间 | 统一路由 ROM（`0xFFE00000..`）、擦除态低 Bank（`0xFFC00000..0xFFDFFFFF` 返回 `0xFF`）、ExtFlash（`0x05000000..`）、RAM 与设备回调。按大端字节序拆分/合并 `read_u8/16/32` 与 `write_u8/16/32`（一次访问一次副作用）；记录当前指令 `pc`，维护未实现 MMIO 统计与 `[MMIO-POLL]` 高频轮询滑动窗口告警。 |
+| **MemoryBus** | [memory.py](../emu/core/memory.py) | 全地址空间 | 统一路由 4 MiB Code Flash（`0xFFC00000..`）、Data Flash、并行 NOR（`0x05000000..`）、RAM 与设备回调。转换时低 2 MiB 初始填 `0xFF`，FACI 擦写可改变内容并刷新高区取指缓存。存储布局和持久化见[运行目录与物理存储](hardware/storage.md)。按大端字节序拆分/合并 `read_u8/16/32` 与 `write_u8/16/32`（一次访问一次副作用）；记录当前指令 `pc`，维护未实现 MMIO 统计与 `[MMIO-POLL]` 高频轮询滑动窗口告警。 |
 | **SystemController** | [system.py](../emu/hardware/onchip/system.py) | `0x00080000..0x000803FF` | 建模 `PRCR`（`0xA5` 密钥保护）、`MOSCCR`/`PLLCR2` 写入后动态置位 `OSCOVFSR` 稳定标志（`MOOVF`/`PLOVF`）、`SYSCR0`/`SYSCR1`、`MSTPCRA..D` 及 `SWRR` 软件复位（写 `0xA501` 触发）。 |
 | **Icu** | [icu.py](../emu/hardware/onchip/icu.py) | `0x00087000..0x000875FF` | 管理 `IR[n]`（写 0 清除、写 1 无效，读前触发 `before_ir_read` 同步定时器）、`IER`、`IPR`（向量 `28..31` 映射到 `IPR[4..7]`，其余直接下标）与 `DMRSR0..7`。投递时优先将匹配向量转交已注册的 DMA 通道，未消费再按 `IPL > cpu.ipl` 且 `PSW.I == 1` 仲裁最高优先级中断交付 CPU。 |
 | **TimerUnit** | [timers.py](../emu/hardware/onchip/timers.py) | `CMT`/`TPU`: `0x88000..`, `CMTW0`: `0x94280..`, [TMR0/1](hardware/onchip-peripherals.md#tmr01-与电源采样): `0x88200` | 基于 `cpu.steps` 与 `PCLKB=60 MHz` 换算各通道分频计数。`TPU` 区分自由运行与 `TGRA` 比较清零模式，保护 `TGRA = TCNT + 1` 边界防止 65,536 回绕；匹配时置位对应 `ICU.IR` 并通过 `next_event_steps()` 为主循环提供精确唤醒期限。 |
@@ -114,7 +117,7 @@ MemoryBus (ROM 0xFFE00000.., 低 Bank 0xFF 擦除态, ExtFlash 0x05000000.., RAM
 
 | 模块 | 实现文件 | 硬件接口 | 内部逻辑说明 |
 |---|---|---|---|
-| **ScifaSpiFlash** | [spiflash.py](../emu/hardware/board/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 `IC20` **Eon EN25Q40B** SPI NOR Flash（挂载 `component3.bin`），响应 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
+| **ScifaSpiFlash** | [spiflash.py](../emu/hardware/board/spiflash.py) | `SCIFA10` (`0x000D0040..`) + `PORT1.6` (`CS#`) | 模拟 `IC20` **Eon EN25Q40B** SPI NOR Flash（挂载 `spi.bin`，低 256 KiB 由 component3 初始化），支持写使能、页编程和 4 KiB / 64 KiB 擦除，读取命令包括 `0x66`/`0x99`（复位）、`0x05`（RDSR）与 `0x03`（READ），供主控读取并校验 DSP 版本串。 |
 | **DspSerial** | [dsp.py](../emu/hardware/board/dsp.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) + `ICU.IR[60]` | 复位时拉高 `PORT3.4` 提示有启动帧；当 `CS#` 为低且固件写 `TDR` 时，按字节返回 `IC18`（**TMS320C5517AZCHA20**）23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`），置位 `SSR.RDRF` 并触发 `ICU.IR[60]`。 |
 | **KeypadMatrix** | [keypad.py](../emu/hardware/board/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 `IC37/IC38`（`SN74HC595BRWN`）16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的 `S1..S11` 按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`S15 [PTT]` 经 Sub-CPU 状态帧偏移 51 的 bit0 低有效传递，`S13 [PWR]`/`S14 [SQL]` 直接驱动 `PORT3.1`/`PORT3.5`。 |
 | **S12AdController** | [adc.py](../emu/hardware/onchip/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |

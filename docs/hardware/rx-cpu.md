@@ -44,7 +44,7 @@
 
 1.27 固件用 ECCRAM 保存[系统语言和显示语言状态](../evidence/menu-text-callchain.md#解码模式来源与未决项)。在 `build/127/component1.bin` 上用 `uv run --locked id52 disasm --rom build/127/component1.bin 0xFFE8B2A3 0xFFE8B2B6` 核对写入，将地址换成 `0xFFF2285A 0xFFF228F8` 核对菜单读取。这两处访问不能说明整段用途或 ECC 是否启用。
 
-器件接线、升级组件偏移和未覆盖行为见[运行目录与物理存储](storage.md)。
+FACI 在 [faci.py](../../emu/core/faci.py) 中同步处理保护、模式、地址、编程、擦除及 Data Flash 空白检查的子集。代码区写入刷新高区取指缓存，低区保存在完整芯片镜像中。器件接线、升级组件偏移和未覆盖行为见[运行目录与物理存储](storage.md)。
 
 ### 2.2 寄存器绑定与副作用语义
 - **统一注册接口**：外设通过 `bind_region()` 或大端寄存器绑定接口注册地址区间，写入时按大端字节掩码提交并保证**一次总线访问只触发一次设备副作用**，禁止为合并部分写而隐式触发有清除副作用的读回调。
@@ -56,8 +56,8 @@
 ## CPython 主线程 CPU 采样（固件 1.27）
 
 从仓库根目录执行 `uv run --locked python -m tools.analysis.profile_emu`。使用
-`build/127` 的 component1、3、4 和根目录 `52_eeprom.bin`，关闭诊断，无 SD 镜像或输入。
-会话装配后连续运行 6500 ticks 和 5000 ticks。输出在 `build/127/profile/`，
+历史采样使用 `build/127` 的 component1、3、4 和当时的 EEPROM。当前默认使用 `build/tests/fixtures/127` 和 ICF 转换的 EEPROM，关闭诊断，无 SD 镜像或输入。
+会话装配后连续运行 6500 ticks 和 5000 ticks。输出在 `build/probes/127/profile/`，
 包括 boot、idle 各自的 SVG 火焰图、folded 调用栈和 lines 行采样。SVG 从底部向上读，
 宽度包含子调用，悬停可看函数名和样本数。
 
@@ -76,7 +76,7 @@ Unix ITIMER_PROF 请求间隔 2 ms。Python 信号处理偏向函数入口和循
 整段计一步的语义，不能据此推断真机周期。真正的轮询循环如 `_batch_startup_wait`
 需要考虑 IRQ 和事件预算，不能直接跳过。
 
-无断点和 Hook 时，RxCpu 按入口 PC 缓存不可变 ROM 中多条 NOP 的结束地址。
+无断点和 Hook 时，RxCpu 按入口 PC 缓存代码区中多条 NOP 的结束地址。FACI 更新代码后刷新取指缓存并使 CPU 快路径缓存失效。
 首次进入仍扫描，单条直接前进。RAM、断点和 Hook 路径继续逐字节检查。
 
 在改动前后分别执行以下命令。微基准每个解释器各跑五次取中位数。
@@ -108,7 +108,7 @@ ID52_EMU_DISABLED_FAST_PATHS=display_blit,poll uv run --locked --isolated --pyth
   --watch-reg 0xffe97461:8 --watch-reg 0xffeb823a:13 --watch-reg 0xfff14238:15
 ```
 
-沿用上面的固定 RTC 和两段负载。输出到 `build/127/profile/{boot,idle}-{pc,edges}.csv`。
+沿用上面的固定 RTC 和两段负载。输出到 `build/probes/127/profile/{boot,idle}-{pc,edges}.csv`。
 PC 统计每次 step 的入口，边记录该步执行前后的 PC。短距离回跳可能包含函数返回，
 下表用反汇编核实。占比分母是逐步分派数，连续 NOP 算一次，已批处理的步数单列。
 启动 63,834,267 次分派，空闲 48,415,980 次。另有 1,165,733 和 1,584,020 步由
@@ -122,7 +122,7 @@ PC 统计每次 step 的入口，边记录该步执行前后的 PC。短距离�
 | FFEB823A..FFEB823E | 116445 / 0.55% | 0 | R13 始终为 4BE02，等待 RAM 字节归零 |
 
 优先评估 LCD 行内批处理，保留每次半字写、事件预算和半行截断，参见
-[硬件模型约束](../vm-hardware-model-plan.md)。IR 轮询必须受下次定时器事件约束。
+[硬件模型约束](../archive/vm-hardware-model-plan.md)。IR 轮询必须受下次定时器事件约束。
 空闲时 404080 次测试中 53434 次退出，平均每次退出约 6.56 次回跳，须衡量批处理开销。
 
 ### LCD 行内批处理与忙等待（默认启用）

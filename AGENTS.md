@@ -24,7 +24,19 @@
 
 ## 复用探测工具
 
-先检查 `build/<版本>/`。缺少原厂组件时用 `uv run --locked id52 unpack 52E127.dat build/127`，保留已有实验镜像。以下地址限 1.27，跨版本先重新定位。静态查询只需 component1；动态探测还读 component4、可选 component3，默认用根目录 `52_eeprom.bin` 启动 6500 ticks。用 `--fw 127 --eeprom 路径 --boot-ticks 6500` 显式指定条件。
+自动化测试、探针和手工运行分开存放。保留用户的 `build/radio`、`build/<版本>`、`build/zh` 和根目录 `52_eeprom.bin`，不要默认读取、写回或清理这些文件。首次运行或原厂输入变化后，先在仓库根目录执行：
+
+```sh
+uv run --locked python -m tools.analysis.prepare_fixtures
+```
+
+- `build/tests/fixtures/` 存放从原厂 DAT、ICF 和词表生成的独立测试输入。测试和探针只读。单测可写文件使用带 `id52-test-` 前缀的随机临时目录。
+- `build/probes/<版本>/<实验名>/` 存放诊断输出和专项实验用的可写镜像。并行执行相同实验时使用不同子目录。不要把活动目录作为自动化用例的默认输入。
+- 以下地址限 1.27，跨版本先重新定位。默认 `--fw 127` 读取 `build/tests/fixtures/127/`，EEPROM 默认使用从 ICF 转换的 `build/tests/fixtures/eeprom.bin`，启动 6500 ticks。可显式传入 `--eeprom 路径`。静态查询只需 component1，动态探测还读 component4 和可选 component3。
+
+要复现升级后的 Flash 或持久化状态，先用 `uv run --locked id52 runtime 52E127.dat build/probes/127/radio --icf 52_JPN_250909.icf` 初始化独立设备，在该设备上完成实验。已有实验目录无需重新初始化。在子命令后加 `--runtime-dir build/probes/127/radio`，使用[运行目录](docs/hardware/storage.md)内的芯片、EEPROM 和可选 SD 镜像，忽略 `--fw` 和 `--eeprom`。探针的设备写入仅保留在内存中。静态 `find-ref` 和独立 `call-fn` 仍以高 2 MiB 应用区为准。动态探测从复位开始。
+
+向量 144 专项用 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_vector144 --start 1`。该实验固定使用 1.27 和 `52_JPN_250909.icf`，先按正常调度运行到指定 tick 再安装观测 Hook，在 tick 3000 注入 VOL +1，到 5500 采样。修正和冻结开关会干预执行，基线请省略。
 
 以下函数仅用于当前 shell。按问题选一条命令，参数放在子命令之后。详见 [probe_hw.py](tools/analysis/probe_hw.py) 和 `id52_probe 子命令 --help`。
 
@@ -37,7 +49,7 @@ id52_probe() {
 | 目的 | 命令示例 |
 | --- | --- |
 | 找字符串、函数表指针 | `id52_probe find-ref --str 'PTT Lock' 0xFFE650B8` |
-| 查看 RX 指令，结束地址不含 | `uv run --locked id52 disasm --rom build/127/component1.bin 0xFFE650B8 0xFFE650E9` |
+| 查看 RX 指令，结束地址不含 | `uv run --locked id52 disasm --rom build/tests/fixtures/127/component1.bin 0xFFE650B8 0xFFE650E9` |
 | 观察 GPIO 读取、ADC、IRQ 使能 | `id52_probe trace-io --ports 3,4 --ticks 50` |
 | 到达指定 PC 后观察寄存器 | `id52_probe trace-pc --pc 0xFFEBB2D9 --steps 16 --regs 4,5,14,15` |
 | 复制启动后的 RAM 到独立 CPU 执行诊断 | `id52_probe call-fn --pc 0xFFE650B8 --bp 0xFFE650E5,0xFFE650E8 --copy 0x4BE1E:5 --copy 0x4B24D:1` |
@@ -50,14 +62,14 @@ id52_probe() {
 
 - `find-ref` 搜索原始字节。无命中时检查基址加偏移、间接函数表和 RX 指令字节序。用反汇编核实命中位置。需要 Ghidra 时先查 [已有脚本](tools/analysis/disassembly)。
 - `trace-pc` 直接单步 CPU，未命中时检查等待中断、启动阶段和步数预算。不要据此排除依赖外设调度的路径。`call-fn` 不带 `--copy` 时不会启动会话。
-- `scan-*` 和 `press-key` 在一次调用内从同一快照恢复各组，只比较起点与终点。用重复的 `--ram 地址:长度` 追加观察区域，`--save-dir build/实验名 --save-all` 保留截图，`--json` 输出结构化差异。需要排除时钟或后台任务时加入等时长空闲对照。
+- `scan-*` 和 `press-key` 在一次调用内从同一快照恢复各组，只比较起点与终点。用重复的 `--ram 地址:长度` 追加观察区域，`--save-dir build/probes/127/实验名 --save-all` 保留截图，`--json` 输出结构化差异。需要排除时钟或后台任务时加入等时长空闲对照。
 - `press-key` 默认松键后再运行 300 ticks，瞬态可能消失。1.27 按住 300 ticks 时，PTT 使 `0x4B24D.bit0` 清零、`0x47665.bit7` 置位；POWER 和 SQL 分别使 `0x4BE1E` 为 `08`、`01`。三者都可能没有 LCD 差异。验证空闲、长按、松键和诊断返回值直接运行 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_side_keys`。
 - GPIO 默认跳过部分总线和复用引脚；Sub-CPU 的 `--range` 按整字节取反，逐位验证用 `--offset`。按键通过 GPIO 或状态帧注入，直接写 RAM 的实验只用于隔离下游逻辑。
 
 ## 让下一次排查能接着做
 
 - 现有参数能表达的实验，记录命令即可。缺观察点、过滤条件或输出字段时，优先扩展现有子命令。多阶段专项验证可在 `tools/analysis/` 增加模块，复用 `create_session`、`run_probe_from_snapshot`、`diff_ram` 等适用函数。避免复制启动、快照、扫描和截图循环。
-- 截图、日志、JSON 放在 `build/` 下按版本和实验区分。可复现步骤放进仓库，避免依赖 `/tmp`、本机绝对路径或未跟踪脚本。
+- 截图、日志、JSON 放在 `build/probes/` 下按版本和实验区分。可复现步骤放进仓库，避免依赖 `/tmp`、本机绝对路径或未跟踪脚本。
 - 在最相关的 `docs/hardware/` 或 `docs/evidence/` 文件更新结论。新增文档补入 [索引](docs/README.md)。同一事实保留一处详细证据，其他位置链接过去。未解决时也记录边界，方便后续接手。
 
 ```text

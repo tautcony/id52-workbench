@@ -67,7 +67,9 @@ def run_audit(session: EmuSession, args: Namespace) -> None:
             window["idle_only"] = sorted(idle.keys() - {r["address"] for r in window["rows"]})
 
     if args.json:
-        print(json.dumps({"fw": args.fw, "eeprom": args.eeprom, "boot_ticks": args.boot_ticks,
+        source = ({"runtime_dir": str(args.runtime_dir)} if args.runtime_dir is not None
+                  else {"fw": args.fw, "eeprom": args.eeprom})
+        print(json.dumps({**source, "boot_ticks": args.boot_ticks,
                           "ticks": args.ticks, "windows": windows}, indent=2))
         return
     for window in windows:

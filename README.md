@@ -126,9 +126,12 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 - **指令解码交叉校验**：`build/verify-disasm.py` 支持调用 `rx-elf-objdump` 逐条核对虚拟机执行过的指令长度与助记符，详细审计记录见 [docs/evidence/rx-decode-audit.md](docs/evidence/rx-decode-audit.md)。
 - **运行测试套件**：
   ```sh
-  uv run --locked python -m unittest discover -s tests
+  uv run --locked python -m tools.analysis.prepare_fixtures
+  uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests
   ```
-  *注：部分依赖单页预览产物（如 `build/zh/component4.patched.bin`）或官方手册截图的测试用例，在缺少对应前置文件时会自动跳过。*
+  首次运行、原厂 DAT、ICF 或词表变化时执行第一条。它在 `build/tests/fixtures/` 生成独立组件、汉化样本、校验 DAT 和 ICF 转换的 EEPROM。可加 `--inventory 路径` 显式导入官方手册截图 `basic-ui-001.png` 和 `ui-002.png`。可用 `--pcode-frame 路径` 导入独立 Ghidra 参考帧，保存到 `build/tests/fixtures/p1_render/text.bin`。缺少对应外部输入时，相关测试会跳过。
+
+  探针默认只读上述输入，输出位于 `build/probes/<版本>/`，手工运行的 `build/radio` 和根目录 EEPROM 不参与自动化。用法见 [AGENTS.md](AGENTS.md)。
 
 ---
 

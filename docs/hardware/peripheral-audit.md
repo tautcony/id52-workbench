@@ -8,7 +8,7 @@
 
 ### 主控、存储与音频
 
-从 RX 主控沿总线查找设备。片内代码 Flash 和 component4 走存储器映射，component3 经 SCIFA10 读取，TF 卡经片内 SD 主机控制器（`0x0008AC00`）与 DMAC2（`0x00082080`）接入。
+从 RX 主控沿总线查找设备。片内代码 Flash 和 IC27 并行 NOR 走存储器映射，IC20 经 SCIFA10 读取，TF 卡经片内 SD 主机控制器（`0x0008AC00`）与 DMAC2（`0x00082080`）接入。
 
 ```mermaid
 flowchart LR
@@ -72,10 +72,10 @@ flowchart LR
 | 键盘、侧键、旋钮 | [矩阵和编码器](external-peripherals.md)、[侧键](side-keys.md) 可触发固件状态变化 | PTT 输入成功不能证明射频发射 |
 | EEPROM、RTC | GPIO 上的[串行协议](external-peripherals.md)、配置持久化与时间推进 | 未逐项核实全部硬件模式 |
 | Sub-CPU、电源、ADC | [状态帧和电压采样](subcpu.md)、部分模拟量可注入 | 其他字段、命令和模拟信号来源待确认 |
-| SCI1 DSP、SCIFA10 Flash | [启动握手](hardware-boot.md)、版本读取、Flash 部分命令 | DSP 运行期协议和信号处理、完整擦写流程待补 |
+| SCI1 DSP、SCIFA10 Flash | [启动握手](hardware-boot.md)、版本读取、Flash 部分命令 | DSP 运行期协议和信号处理、真实擦写时序待验证 |
 | SSI、DAC、DMA | [音频模型](../../emu/hardware/board/audio.py) 有提示音及 PCM 输出，绑定 DMAC0/4/5 | 未见持续填充 DMAC5 的麦克风输入或通用 DMA 引擎 |
 | SYSTEM、GPIO、ICU、定时器 | [片内外设](onchip-peripherals.md) 覆盖启动和部分调度路径 | 引脚复用、时钟门控、其他通道及中断源需按访问核实 |
-| 片内代码 Flash | [内存映射](rx-cpu.md) 有 ROM 和擦除态低 Bank | 未见完整编程控制器 |
+| 片内代码及数据 Flash | [内存映射](rx-cpu.md) 与 FACI 同步擦写子集，低 Bank 初始为 FF | FCU 装载、忙时序、锁定位及断电恢复未完整模拟 |
 | [TF 卡（SDHI + DMAC2）](sd-card.md) | [SDHI 模型](../../emu/hardware/onchip/sdhi.py) 覆盖插卡检测、SDHC 初始化、块读写、设备内 `Format` 与镜像落盘 | 尚未验证热插拔、真实总线超时及卡写入保护切换 |
 | GPS（SCI2 + Sony GNSS） | [GPS 模型](../../emu/hardware/board/gps.py) 绑定 `SCI2`（`0x0008A040`，`RXI2=62`/`TXI2=63`），响应 `@GSTP`/`@GVI`/`@GSOP`/`@BSSL`/`@GNS`/`@GSP`/`@GCD`/`@BUP` 并以 1 Hz 发送 NMEA 0183 句 | 尚未验证外接 GPS、热启动星历缓存及完整 AGPS 流程 |
 
@@ -95,10 +95,10 @@ flowchart LR
 从仓库根目录运行。省略 `--include-boot` 只统计启动后窗口，省略所有 `--key` 只做空闲对照。默认启动 6500 ticks，之后每组 3000 ticks。去掉 `--json` 和重定向可读文本表格。
 
 ```sh
-mkdir -p build/127/audit
+mkdir -p build/probes/127/audit
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw peripheral-audit \
-  --fw 127 --eeprom 52_eeprom.bin --boot-ticks 6500 --include-boot \
-  --ticks 300 --key PTT --key SQL --json > build/127/audit/report.json
+  --fw 127 --eeprom build/tests/fixtures/eeprom.bin --boot-ticks 6500 --include-boot \
+  --ticks 300 --key PTT --key SQL --json > build/probes/127/audit/report.json
 ```
 
 启动窗口包括构造会话时的初始 CPU 步数。指定按键时，空闲和各键分别从同一快照恢复，清空前一组统计和轮询历史，每次只持续按住一个键，结束前不松键。各窗口独立计数，tick 使用会话时间。
@@ -110,7 +110,11 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 
 ## 1.27 实测基线
 
-上述命令使用 component1 SHA-256 前缀 `75bee0f8cd4ee512`，与解包清单一致，EEPROM 前缀 `e80726e899d0082c`。各组均未触发轮询告警。
+使用独立 ICF 样本（EEPROM SHA-256 前缀 `6b704fbf0d6bc09b`）重跑上面的命令，启动、空闲、PTT 和 SQL 的访问地址数分别为 659、54、77、57，其中未处理地址分别为 316、2、6、2。PTT 和 SQL 相对空闲各新增 23、3 个地址，均无轮询告警。
+
+### 旧 EEPROM 对照
+
+历史采样使用 component1 SHA-256 前缀 `75bee0f8cd4ee512`，与解包清单一致，EEPROM 前缀 `e80726e899d0082c`。各组均未触发轮询告警。
 
 | 窗口 | 访问地址数 | 其中未处理 | 相对空闲新增地址数 |
 | --- | ---: | ---: | ---: |
@@ -124,5 +128,7 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 PTT 在 tick 6543–6564 另有四个未处理地址。`0x0008C11F` 读写各 16 次，`0x0008C156..158` 各写 4 次，末值均为 `0x0A`。SQL 未新增未处理地址。反汇编确认，固件先清除 R14 所指字节的 bit7、设置 bit6，再将 R15 低字节写入偏移 55、56、57，随后清除 bit6、设置 bit7。下一步比较松键和其他菜单操作，区分通用引脚配置与 PTT 专用路径。
 
 ```sh
-uv run --locked id52 disasm --rom build/127/component1.bin 0xFFE8DBE7 0xFFE8DBF8
+uv run --locked id52 disasm --rom build/tests/fixtures/127/component1.bin 0xFFE8DBE7 0xFFE8DBF8
 ```
+
+存储接线、升级实测及模拟边界见[运行目录与物理存储](storage.md)。

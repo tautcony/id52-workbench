@@ -23,8 +23,8 @@ FB_WIDTH, FB_HEIGHT, FB_STRIDE = 320, 280, 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
 
 
-def prepare(c1, c4, row_font=0):
-    data = json.loads(PATCH.read_text())
+def prepare(c1, c4, row_font=0, *, patch=PATCH, glyph_dir=GLYPH_DIR):
+    data = json.loads(patch.read_text())
     fonts = dat.read_fonts(c1, c4)
     # The Display entry belongs to the parent menu.
     entries = [x for x in data["entries"]
@@ -75,15 +75,15 @@ def prepare(c1, c4, row_font=0):
             x += advance
         if not is_title:
             row_index += 1
-    GLYPH_DIR.mkdir(parents=True, exist_ok=True)
-    (GLYPH_DIR / "spec.txt").write_text(";".join(specs) + "\n")
+    glyph_dir.mkdir(parents=True, exist_ok=True)
+    (glyph_dir / "spec.txt").write_text(";".join(specs) + "\n")
     print(
         f"prepared {len(entries)} strings, {len(specs)} glyphs from patched c1/c4; real advances summed from descriptors"
     )
 
 
-def render_expected(c1, c4):
-    specs = (GLYPH_DIR / "spec.txt").read_text().strip().split(";")
+def render_expected(c1, c4, *, glyph_dir=GLYPH_DIR):
+    specs = (glyph_dir / "spec.txt").read_text().strip().split(";")
     expected = bytearray(FB_SIZE)
     for spec in specs:
         off, width, height, stride, top, x, ramp = map(int, spec.split(","))
@@ -104,10 +104,10 @@ def render_expected(c1, c4):
     return bytes(expected)
 
 
-def verify_frame(frame, c1, c4):
+def verify_frame(frame, c1, c4, *, glyph_dir=GLYPH_DIR):
     if len(frame) != FB_SIZE:
         raise AssertionError(f"frame size {len(frame)} != {FB_SIZE}")
-    expected = render_expected(c1, c4)
+    expected = render_expected(c1, c4, glyph_dir=glyph_dir)
     if frame != expected:
         mismatch = next(i for i, (a, b) in enumerate(zip(frame, expected)) if a != b)
         raise AssertionError(

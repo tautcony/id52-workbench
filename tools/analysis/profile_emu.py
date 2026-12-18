@@ -2,17 +2,18 @@
 import argparse
 import signal
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 from functools import partial
 from hashlib import sha256
 from html import escape
 from pathlib import Path
 
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES
 from tools.analysis.probe_hw import create_session
 
 
-def sample(session, phase, ticks):
+def sample(session, phase, ticks, *, output, fw):
     stacks = Counter()
     lines = Counter()
     start_tick = session.ticks
@@ -37,8 +38,7 @@ def sample(session, phase, ticks):
     if session.ticks != start_tick + ticks or session.status.startswith("trap"):
         raise RuntimeError((session.ticks, session.status))
     print(phase, session.ticks, session.status, time.process_time() - start, stacks.total(), flush=True)
-    output = Path("build/127/profile")
-    output.mkdir(exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     with (output / f"{phase}.folded").open("w") as file:
         for stack, count in stacks.most_common():
             print(stack, count, file=file)
@@ -46,10 +46,11 @@ def sample(session, phase, ticks):
     with (output / f"{phase}.lines").open("w") as file:
         for (name, line), count in lines.most_common():
             print(f"{count / stacks.total():.2%} {Path(name).name}:{line}", file=file)
-    render(output / f"{phase}.folded")
+    if stacks:
+        render(output / f"{phase}.folded", fw=fw)
 
 
-def render(path):
+def render(path, *, fw):
     counts = Counter()
     leaf = Counter()
     inclusive = Counter()
@@ -70,13 +71,13 @@ def render(path):
             print(f"{count / total:6.2%} {name}")
 
     height = 88 + 25 * max(map(len, counts))
-    offsets = Counter()
+    offsets = defaultdict(float)
     with path.with_suffix(".svg").open("w") as out:
         print(f'<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="{height}" '
               f'viewBox="0 0 1500 {height}" font-family="monospace" font-size="12">', file=out)
         print('<style>g:hover rect{fill:#ffed85}text{pointer-events:none}</style>'
               '<rect width="100%" height="100%" fill="#faf8f4"/>'
-              f'<text x="20" y="30" font-size="20">ID-52  /  1.27  /  {path.stem.upper()}</text>'
+              f'<text x="20" y="30" font-size="20">ID-52  /  {escape(fw)}  /  {escape(path.stem.upper())}</text>'
               f'<text x="20" y="54">CPU samples  {total:,}    |    Width = inclusive share    |    Hover for details</text>', file=out)
         for stack, count in sorted(counts.items()):
             x = offsets[stack[:-1]]
@@ -98,7 +99,7 @@ def render(path):
         print("</svg>", file=out)
 
 
-def guest(session, phase, ticks, watches):
+def guest(session, phase, ticks, watches, *, output):
     """Count actual step dispatches and their immediate successors."""
     import csv
     from contextlib import ExitStack
@@ -137,8 +138,7 @@ def guest(session, phase, ticks, watches):
         session._advance_ticks(ticks)
     if session.ticks != start_tick + ticks or session.status.startswith("trap"):
         raise RuntimeError((session.ticks, session.status))
-    output = Path("build/127/profile")
-    output.mkdir(exist_ok=True)
+    output.mkdir(parents=True, exist_ok=True)
     with (output / f"{phase}-pc.csv").open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(["pc", "dispatches"])
@@ -220,8 +220,11 @@ if __name__ == "__main__":
     modes.add_argument("--batches", action="store_true", help="Time LCD and polling kernels without firmware")
     modes.add_argument("--guest", action="store_true", help="Count firmware PCs and control flow edges")
     modes.add_argument("--benchmark", action="store_true", help="Time fixed-RTC runs without sampling")
+    parser.add_argument("--fw", default="127", help="Firmware directory name under build/tests/fixtures/ (default: 127)")
+    parser.add_argument("--eeprom", default=str(DEFAULT_EEPROM), help="EEPROM image path")
+    parser.add_argument("--output", type=Path, help="Output directory (default: build/probes/<fw>/profile)")
     parser.add_argument("--watch-reg", action="append", default=[], metavar="PC:REG",
-                        help="Count pre-step register values with --guest (one register per PC)")
+                        help="Count pre-step register values with --guest (firmware-specific PC, one register per PC)")
     args = parser.parse_args()
     if args.watch_reg and not args.guest:
         parser.error("--watch-reg requires --guest")
@@ -238,9 +241,11 @@ if __name__ == "__main__":
         if not 0 <= reg < 16 or pc in watches:
             parser.error("expected one register 0..15 per PC")
         watches[pc] = reg
-    session = create_session("127", "52_eeprom.bin", 0)
+    output = args.output or PROBES / Path(args.fw).name / "profile"
+    session = create_session(args.fw, args.eeprom, 0)
     if args.benchmark or args.guest:
         session.rtc.start = datetime(2026, 12, 17, 12)
-    measure = partial(guest, watches=watches) if args.guest else benchmark if args.benchmark else sample
+    measure = (partial(guest, watches=watches, output=output) if args.guest
+               else benchmark if args.benchmark else partial(sample, output=output, fw=args.fw))
     measure(session, "boot", 6500)
     measure(session, "idle", 5000)

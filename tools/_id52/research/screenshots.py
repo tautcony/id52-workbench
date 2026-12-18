@@ -485,7 +485,8 @@ def _nontext_diff_counts(images: dict[str, tuple[int, int, list[bytes]]],
 
 
 def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFERENCE,
-                      components: Path = COMPONENTS) -> dict:
+                      components: Path = COMPONENTS, *, patched: Path = PATCHED_C4,
+                      mapping_path: Path = DISPLAY_MAPPING, multipage: Path = MULTIPAGE_SCREENSHOT) -> dict:
     reference = json.loads(reference_path.read_text(encoding="utf-8"))
     source = reference["source"]
     expected_size = tuple(source["image_size_px"])
@@ -544,8 +545,8 @@ def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFE
         (min(box[0] for box in arrow_boxes), min(box[1] for box in arrow_boxes),
          max(box[2] for box in arrow_boxes), max(box[3] for box in arrow_boxes)))
 
-    mapping_doc = json.loads(DISPLAY_MAPPING.read_text(encoding="utf-8"))
-    patched_c4 = PATCHED_C4.read_bytes()
+    mapping_doc = json.loads(mapping_path.read_text(encoding="utf-8"))
+    patched_c4 = patched.read_bytes()
     patched_fonts = core.read_fonts(c1, patched_c4)
     display_variants = _render_display_languages(
         c1, patched_c4, patched_fonts, json.loads(DISPLAY_SPEC.read_text(encoding="utf-8")),
@@ -589,8 +590,8 @@ def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFE
                 and all(check == display_resource_checks["en"]
                         for check in display_resource_checks.values()),
         },
-        "multipage_scrollbar": check_scrollbar_screen(),
-        "multipage_shared_chrome": check_multipage_shared_chrome(),
+        "multipage_scrollbar": check_scrollbar_screen(multipage, components),
+        "multipage_shared_chrome": check_multipage_shared_chrome(multipage, components),
     }
     errors = validate_report(report)
     report["validation"] = {"status": "fail" if errors else "pass", "errors": errors}

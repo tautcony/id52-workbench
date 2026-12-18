@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from _id52 import dat as core  # noqa: E402
@@ -30,20 +32,22 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(images[0][main_offset:main_offset + 16], original_marker)
 
     @unittest.skipUnless((ROOT / "52E127.dat").is_file() and
-                         (ROOT / "build/zh/52E127-zh-proto-verify-only.dat").is_file() and
-                         (ROOT / "build/zh/component4.patched.bin").is_file() and
-                         (ROOT / "build/zh/glyphs.json").is_file(),
+                         (FIXTURES / "zh/52E127-zh-proto-verify-only.dat").is_file() and
+                         (FIXTURES / "zh/component4.patched.bin").is_file() and
+                         (FIXTURES / "zh/glyphs.json").is_file(),
                          "requires local factory, verify-only DAT, and main patched resources")
     def test_offline_update_check_detects_skip_and_models_recovery(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/id52.py"), "update", "check",
-             "--resources", str(ROOT / "build/zh/component4.patched.bin"),
-             "--glyph-map", str(ROOT / "build/zh/glyphs.json")],
+             "--candidate", str(FIXTURES / "zh/52E127-zh-proto-verify-only.dat"),
+             "--prototype-glyph-map", str(FIXTURES / "zh/glyphs.json"),
+             "--resources", str(FIXTURES / "zh/component4.patched.bin"),
+             "--glyph-map", str(FIXTURES / "zh/glyphs.json")],
             cwd=ROOT, check=True, capture_output=True, text=True,
         )
         report = json.loads(result.stdout)
-        glyphs = json.loads((ROOT / "build/zh/glyphs.json").read_text(encoding="utf-8"))
-        c1, _ = core.load_components(ROOT / "build/127")
+        glyphs = json.loads((FIXTURES / "zh/glyphs.json").read_text(encoding="utf-8"))
+        c1, _ = core.load_components(FIXTURES / "127")
         page = zh.resolve_spec(zh.load_spec(ROOT / "wordlists/zh_cn_display.json"), c1)
         expected_chars = set(zh.wordlist_hanzi(page))
         self.assertEqual(set(glyphs["mapping"]), expected_chars)
@@ -60,7 +64,7 @@ class UpdateCheckTests(unittest.TestCase):
         proposal = report["in_memory_candidate"]
         stock_pairs, _ = core.unpack((ROOT / "52E127.dat").read_bytes())
         stock = dict(stock_pairs)
-        patched_c4 = (ROOT / "build/zh/component4.patched.bin").read_bytes()
+        patched_c4 = (FIXTURES / "zh/component4.patched.bin").read_bytes()
         expected_sectors = update_check.changed_sectors(
             stock["component4.bin"], patched_c4, 0x20000, 0xF00000)
         # The P2 simulation also changes the bank-1 marker at 0xEFFFF0.

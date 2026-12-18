@@ -9,10 +9,11 @@ from pathlib import Path
 from emu.core.memory import MemoryBus
 from emu.hardware.board.lcd import FB_SIZE, HEIGHT, WIDTH, LcdController
 from emu.runtime.session import EmuSession
+from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
-COMP1 = ROOT / "build" / "127" / "component1.bin"
-COMP4 = ROOT / "build" / "127" / "component4.bin"
+COMP1 = FIXTURES / "127" / "component1.bin"
+COMP4 = FIXTURES / "127" / "component4.bin"
 
 LCD_CMD_ADDR = 0x0600FFFE
 LCD_DATA_ADDR = 0x0601FFFE
@@ -280,7 +281,7 @@ class LcdControllerUnitTests(unittest.TestCase):
 
 @unittest.skipUnless(
     COMP1.exists() and COMP4.exists(),
-    "build/127/component1.bin or component4.bin not available",
+    "build/tests/fixtures/127/component1.bin or component4.bin not available",
 )
 class LcdFirmwareVerificationTests(unittest.TestCase):
     """End-to-end firmware verification of ST7796S GRAM vs FB_BASE."""

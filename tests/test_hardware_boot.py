@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from emu.runtime.session import FB_STRIDE, MAX_TICK_BATCH, EmuSession
+from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
 BOOT_SAMPLE_TICKS = (6900, 7000)
@@ -46,9 +47,9 @@ def _probe_version(spec):
 def _run_version_probe(spec):
     version, rom_name, ext_name = spec
     components = [
-        ROOT / "build" / str(version) / rom_name,
-        ROOT / "build" / str(version) / "component3.bin",
-        ROOT / "build" / str(version) / ext_name,
+        FIXTURES / str(version) / rom_name,
+        FIXTURES / str(version) / "component3.bin",
+        FIXTURES / str(version) / ext_name,
     ]
     missing = [str(p.relative_to(ROOT)) for p in components if not p.is_file()]
     if missing:
