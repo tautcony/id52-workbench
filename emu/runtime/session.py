@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -23,9 +23,10 @@ from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.board.lcd import LcdController
+from emu.hardware.board.power import POWER_PRESETS
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
-from emu.hardware.board.subcpu import POWER_PRESETS, SubCpuDevice
+from emu.hardware.board.subcpu import SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import PORT3, PORTC, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
@@ -145,6 +146,7 @@ class EmuSession:
         self.ram_seeds = {k:self.mounts.load(k).data for k in self.mounts.inputs if PARTS[k].access=="RAM"}
         self.mounts.initialize({**self.chips, **split})
         self.seq = 0
+        self.utc_epoch = datetime.now(timezone.utc)
         self.ticks = 0
         self.exec_wall_ms = 0.0
         self.status = "init"
@@ -232,8 +234,9 @@ class EmuSession:
         self.icu.before_ir_read = self.timers.sync
         self.gpio = GpioController()
         self.gpio.install(self.mem)
-        for port, mask, level in self.model.gpio_pulls:
-            self.gpio.set_default_pull(port, mask, level)
+        self.adc = S12AdController()
+        self.adc.install(self.mem)
+        self.model.install_inputs(self.gpio, self.adc)
         if self.model.has_parallel_nor:
             self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
         self.icu.install_gpio(self.gpio)
@@ -246,27 +249,28 @@ class EmuSession:
         dsp_size = self.model.component_sizes.get("spi", 0x40000)
         self.dsp = self.model.create_dsp(bytes(self.spiflash.data[:dsp_size]))
         self.dsp.install(self.mem, self.gpio, self.icu)
+        # A receiver reports UTC independently of the radio's writable local RTC.
+        self.utc_epoch += timedelta(milliseconds=self.ticks)
         if self.model.has_gps:
-            self.gps = GpsSerial(time_source=lambda: self.rtc.now(self.ticks))
+            self.gps = GpsSerial(time_source=lambda: self.utc_epoch + timedelta(milliseconds=self.ticks))
             self.gps.install(self.mem, self.icu)
         else:
             self.gps = None
-        self.adc = S12AdController()
-        self.adc.install(self.mem)
         self.sdhi = SdhiController(
             None if self.sd_image is None else SdCard(self.sd_image, path=self._sd_path)
         )
         self.sdhi.install(self.mem, self.icu)
 
+        previous_power = getattr(self, "power", None)
         if self.model.has_subcpu:
-            previous = getattr(self, "subcpu", None)
             sub_code = self.chips.get("sub-code")
             self.subcpu = SubCpuDevice(firmware=sub_code.data if sub_code else None)
             self.subcpu.install(self.gpio)
-            if previous is not None:
-                self.subcpu.set_power(**previous.power_state(), notify=False)
         else:
             self.subcpu = None
+        self.power = self.model.connect_power(self.gpio, self.adc, self.subcpu)
+        if self.power is not None:
+            self.power.set_power(**(previous_power.power_state() if previous_power else {}), notify=False)
         self.keypad = self.model.create_keypad()
         if self.keypad is not None:
             self.keypad.install(self.gpio, self.subcpu)
@@ -277,7 +281,11 @@ class EmuSession:
         self.lcd = self.model.create_lcd()
         self.lcd.install(self.mem, self.gpio)
 
-        self.rtc = CalendarClock(datetime.now())
+        previous_rtc = getattr(self, "rtc", None)
+        self.rtc = CalendarClock(previous_rtc.start if previous_rtc else datetime.now())
+        if previous_rtc:
+            self.rtc.epoch_ms = previous_rtc.epoch_ms - self.ticks
+        self.ticks = 0
         self.rtc.install(
             ticks=lambda: self.ticks,
             icu=self.icu,
@@ -299,7 +307,6 @@ class EmuSession:
 
         self.cpu = RxCpu(self.mem, self.hooks)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
-        self.ticks = 0
         self.mem.current_tick = 0
         self.exec_wall_ms = 0.0
         self._png = None
@@ -393,6 +400,7 @@ class EmuSession:
                 name: bytes(getattr(self.gpio, name))
                 for name in ("pdr", "podr", "pmr", "odr", "pcr", "dscr", "_od_mask")
             },
+            "utc_epoch": self.utc_epoch,
             "rtc_start": self.rtc.start,
             "rtc_epoch": self.rtc.epoch_ms,
             "key_events": list(self._key_events),
@@ -416,6 +424,7 @@ class EmuSession:
         if dps["dpsbycr"] & 0x40:  # IOKEEP retains port configuration until firmware clears it
             for name, data in saved["gpio"].items():
                 getattr(self.gpio, name)[:] = data
+        self.utc_epoch = saved["utc_epoch"]
         self.rtc.start = saved["rtc_start"]
         self.rtc.epoch_ms = saved["rtc_epoch"]
         self.rtc._last_second = self.rtc.seconds(self.ticks)
@@ -816,10 +825,10 @@ class EmuSession:
                 "backlight_dac": self.audio.backlight_dac,
                 "tx_led_on": self.tx_led_on(),
                 "busy_led_on": self.busy_led_on(),
-                **(self.subcpu.power_state() if self.subcpu is not None else {}),
-                "power_source": self.subcpu.power_source if self.subcpu is not None else None,
-                "power_mv": self.subcpu.power_mv if self.subcpu is not None else None,
-                "power_presets": POWER_PRESETS if self.subcpu is not None else {},
+                **(self.power.power_state() if self.power is not None else {}),
+                "power_source": self.power.power_source if self.power is not None else None,
+                "power_mv": self.power.power_mv if self.power is not None else None,
+                "power_presets": POWER_PRESETS if self.power is not None else {},
                 "panel_powered": self.panel_powered(),
                 "deep_standby": self._deep_standby,
                 "display_on": bool(self.lcd.display_on),

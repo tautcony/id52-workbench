@@ -1,5 +1,6 @@
 """Side-effect-free views of emulator devices and adjustable board inputs."""
 
+from dataclasses import asdict
 from datetime import datetime
 
 from emu.core.storage import PARTS
@@ -32,14 +33,14 @@ def configure(session, payload):
             raise ValueError("RTC 需要 2000–2099 年的本地时间")
         session.rtc.write(bytes.fromhex(time.strftime("%y%m%d0%w%H%M%S")), session.ticks)
     elif kind == "power":
-        if session.subcpu is None:
-            raise ValueError(f"{session.model.name} 无副控电源控制")
+        if session.power is None:
+            raise ValueError(f"{session.model.name} 无电源控制")
         fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
         legacy = "source" in fields
-        allowed = {"source", "mv"} if legacy else session.subcpu.power_state().keys()
+        allowed = {"source", "mv"} if legacy else session.power.power_state().keys()
         if not fields or fields.keys() - allowed or any(v is None for v in fields.values()):
             raise ValueError("无效电源参数")
-        session.subcpu.set_power(**fields, notify=session.ticks > 0)
+        session.power.set_power(**fields, notify=session.ticks > 0)
     elif kind == "gps":
         if session.gps is None:
             raise ValueError(f"{session.model.name} 无 GPS 设备")
@@ -91,6 +92,7 @@ def telemetry(session):
         if sub is None else {"connected": sub.connected, "tx": sub.tx_frames, "rx": sub.rx_frames,
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
+        "power_adc": asdict(session.model.adc_power) if session.model.adc_power else None,
         "rtc": session.rtc.now(session.ticks).isoformat(),
         "nor": None if nor is None else {
             "size_bytes": 0x1000000,

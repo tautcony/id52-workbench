@@ -33,6 +33,7 @@ export interface EmulatorState {
   battery_mv: number
   external_connected: boolean
   external_mv: number
+  power_source: 'lithium' | 'dry' | 'external' | null
   power_presets: Record<string, [number, number, number]>
   display_on?: boolean
   eeprom_writes: number
@@ -54,6 +55,7 @@ interface Devices {
   adc: { channels: number[][]; conversions: number }
   gpio: { input: number; output: number; direction: number; mask: number; drive: number }[]
   subcpu: { tx: number; rx: number; connected: boolean; pressed: string[]; keys: string[]; encoders: number[]; payload: string }
+  power_adc: { unit: number; dc: number; sense: number; battery: number } | null
   rtc: string
   lcd: { total_frames: number; command_count: number; window: number[]; invalid_writes: number }
   nor: {
