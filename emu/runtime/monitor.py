@@ -32,6 +32,8 @@ def configure(session, payload):
             raise ValueError("RTC 需要 2000–2099 年的本地时间")
         session.rtc.write(bytes.fromhex(time.strftime("%y%m%d0%w%H%M%S")), session.ticks)
     elif kind == "power":
+        if session.subcpu is None:
+            raise ValueError(f"{session.model.name} 无副控电源控制")
         fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
         legacy = "source" in fields
         allowed = {"source", "mv"} if legacy else session.subcpu.power_state().keys()
@@ -39,6 +41,8 @@ def configure(session, payload):
             raise ValueError("无效电源参数")
         session.subcpu.set_power(**fields, notify=session.ticks > 0)
     elif kind == "gps":
+        if session.gps is None:
+            raise ValueError(f"{session.model.name} 无 GPS 设备")
         fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
         allowed = {"enabled", "fix", "lat", "lon", "alt_m", "speed_knots", "course_deg", "satellites", "nmea"}
         if not fields or fields.keys() - allowed:
@@ -81,7 +85,7 @@ def telemetry(session):
                   "mask": gpio.ext_mask[i], "drive": gpio.ext_drive[i]} for i in range(19)],
         "adc": {"channels": [list(c) for c in session.adc._channels], "conversions": session.adc.conversions},
         "lcd": session.lcd.diagnostics(),
-        "subcpu": {"connected": sub.connected, "tx": sub.tx_frames, "rx": sub.rx_frames,
+        "subcpu": None if sub is None else {"connected": sub.connected, "tx": sub.tx_frames, "rx": sub.rx_frames,
                    "encoders": list(sub.encoders), "pressed": sorted(session.keypad.pressed_keys),
                    "keys": sorted(ALL_KEY_NAMES), "payload": sub.build_status_payload().hex(" ")},
         "rtc": session.rtc.now(session.ticks).isoformat(),
@@ -101,7 +105,7 @@ def telemetry(session):
             "commands": len(sdhi.commands),
             "bus4": sd_card.bus4,
         },
-        "gps": session.gps.diagnostics(),
+        "gps": None if session.gps is None else session.gps.diagnostics(),
     }
 
 

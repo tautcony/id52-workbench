@@ -100,6 +100,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
     return {
         "format": SNAPSHOT_FORMAT,
         "version": SNAPSHOT_VERSION,
+        "model": session.model.name,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "images": {
             "rom_size": len(session.rom),
@@ -298,13 +299,13 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "programmed": session.mem.nor.programmed,
             "erases": session.mem.nor.erases,
         },
-        "gps": session.gps.snapshot(),
+        "gps": None if session.gps is None else session.gps.snapshot(),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
             "conversions": int(adc.conversions),
         },
-        "subcpu": {
+        "subcpu": None if subcpu is None else {
             "connected": bool(subcpu.connected),
             **subcpu.power_state(),
             "encoders": [int(x) for x in subcpu.encoders],
@@ -324,7 +325,7 @@ def build_manifest(session: _session_mod.EmuSession) -> dict[str, Any]:
             "rx_byte_idx": int(subcpu._rx_byte_idx),
             "rx_bit_idx": int(subcpu._rx_bit_idx),
         },
-        "keypad": {
+        "keypad": None if keypad is None else {
             "pressed_keys": sorted(keypad.pressed_keys),
             "shift_reg": int(keypad._shift_reg),
             "latched_rows": int(keypad._latched_rows),
@@ -682,10 +683,11 @@ def apply_snapshot(
         setattr(timers._cmtw, field, int(cmtw_d[field]))
 
     # Apply GPIO (direct copy without firing watchers).
-    if "battery_type" in sub_d:
-        session.subcpu.set_power(**{k: sub_d[k] for k in session.subcpu.power_state()}, notify=False)
-    else:
-        session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
+    if session.subcpu is not None and sub_d is not None:
+        if "battery_type" in sub_d:
+            session.subcpu.set_power(**{k: sub_d[k] for k in session.subcpu.power_state()}, notify=False)
+        else:
+            session.subcpu.set_power(sub_d.get("power_source", "external"), sub_d.get("power_mv"), notify=False)
     gpio = session.gpio
     for attr, key in (
         ("pdr", "pdr"), ("podr", "podr"), ("pmr", "pmr"), ("odr", "odr"),
@@ -732,35 +734,38 @@ def apply_snapshot(
 
     if manifest.get("sdhi") is not None:
         session.sdhi.restore(manifest["sdhi"])
-    if manifest.get("gps") is not None:
+    if manifest.get("gps") is not None and session.gps is not None:
         session.gps.restore(manifest["gps"])
 
     # Apply SubCpuDevice.
     subcpu = session.subcpu
-    subcpu.connected = bool(sub_d["connected"])
-    subcpu.encoders = [int(x) for x in sub_d["encoders"]]
-    subcpu.key_columns = int(sub_d["key_columns"])
-    subcpu.tx_frames = int(sub_d["tx_frames"])
-    subcpu.rx_frames = int(sub_d["rx_frames"])
-    subcpu.last_tx_frame = _hex_to_bytes(sub_d["last_tx_frame"], name="subcpu.last_tx_frame")
-    subcpu._ack_level = int(sub_d["ack_level"])
-    subcpu._miso_level = int(sub_d["miso_level"])
-    subcpu._tx_active = bool(sub_d["tx_active"])
-    subcpu._tx_bit_idx = int(sub_d["tx_bit_idx"])
-    subcpu._tx_cur_byte = int(sub_d["tx_cur_byte"])
-    subcpu._tx_frame = bytearray(_hex_to_bytes(sub_d["tx_frame"], name="subcpu.tx_frame"))
-    subcpu._rx_queue = deque(_hex_to_bytes(item, name="subcpu.rx_queue") for item in sub_d["rx_queue"])
-    subcpu._rx_active = bool(sub_d["rx_active"])
-    subcpu._rx_cur_frame = _hex_to_bytes(sub_d["rx_cur_frame"], name="subcpu.rx_cur_frame")
-    subcpu._rx_byte_idx = int(sub_d["rx_byte_idx"])
-    subcpu._rx_bit_idx = int(sub_d["rx_bit_idx"])
+    if subcpu is not None and sub_d is not None:
+        subcpu.connected = bool(sub_d["connected"])
+        subcpu.encoders = [int(x) for x in sub_d["encoders"]]
+        subcpu.key_columns = int(sub_d["key_columns"])
+        subcpu.tx_frames = int(sub_d["tx_frames"])
+        subcpu.rx_frames = int(sub_d["rx_frames"])
+        subcpu.last_tx_frame = _hex_to_bytes(sub_d["last_tx_frame"], name="subcpu.last_tx_frame")
+        subcpu._ack_level = int(sub_d["ack_level"])
+        subcpu._miso_level = int(sub_d["miso_level"])
+        subcpu._tx_active = bool(sub_d["tx_active"])
+        subcpu._tx_bit_idx = int(sub_d["tx_bit_idx"])
+        subcpu._tx_cur_byte = int(sub_d["tx_cur_byte"])
+        subcpu._tx_frame = bytearray(_hex_to_bytes(sub_d["tx_frame"], name="subcpu.tx_frame"))
+        subcpu._rx_queue = deque(_hex_to_bytes(item, name="subcpu.rx_queue") for item in sub_d["rx_queue"])
+        subcpu._rx_active = bool(sub_d["rx_active"])
+        subcpu._rx_cur_frame = _hex_to_bytes(sub_d["rx_cur_frame"], name="subcpu.rx_cur_frame")
+        subcpu._rx_byte_idx = int(sub_d["rx_byte_idx"])
+        subcpu._rx_bit_idx = int(sub_d["rx_bit_idx"])
 
     # Apply KeypadMatrix.
     keypad = session.keypad
-    keypad.pressed_keys = {str(k) for k in kp_d["pressed_keys"]}
-    subcpu.ptt_pressed = "PTT" in keypad.pressed_keys
-    keypad._shift_reg = int(kp_d["shift_reg"])
-    keypad._latched_rows = int(kp_d["latched_rows"])
+    if keypad is not None and kp_d is not None:
+        keypad.pressed_keys = {str(k) for k in kp_d["pressed_keys"]}
+        if subcpu is not None:
+            subcpu.ptt_pressed = "PTT" in keypad.pressed_keys
+        keypad._shift_reg = int(kp_d["shift_reg"])
+        keypad._latched_rows = int(kp_d["latched_rows"])
 
     # Apply Eeprom24xxDevice.
     eeprom_dev = session.eeprom_dev

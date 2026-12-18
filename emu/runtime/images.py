@@ -1,14 +1,16 @@
 """Fixed ID-52 runtime directory and optional read-only firmware overlays."""
 
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 
 from emu.core import nor
 from emu.core.storage import PARTS, Mounts
+from emu.runtime.models import ID52_MODEL, resolve_model
 from emu.utils.icf import EEPROM_SIZE, is_icf, parse_icf
 
-COMPONENTS = ("rx-code", "sub-code", "spi", "parallel")
-COMPONENT_SIZES = {"rx-code": 0x200000, "sub-code": 0x8000, "spi": 0x40000, "parallel": 0x1000000}
+COMPONENTS = ID52_MODEL.components
+COMPONENT_SIZES = ID52_MODEL.component_sizes
 WRITABLE = ("rx-code", "rx-data", "spi", "parallel")
 IMAGES = {key: key + ".bin" for key in (*WRITABLE, "sub-code", "sub-eeprom")}
 EEPROM = "eeprom.bin"
@@ -44,6 +46,7 @@ class DeviceImages:
     eeprom_path: Path | None = None
     sd_image: bytearray | None = None
     sd_path: Path | None = None
+    model: str = "ID-52"
 
 
 def open_directory(
@@ -55,11 +58,21 @@ def open_directory(
     result = DeviceImages()
     mounts = result.mounts
     sources: list[Path] = []
+    model_name = "ID-52"
     if (root / MANIFEST).is_file():
         sources.append(root / MANIFEST)
+        try:
+            manifest_data = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest_data = {}
+        if isinstance(manifest_data, dict) and isinstance(manifest_data.get("model"), str):
+            model_name = manifest_data["model"]
+    profile = resolve_model(model_name)
+    result.model = profile.name
     if not (root / IMAGES["rx-code"]).is_file():
         raise ValueError(f"{root} 缺少 rx-code.bin，请先用 id52 runtime 从 DAT 创建运行目录")
-    for key, name in IMAGES.items():
+    for key in profile.required_images:
+        name = IMAGES[key]
         path = root / name
         require_size(path, PARTS[key].size)
         (mounts.outputs if key in WRITABLE else mounts.inputs)[key] = path
@@ -84,9 +97,12 @@ def open_directory(
     for key, path in (("rx-code", rom), ("spi", dsp), ("parallel", ext)):
         if path is None:
             continue
-        require_size(path, COMPONENT_SIZES[key])
+        if key not in profile.component_sizes:
+            raise ValueError(f"{profile.name} 不支持外部覆盖 {key}")
+        expected_size = profile.component_sizes[key]
+        require_size(path, expected_size)
         # The final two sectors of page zero belong to the user.
-        length = nor.START if key == "parallel" else COMPONENT_SIZES[key]
+        length = nor.START if key == "parallel" else expected_size
         mounts.overrides[key] = (path, length)
         sources.append(path)
     if icf:
