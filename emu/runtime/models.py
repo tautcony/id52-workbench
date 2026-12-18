@@ -1,0 +1,101 @@
+"""Hardware model profiles for selecting attached board devices and image layouts."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from emu.hardware.board.dsp import DspSerial
+from emu.hardware.board.lcd import LcdController
+from emu.hardware.onchip.gpio import PORT3, PORTC, PORTG
+
+
+@dataclass(frozen=True)
+class BoardModel:
+    """Declarative hardware profile for an emulated radio model."""
+
+    name: str
+    components: tuple[str, ...]
+    component_sizes: dict[str, int]
+    required_images: tuple[str, ...]
+    has_subcpu: bool = True
+    has_parallel_nor: bool = True
+    has_gps: bool = True
+    gpio_pulls: tuple[tuple[int, int, bool], ...] = ()
+    lcd_kind: str = "st7796s"
+    dsp_kind: str = "id52-sci1"
+
+    def create_lcd(self) -> Any:
+        """Instantiate the LCD controller configured for this model."""
+        if self.lcd_kind == "st7796s":
+            return LcdController()
+        if self.lcd_kind == "id50-mono":
+            raise NotImplementedError("ID-50 单色 LCD 控制器尚未实现")
+        raise ValueError(f"未知 LCD 类型：{self.lcd_kind!r}")
+
+    def create_dsp(self, rom: bytes = b"") -> Any:
+        """Instantiate the DSP link configured for this model."""
+        if self.dsp_kind == "id52-sci1":
+            return DspSerial(rom)
+        if self.dsp_kind == "id50-sci1":
+            raise NotImplementedError("ID-50 DSP 协议尚未实现")
+        raise ValueError(f"未知 DSP 类型：{self.dsp_kind!r}")
+
+
+ID52_MODEL = BoardModel(
+    name="ID-52",
+    components=("rx-code", "sub-code", "spi", "parallel"),
+    component_sizes={
+        "rx-code": 0x200000,
+        "sub-code": 0x8000,
+        "spi": 0x40000,
+        "parallel": 0x1000000,
+    },
+    required_images=("rx-code", "rx-data", "spi", "parallel", "sub-code", "sub-eeprom"),
+    has_subcpu=True,
+    has_parallel_nor=True,
+    has_gps=True,
+    gpio_pulls=((PORT3, 0xFF, True), (PORTC, 0x03, True), (PORTG, 0xEF, True)),
+    lcd_kind="st7796s",
+    dsp_kind="id52-sci1",
+)
+
+ID50_MODEL = BoardModel(
+    name="ID-50",
+    components=("rx-code", "spi"),
+    component_sizes={
+        "rx-code": 0x200000,
+        "spi": 0x30000,
+    },
+    required_images=("rx-code", "rx-data", "spi"),
+    has_subcpu=False,
+    has_parallel_nor=False,
+    has_gps=False,
+    gpio_pulls=(),
+    lcd_kind="id50-mono",
+    dsp_kind="id50-sci1",
+)
+
+MODELS: dict[str, BoardModel] = {
+    "ID-52": ID52_MODEL,
+    "ID-50": ID50_MODEL,
+}
+
+_ALIASES: dict[str, str] = {
+    "id52": "ID-52",
+    "id-52": "ID-52",
+    "id50": "ID-50",
+    "id-50": "ID-50",
+}
+
+
+def resolve_model(model: str | BoardModel | None = None) -> BoardModel:
+    """Resolve a model name, alias, or BoardModel instance (defaults to ID-52)."""
+    if model is None:
+        return ID52_MODEL
+    if isinstance(model, BoardModel):
+        return model
+    key = _ALIASES.get(model.strip().lower(), model.strip())
+    if key not in MODELS:
+        raise ValueError(f"未知机型：{model!r}")
+    return MODELS[key]

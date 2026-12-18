@@ -33,6 +33,7 @@ from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
+from emu.runtime.models import BoardModel, resolve_model
 from emu.runtime.snapshot import (
     load_snapshot_bytes,
     load_snapshot_file,
@@ -98,8 +99,10 @@ class EmuSession:
         sd_image: bytearray | None = None,
         nor_path: Path | None = None,
         mounts: Mounts | None = None,
+        model: str | BoardModel = "ID-52",
     ) -> None:
         self.lock = threading.RLock()
+        self.model = resolve_model(model)
         self.rom = rom
         self.ext_flash = ext_flash
         self.nor_path = nor_path
@@ -193,7 +196,7 @@ class EmuSession:
         self._request_reschedule()
 
     def _reset(self, *, boot_steps: int = 60_000) -> None:
-        parallel = self.chips.get("parallel")
+        parallel = self.chips.get("parallel") if self.model.has_parallel_nor else None
         self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics)
         self.mem.attach_flash(self.chips["rx-code"], self.chips["rx-data"])
         if parallel:
@@ -225,10 +228,10 @@ class EmuSession:
         self.icu.before_ir_read = self.timers.sync
         self.gpio = GpioController()
         self.gpio.install(self.mem)
-        self.gpio.set_default_pull(PORT3, 0xFF, True)
-        self.gpio.set_default_pull(PORTC, 0x03, True)
-        self.gpio.set_default_pull(PORTG, 0xEF, True)
-        self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
+        for port, mask, level in self.model.gpio_pulls:
+            self.gpio.set_default_pull(port, mask, level)
+        if self.model.has_parallel_nor:
+            self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
         self.icu.install_gpio(self.gpio)
         self._install_deep_standby_wake()
 
@@ -236,10 +239,14 @@ class EmuSession:
         self.spiflash.chip = self.chips["spi"]
         self.spiflash.data = self.spiflash.chip.data
         self.spiflash.install(self.mem, self.gpio)
-        self.dsp = DspSerial(bytes(self.spiflash.data[:0x40000]))
+        dsp_size = self.model.component_sizes.get("spi", 0x40000)
+        self.dsp = self.model.create_dsp(bytes(self.spiflash.data[:dsp_size]))
         self.dsp.install(self.mem, self.gpio, self.icu)
-        self.gps = GpsSerial(time_source=lambda: self.rtc.now(self.ticks))
-        self.gps.install(self.mem, self.icu)
+        if self.model.has_gps:
+            self.gps = GpsSerial(time_source=lambda: self.rtc.now(self.ticks))
+            self.gps.install(self.mem, self.icu)
+        else:
+            self.gps = None
         self.adc = S12AdController()
         self.adc.install(self.mem)
         self.sdhi = SdhiController(
@@ -247,19 +254,23 @@ class EmuSession:
         )
         self.sdhi.install(self.mem, self.icu)
 
-        previous = getattr(self, "subcpu", None)
-        sub_code = self.chips.get("sub-code")
-        self.subcpu = SubCpuDevice(firmware=sub_code.data if sub_code else None)
-        self.subcpu.install(self.gpio)
-        if previous is not None:
-            self.subcpu.set_power(**previous.power_state(), notify=False)
-        self.keypad = KeypadMatrix()
-        self.keypad.install(self.gpio, self.subcpu)
+        if self.model.has_subcpu:
+            previous = getattr(self, "subcpu", None)
+            sub_code = self.chips.get("sub-code")
+            self.subcpu = SubCpuDevice(firmware=sub_code.data if sub_code else None)
+            self.subcpu.install(self.gpio)
+            if previous is not None:
+                self.subcpu.set_power(**previous.power_state(), notify=False)
+            self.keypad = KeypadMatrix()
+            self.keypad.install(self.gpio, self.subcpu)
+        else:
+            self.subcpu = None
+            self.keypad = None
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
         self.eeprom_dev.split_paths = {k:p for k,p in self.mounts.outputs.items() if k in ("ic31","ic32")}
         self.eeprom_dev.install(self.gpio)
 
-        self.lcd = LcdController()
+        self.lcd = self.model.create_lcd()
         self.lcd.install(self.mem)
 
         self.rtc = CalendarClock(datetime.now())
@@ -383,11 +394,11 @@ class EmuSession:
             "key_events": list(self._key_events),
             "key_ready": self._key_ready,
             "hold_start": self._hold_start,
-            "encoders": list(self.subcpu.encoders),
+            "encoders": list(self.subcpu.encoders) if self.subcpu is not None else [0, 0],
             "encoder_events": list(self._encoder_events),
             "active_key": self._active_key,
             "pressed_key": self._pressed_key,
-            "pressed_keys": set(self.keypad.pressed_keys),
+            "pressed_keys": set(self.keypad.pressed_keys) if self.keypad is not None else set(),
         }
         self._reset(boot_steps=0)
         self.system.restore_dps_state(dps)
@@ -407,13 +418,15 @@ class EmuSession:
         self._key_events = deque(saved["key_events"])
         self._key_ready = saved["key_ready"]
         self._hold_start = saved["hold_start"]
-        self.subcpu.encoders = list(saved["encoders"])
+        if self.subcpu is not None:
+            self.subcpu.encoders = list(saved["encoders"])
         self._encoders = list(saved["encoders"])
         self._encoder_events = deque(saved["encoder_events"])
         self._active_key = saved["active_key"]
         self._pressed_key = saved["pressed_key"]
-        self.keypad.pressed_keys = set(saved["pressed_keys"])
-        self.keypad._sync_outputs()
+        if self.keypad is not None:
+            self.keypad.pressed_keys = set(saved["pressed_keys"])
+            self.keypad._sync_outputs()
         self._deep_standby = False
         self._deep_wake_pending = False
         self.status = "reset"
@@ -506,6 +519,8 @@ class EmuSession:
         self._sync_keypad()
 
     def _sync_keypad(self) -> None:
+        if self.keypad is None:
+            return
         key = self._active_key
         if key == self._pressed_key:
             return
@@ -516,6 +531,8 @@ class EmuSession:
         self._pressed_key = key
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
+        if self.subcpu is None:
+            return
         self.subcpu.adjust_encoder(idx, delta)
         self._encoders[idx] = self.subcpu.encoders[idx]
 
@@ -573,7 +590,8 @@ class EmuSession:
             self.rtc.advance(self.ticks)
             if not self._deep_standby:
                 self.sdhi.tick()
-                self.gps.tick()
+                if self.gps is not None:
+                    self.gps.tick()
                 self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
                 break
@@ -737,7 +755,7 @@ class EmuSession:
             snapshot["image"] = image_diagnostics(bytes(self.mem.rom))
             snapshot["firmware_warning"] = self.firmware_warning
             snapshot["lcd"] = self.lcd.diagnostics()
-            snapshot["subcpu"] = {
+            snapshot["subcpu"] = None if self.subcpu is None else {
                 "connected": self.subcpu.connected,
                 "tx_frames": self.subcpu.tx_frames,
                 "rx_frames": self.subcpu.rx_frames,
@@ -747,7 +765,7 @@ class EmuSession:
                 "writes": self.eeprom_dev.writes,
             }
             snapshot["dsp"] = self.dsp.diagnostics()
-            snapshot["gps"] = self.gps.diagnostics()
+            snapshot["gps"] = None if self.gps is None else self.gps.diagnostics()
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
@@ -783,10 +801,10 @@ class EmuSession:
                 "backlight_dac": self.audio.backlight_dac,
                 "tx_led_on": self.tx_led_on(),
                 "busy_led_on": self.busy_led_on(),
-                **self.subcpu.power_state(),
-                "power_source": self.subcpu.power_source,
-                "power_mv": self.subcpu.power_mv,
-                "power_presets": POWER_PRESETS,
+                **(self.subcpu.power_state() if self.subcpu is not None else {}),
+                "power_source": self.subcpu.power_source if self.subcpu is not None else None,
+                "power_mv": self.subcpu.power_mv if self.subcpu is not None else None,
+                "power_presets": POWER_PRESETS if self.subcpu is not None else {},
                 "panel_powered": self.panel_powered(),
                 "deep_standby": self._deep_standby,
                 "display_on": bool(self.lcd.display_on),
