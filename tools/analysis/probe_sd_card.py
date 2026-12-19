@@ -142,7 +142,7 @@ class SyntheticTraceBus(TraceBus):
 def controller(cd, ready, complete_first=False, response=None):
     # This experiment replaces the SDHI register interface. It does not test
     # the installed controller or card protocol implementation.
-    with patch("emu.runtime.session.MemoryBus", SyntheticTraceBus):
+    with patch("emu.runtime.machine.MemoryBus", SyntheticTraceBus):
         s = create_session("127", str(DEFAULT_EEPROM), 0)
     mem = s.mem
     assert isinstance(mem, TraceBus)
@@ -184,7 +184,7 @@ if __name__ == "__main__":
     parser.add_argument("--cmd8", action="store_true", help="Only run CMD8 controls through tick 5500")
     args = parser.parse_args()
     OUT.mkdir(parents=True, exist_ok=True)
-    with patch("emu.runtime.session.MemoryBus", TraceBus):
+    with patch("emu.runtime.machine.MemoryBus", TraceBus):
         if args.cmd8:
             verify_cmd8()
         else:

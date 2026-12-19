@@ -107,7 +107,7 @@ tick 1469，固件写参数 `0x1AA`、命令 `0x408`。完成组由探针置 `0x
 
 ### P2：SDHI 控制器、DMAC2 传输与镜像挂载实测（1.27）
 
-已在 [sdhi.py](../../emu/hardware/onchip/sdhi.py) 实现片内 SDHI（`0x0008AC00..0x0008ADFF`）、SD 2.0 SDHC 虚拟卡状态机及 DMAC 通道 2（`0x00082080`，ICU 向量 44/122），并接入 [session.py](../../emu/runtime/session.py)、[snapshot.py](../../emu/runtime/snapshot.py) 与 [ui_server.py](../../emu/ui_server.py)（`--sd` 参数）：
+已在 [sdhi.py](../../emu/hardware/onchip/sdhi.py) 实现片内 SDHI（`0x0008AC00..0x0008ADFF`）、SD 2.0 SDHC 虚拟卡状态机及 DMAC 通道 2（`0x00082080`，ICU 向量 44/122），并接入 [machine.py](../../emu/runtime/machine.py)、[snapshot.py](../../emu/runtime/snapshot.py) 与 [ui_server.py](../../emu/ui_server.py)（`--sd` 参数）：
 
 - **数据搬运与时序**：固件读写扇区时将 `DMA_MODE`（`+0x1B0`）置 `0x02`，由 DMAC2 以块模式搬运 `BUF0`（`+0x60`）。`SdhiController` 在 `tick()` 边界推进 DMA，确保固件轮询 `SD_INFO2`（`RXRDY`/`TXRQ`）时能先观测到状态位再完成搬运。
 - **分区与格式边界**：
