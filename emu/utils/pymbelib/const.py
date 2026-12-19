@@ -1,10 +1,10 @@
 """AMBE-2400 and MBE synthesis lookup tables ported from mbelib."""
 
-# 321-point symmetric trapezoidal synthesis window (56 zeros, 49-step ramp, 111 ones).
-_WS_RAMP: tuple[float, ...] = tuple(i / 50 for i in range(1, 50))
-WS: tuple[float, ...] = (0.0,) * 56 + _WS_RAMP + (1.0,) * 111 + _WS_RAMP[::-1] + (0.0,) * 56
+# 321-point symmetric trapezoidal synthesis window (56 zeros + 49 ramp + 111 ones + 49 ramp + 56 zeros).
+_RAMP: tuple[float, ...] = tuple(i / 50 for i in range(1, 50))
+WS: tuple[float, ...] = (0.0,) * 56 + _RAMP + (1.0,) * 111 + _RAMP[::-1] + (0.0,) * 56
 
-# Harmonic count L indexed by pitch code b0 (len=126, values 9..56).
+# Harmonic count L indexed by b0 (0..125).
 AMBE_PLUS_L_TABLE: tuple[int, ...] = (
     9, 9, 9, 9, 9, 9, 10, 10, 10, 10, 10, 10,
     11, 11, 11, 11, 11, 11, 12, 12, 12, 12, 12, 13,
@@ -19,13 +19,12 @@ AMBE_PLUS_L_TABLE: tuple[int, ...] = (
     56, 56, 56, 56, 56, 56,
 )
 
-# 4-band voiced/unvoiced bit pattern expanded to 8 slots (each band bit repeated twice).
+# 4-band voicing pattern expanded to 8 slots (each bit of b1 repeated twice), shape 16x8.
 AMBE_PLUS_VUV: tuple[tuple[int, ...], ...] = tuple(
     tuple((idx >> shift) & 1 for shift in (3, 3, 2, 2, 1, 1, 0, 0))
     for idx in range(16)
 )
 
-# Block sizes (j1..j4) for spectral IDCT indexed by L (len=57, valid for L>=9).
 AMBE_PLUS_LMPRBL: tuple[tuple[int, ...], ...] = (
     (0, 0, 0, 0),
     (0, 0, 0, 0),
@@ -86,7 +85,6 @@ AMBE_PLUS_LMPRBL: tuple[tuple[int, ...], ...] = (
     (11, 13, 15, 17),
 )
 
-# Differential log-gain codebook indexed by 6-bit b2 (len=64).
 AMBE_PLUS_DG: tuple[float, ...] = (
     0.0, 0.1182, 0.215088, 0.421167, 0.590088, 0.749075, 0.879395, 0.996388,
     1.092285, 1.171577, 1.236572, 1.31345, 1.376465, 1.453342, 1.516357, 1.600346,
@@ -98,7 +96,6 @@ AMBE_PLUS_DG: tuple[float, ...] = (
     4.650635, 4.760785, 4.851074, 4.972361, 5.071777, 5.226203, 5.352783, 5.352783,
 )
 
-# PRBA 3-dim VQ codebook for G2..G4 indexed by 9-bit b3 (len=512, 1/16 step).
 AMBE_PLUS_PRBA24: tuple[tuple[float, ...], ...] = (
     (-1.25, -0.3125, -0.625),
     (-0.75, -0.4375, -0.4375),
@@ -614,7 +611,6 @@ AMBE_PLUS_PRBA24: tuple[tuple[float, ...], ...] = (
     (1.3125, 0.6875, 0.625),
 )
 
-# PRBA 4-dim VQ codebook for G5..G8 indexed by 7-bit b4 (len=128, 1/128 step).
 AMBE_PLUS_PRBA58: tuple[tuple[float, ...], ...] = (
     (-0.460938, -0.265625, -0.28125, -0.0625),
     (-0.367188, -0.117188, -0.078125, -0.054688),
@@ -746,7 +742,6 @@ AMBE_PLUS_PRBA58: tuple[tuple[float, ...], ...] = (
     (0.226563, 0.242188, 0.007813, 0.148438),
 )
 
-# Higher-order DCT coefficients for blocks 1..4 (len=16 each, 4-dim).
 AMBE_PLUS_HOC_B5: tuple[tuple[float, ...], ...] = (
     (-0.617188, -0.015625, 0.015625, -0.023438),
     (-0.507813, -0.382813, -0.3125, -0.117188),

@@ -1,12 +1,11 @@
-"""Unit tests for pyambe2400 (AMBE-2400 / AMBE-3600x2400 codec)."""
+"""Unit tests for pymbelib (AMBE-2400 / AMBE-3600x2400 codec)."""
 
 from __future__ import annotations
 
-import math
 import random
 import unittest
 
-from pyambe2400 import (
+from pymbelib import (
     Ambe2400Decoder,
     MbeParms,
     decode_ambe2400_parms,

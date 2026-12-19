@@ -44,12 +44,13 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E501", "B905"]
 
 [tool.ruff.lint.per-file-ignores]
+"emu/utils/pymbelib/**" = ["E741", "I001"]
 "tests/**" = ["E402"]
 "tools/**" = ["E402"]
 
 [tool.pyright]
 pythonVersion = "3.10"
 include = ["emu", "tools", "tests"]
-exclude = ["build", "emu/web/node_modules", ".venv"]
+exclude = ["build", "emu/web/node_modules", ".venv", "emu/utils/pymbelib/test_*.py"]
 extraPaths = ["tools"]
 typeCheckingMode = "standard"
