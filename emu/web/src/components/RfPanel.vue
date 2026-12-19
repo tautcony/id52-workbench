@@ -38,6 +38,19 @@ const PRESETS: { label: string; signals: RfSignal[] }[] = [
 
 const { state, apply, notify } = useConsole()
 
+const presets = computed(() => {
+  if (state.value?.model !== 'ID-50') return PRESETS
+  const signals = [145_000_000, 433_000_000].map(frequency_hz => ({
+    frequency_hz, bandwidth_hz: 12_500, strength: 100, enabled: true,
+  }))
+  return [
+    { label: 'VHF 145.000', signals: [signals[0]] },
+    { label: 'UHF 433.000', signals: [signals[1]] },
+    { label: '频谱 145.040', signals: [{ ...signals[0], frequency_hz: 145_040_000 }] },
+    { label: '双守候测试组', signals },
+  ]
+})
+
 let nextKey = 1
 const rows = ref<SignalDraft[]>([])
 const initialized = ref(false)
@@ -141,7 +154,7 @@ const activityLabel = {
 
 function addSignal(preset?: RfSignal) {
   const receiver = rf.value
-  const tunedA = receiver?.tuned_hz.find((_, i) => ['monitoring', 'receiving'].includes(receiver.activity[i]))
+  const tunedHz = receiver?.tuned_hz.find((_, i) => ['monitoring', 'receiving'].includes(receiver.activity[i]))
   if (preset) {
     rows.value.push({
       key: nextKey++,
@@ -153,7 +166,7 @@ function addSignal(preset?: RfSignal) {
   } else {
     rows.value.push({
       key: nextKey++,
-      freqMhz: tunedA ? tunedA / 1_000_000 : 146.01,
+      freqMhz: tunedHz ? tunedHz / 1_000_000 : state.value?.model === 'ID-50' ? 145 : 146.01,
       bwKhz: 12.5,
       strength: 80,
       enabled: true,
@@ -351,7 +364,7 @@ function applySignals(silent = false) {
       <n-text depth="3">尚未配置模拟射频信号，可手动添加或一键载入常用测试预设：</n-text>
       <div class="rf-presets">
         <n-button
-          v-for="preset in PRESETS"
+          v-for="preset in presets"
           :key="preset.label"
           size="tiny"
           secondary
@@ -366,7 +379,7 @@ function applySignals(silent = false) {
     <div v-if="rows.length" class="rf-presets-bar">
       <span class="legend">追加：</span>
       <n-button
-        v-for="preset in PRESETS.slice(0, 3)"
+        v-for="preset in presets.slice(0, 3)"
         :key="preset.label"
         size="tiny"
         secondary

@@ -195,3 +195,19 @@ id50_probe scan-gpio --port 13 --bits 0..2 --all --ram 0x8D2D:1 --ram 0xE9EB:1 -
 - 0xFFE7BE5B..0xFFE7BE80 检查 P35 连续两次为低后置 bit0，P31 为低时置 bit3。0x8D2D 初值 08，P31 拉高后为 00，P35 单独拉低后为 09。A/E 手册 9-6 确认 P31 为 POWER、P35 为 SQL。J1.05 冷启动时 P31 的释放时机仍待验证。
 - 0xFFF41C82 的采样函数把 PE0、PE1、PD0、PD1、PD2 依次写入 0xE9EB 低五位。300 ticks 内每个读取点命中 94 次。PD0..2 分别拉低使 1F 变成 1B、17、0F。A/E 手册确认 PD0～PD2 为 KR0～KR2，行选和键序见上表。ID-52 的列由 Sub-CPU 采集。
 - 上述各组 LCD 均无变化，未测松键或等时空闲。下一步追踪 0xE9EB 的消费者，记录采样前 PORT5.PODR 低四位，按行同步拉低单列，对照空闲、持续拉低及释放后的键码。
+
+### ID-50 J1.05 射频接收与扫频
+
+原厂 50J105.dat，独立运行目录，默认 EEPROM，启动 6500 ticks。首次运行创建目录，后续只读。探针从同一启动快照恢复各组，输出在 `build/probes/50J105/rf/`。
+
+```sh
+uv run --locked id52 runtime 50J105.dat build/probes/50J105/rf/device
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf 50J105 receive
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf 50J105
+```
+
+- **PLL 总线**　J1.05 在 `0xFFF43009` 逐字节发送，`0xFFF4307D` 选通并发送三个字节。PORTA.PODR 为 `0x8C02A`，PA1 上升沿采 PA0，最高位先行，PA2/PA3 上升沿分别锁存 A/B。按 [LMX2571 寄存器表](https://www.ti.com/lit/ds/symlink/lmx2571.pdf) 解码 F2 的 R17–R22，写 R0 时更新频率。R0.bit12 为掉电。模型只覆盖实测接收配置。
+- **参考与中频**　PC5 上升沿采 PC6，P72 分隔控制字，P74 锁存 24 位扩展输出。127 MHz 扫描时末字节从 29 变为 2A，IC206 参考由 57.6 切到 55.95 MHz，随后切回。固定参考会把 127.000 误算成 132.45724 MHz。B 路使用 PA7 锁存的 8 位字，位 1–2 从 01 切到 10 时改用 55.95 MHz。默认双守候按 MAIN、V_MHZ，再分五次 DIAL +1，每次等待 700 ticks。437 到 438 MHz 时捕获 AC，切换后解得 438.000 MHz，固定参考会误报 452.60228 MHz。实测配置下本振为参考频率乘 4 乘分数分频比再除以通道分频数。A/B 中频分别为 58.05/57.15 MHz，按接收范围选高侧或低侧，400 MHz 实测 A 本振 341.95 MHz。解码结果舍入到 10 Hz。
+- **接收对照**　双守候默认 145.000、433.000 MHz，DIAL +1 分别到 145.020、433.020。注入同频强度 100、带宽 4 kHz，主 A、主 B 均观察到对应 S 表点亮和 BUSY 置位。长按 MAIN 切单频，另一颗 PLL 停用。
+- **扫频**　MENU、DOWN、RIGHT、ENT 打开 Scope，末键后运行 650 + 2000 ticks。单 A、单 B 借用空闲 PLL，双守候主 A、主 B 和单 A 航空 127.000 自扫。唤醒时可先恢复旧频点，探针从第一个扫描槽开始核对 31 列。FM 步长 20 kHz，航空 25 kHz。信号在中心右两列，五组均读到对应 ADC，LCD 峰位置一致。单频含瀑布图，双守候为压缩频谱。31 列覆盖按多轮计。航空一次在 tick 16831 到 16841 驻留 126.750 MHz，前后 ADC 读取为 16827、16842，本轮漏采。探针以 Unsampled dwells 列出此类窗口，并检查累计采样频点集合。
+- **静噪差异**　沿用 ID-52 的 60 ticks 延迟时，AN006/007 虽有非零读数，J1.05 频谱仍为空。ID-50 改为 PC0/1 与 RSSI 同步响应。后台扫频未见 PF5 边沿，主段自扫命中时固件会短暂拉高 PF5。保留真实输出，不屏蔽 LED。信号强度映射暂沿用 ID-52，未做整机标定。未覆盖发射频率合成、广播接收和全部参考切换组合。
