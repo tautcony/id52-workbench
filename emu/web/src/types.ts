@@ -83,4 +83,21 @@ interface Devices {
     nmea_sentences: number
     last_command: string
   }
+  bluetooth: {
+    enabled: boolean
+    powered: boolean
+    reset_released: boolean
+    high_speed: boolean
+    brr: number
+    version: string
+    bd_addr: string
+    device_name: string
+    paired_count: number
+    tx_frames: number
+    rx_frames: number
+    rx_bytes: number
+    last_cmd: string | null
+    civ_tx_count: number
+    civ_rx_count: number
+  } | null
 }

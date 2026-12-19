@@ -54,6 +54,14 @@ const details = computed(() => {
           ? `${s.devices.gps.lat.toFixed(4)}, ${s.devices.gps.lon.toFixed(4)} (${s.devices.gps.satellites}星)`
           : '未定位',
     },
+    ...(s.devices.bluetooth == null ? [] : [{
+      key: '蓝牙',
+      value: !s.devices.bluetooth.enabled
+        ? '已禁用'
+        : s.devices.bluetooth.powered && s.devices.bluetooth.reset_released
+          ? `${s.devices.bluetooth.device_name} (${s.devices.bluetooth.high_speed ? '高速' : '初始'})`
+          : '断电 / 复位中',
+    }]),
     { key: 'EEPROM 写入', value: `${fmt(s.eeprom_writes)} B` },
   ]
 })

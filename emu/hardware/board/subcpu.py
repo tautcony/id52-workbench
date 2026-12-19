@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from collections.abc import Callable
 
 from emu.hardware.board.power import PowerSupply
 from emu.hardware.onchip.gpio import PORT4, PORT6, PORTG, GpioController
@@ -118,6 +119,8 @@ class SubCpuDevice:
         self._rx_cur_frame: bytes = b""
         self._rx_byte_idx: int = 0
         self._rx_bit_idx: int = 0
+
+        self._tx_watchers: list[tuple[int, Callable[[int], None]]] = []
 
     @property
     def _rx_pending(self) -> bool:
@@ -296,13 +299,24 @@ class SubCpuDevice:
                 else:
                     self._set_miso(1)
 
+    def watch_tx_byte(self, offset: int, callback: Callable[[int], None]) -> None:
+        """Register *callback(value)* for master->slave writes covering *offset*."""
+        self._tx_watchers.append((offset, callback))
+
     def _process_tx_frame(self, frame: bytes) -> None:
         if not frame:
             return
         self.tx_frames += 1
         self.last_tx_frame = frame
         if frame[0] == FRAME_START and frame[-1] == FRAME_END:
-            _body = unescape_payload(frame[1:-1])
+            body = unescape_payload(frame[1:-1])
+            if len(body) >= 2 and self._tx_watchers:
+                base = body[0]
+                payload = body[1:]
+                end = base + len(payload)
+                for offset, callback in self._tx_watchers:
+                    if base <= offset < end:
+                        callback(payload[offset - base])
             self.queue_status_frame()
         elif frame[0] == FRAME_SYNC:
             self.queue_status_frame()

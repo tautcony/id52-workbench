@@ -12,6 +12,7 @@ import SubCpuPanel from './components/SubCpuPanel.vue'
 import ClockPanel from './components/ClockPanel.vue'
 import StoragePanel from './components/StoragePanel.vue'
 import GpsPanel from './components/GpsPanel.vue'
+import BluetoothPanel from './components/BluetoothPanel.vue'
 import type { EmulatorState } from './types'
 
 export interface DeviceNode {
@@ -90,6 +91,12 @@ export const DEVICE_TREE: DeviceGroup[] = [
         label: 'GPS',
         component: GpsPanel,
         active: s => Boolean(s?.devices.gps?.streaming),
+      },
+      {
+        id: 'bluetooth',
+        label: '蓝牙',
+        component: BluetoothPanel,
+        active: s => Boolean(s?.devices.bluetooth?.powered && s?.devices.bluetooth?.reset_released),
       },
     ],
   },
