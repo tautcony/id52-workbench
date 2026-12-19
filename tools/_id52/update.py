@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 from . import dat as id52_dat
@@ -17,19 +18,51 @@ BANKS = ((3, 0x1FFF0, 0, 0x20000), (4, 0xEFFFF0, 0x20000, 0xF00000),
 BANK1_FIELD, BANK1_RESOURCE_MARKER, BANK1_START, BANK1_END = BANKS[1]
 BANK1_MAIN_MARKER = 0x5444F
 BANK1_UPDATE_VERSION = "3.32"
+BANK1_VERSION_RE = re.compile(r"^[A-Za-z0-9._+-]{1,8}$")
+BANK1_NUMERIC_RE = re.compile(r"^(\d+\.\d+)(?:\.(\d+))?$")
+
+
+def validate_bank1_version(version: str) -> str:
+    if not BANK1_VERSION_RE.fullmatch(version):
+        raise ValueError(
+            f"Bank 1 版本号非法：{version!r}（需为 1–8 位 ASCII 字符，仅允许字母、数字及 ._+-）")
+    return version
+
+
+def next_bank1_version(current: str) -> str:
+    match = BANK1_NUMERIC_RE.fullmatch(current.strip())
+    if not match:
+        raise ValueError(
+            f"无法自动递增 Bank 1 版本号 {current!r}，请通过 --bank1-version 显式指定")
+    base, patch = match.groups()
+    if patch is None:
+        # 使用两位修订号（如 3.31 -> 3.31.01）：大于 3.31，同时小于并避开可能出现的官方 3.32
+        candidate = f"{base}.01"
+    else:
+        candidate = f"{base}.{int(patch) + 1:0{len(patch)}d}"
+    return validate_bank1_version(candidate)
+
+
+def resolve_bank1_version(base_version: str, requested: str | None,
+                          bank1_changed: bool) -> str:
+    if requested is not None:
+        return validate_bank1_version(requested)
+    return next_bank1_version(base_version) if bank1_changed else base_version
 
 
 def marker(version: str) -> bytes:
-    return ("DX3867 V" + version).encode("ascii").ljust(16, b" ")
+    return ("DX3867 V" + validate_bank1_version(version)).encode("ascii").ljust(16, b" ")
 
 
-def with_bank1_version(images: list[bytes], fields: list[str]) -> tuple[list[bytes], list[str]]:
-    version_marker = marker(BANK1_UPDATE_VERSION)
+def with_bank1_version(images: list[bytes], fields: list[str],
+                       version: str = BANK1_UPDATE_VERSION) -> tuple[list[bytes], list[str]]:
+    target = validate_bank1_version(version)
+    version_marker = marker(target)
     c1, c2, c3, c4 = images
     c1 = c1[:BANK1_MAIN_MARKER] + version_marker + c1[BANK1_MAIN_MARKER + 16:]
     c4 = c4[:BANK1_RESOURCE_MARKER] + version_marker + c4[BANK1_RESOURCE_MARKER + 16:]
     updated_fields = list(fields)
-    updated_fields[BANK1_FIELD] = BANK1_UPDATE_VERSION
+    updated_fields[BANK1_FIELD] = target
     return [c1, c2, c3, c4], updated_fields
 
 

@@ -16,6 +16,7 @@ from . import bitmaps, menu_tiles
 from . import catalog as catalog_tool
 from . import dat as core
 from . import text as firmware_text
+from . import update as update_tool
 from .display.layout import TEXT_BUDGET
 from .progress import Progress
 
@@ -586,6 +587,14 @@ def verify(out: Path) -> dict:
     failures, over_budget, rows = [], [], []
     if hashlib.sha256(component4).hexdigest() != build_report["component4_sha256"]["after"]:
         failures.append({"offset": "component4", "reason": "字形或位图资源回读哈希不符"})
+    if bank1_info := build_report.get("bank1_version"):
+        expected_marker = update_tool.marker(bank1_info["after"])
+        if component1[update_tool.BANK1_MAIN_MARKER:update_tool.BANK1_MAIN_MARKER + 16] != expected_marker:
+            failures.append({"offset": hex(update_tool.BANK1_MAIN_MARKER),
+                             "reason": f"component1 Bank 1 版本标记不符（期望 {bank1_info['after']}）"})
+        if component4[update_tool.BANK1_RESOURCE_MARKER:update_tool.BANK1_RESOURCE_MARKER + 16] != expected_marker:
+            failures.append({"offset": hex(update_tool.BANK1_RESOURCE_MARKER),
+                             "reason": f"component4 Bank 1 版本标记不符（期望 {bank1_info['after']}）"})
     language = build_report.get("language_tables")
     if language:
         original = int(language["original"], 16)
@@ -656,7 +665,8 @@ def check_catalog(path: Path, generated: dict, dat: Path) -> None:
 
 
 def build(dat: Path, components: Path | None, catalog_path: Path | None, words: Path,
-          out: Path, pack: bool, *, progress: Progress | None = None) -> dict:
+          out: Path, pack: bool, *, progress: Progress | None = None,
+          bank1_version: str | None = None) -> dict:
     progress = progress or Progress()
     progress.stage(f"解包原厂固件 {dat.name}")
     raw = core.read_source(dat)
@@ -731,6 +741,20 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     written = ov_written + written
     skipped = ov_skipped + skipped
 
+    base_bank1 = stock["header_versions"][update_tool.BANK1_FIELD]
+    bank1_changed = (patched_c4[update_tool.BANK1_START:update_tool.BANK1_END]
+                     != component4[update_tool.BANK1_START:update_tool.BANK1_END])
+    target_bank1 = update_tool.resolve_bank1_version(base_bank1, bank1_version, bank1_changed)
+    if target_bank1 != base_bank1 or bank1_version is not None:
+        [patched_c1_bytes, _, _, patched_c4], _ = update_tool.with_bank1_version(
+            [bytes(patched_c1), images["component2.bin"], images["component3.bin"], patched_c4],
+            stock["header_versions"], version=target_bank1)
+        patched_c1 = bytearray(patched_c1_bytes)
+        progress.line(f"  Bank 1 版本号：{base_bank1} -> {target_bank1}"
+                      + ("（显式指定）" if bank1_version is not None else "（自动递增）"))
+    if bank1_changed and target_bank1 == base_bank1:
+        progress.line(f"  警告：Bank 1 内容已变更但版本号仍为 {target_bank1}，同版本升级可能跳过写入")
+
     out.mkdir(parents=True, exist_ok=True)
     (out / "component1.patched.bin").write_bytes(bytes(patched_c1))
     (out / "component4.patched.bin").write_bytes(patched_c4)
@@ -773,6 +797,12 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
             "before": hashlib.sha256(component4).hexdigest(),
             "after": hashlib.sha256(patched_c4).hexdigest()},
         "changed_bitmap_ids": changed_images,
+        "bank1_version": {
+            "before": base_bank1,
+            "after": target_bank1,
+            "explicit": bank1_version is not None,
+            "changed": bank1_changed,
+        },
         "english_branch_untouched": english_untouched,
         "language_tables": language,
         "written_entries": written,
@@ -798,10 +828,11 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
 
     if pack:
         progress.stage("装包并回读 DAT")
-        dat_out = out / f"{dat.stem}-zh.dat"
+        dat_out = out / f"{dat.stem}ZH.DAT"
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/id52.py"), "pack", "--base", str(dat),
              "--src", str(pack_input), "--out", str(dat_out), "--prefer", "bin",
+             *(["--bank1-version", target_bank1] if target_bank1 != base_bank1 else []),
              *(["--progress"] if progress.enabled else [])],
             stdout=subprocess.PIPE, stderr=None if progress.enabled else subprocess.PIPE, text=True)
         report["pack"] = {"command": result.args, "returncode": result.returncode,
@@ -825,6 +856,11 @@ def print_summary(report: dict) -> None:
     print(f"汉字     : {report['hanzi']['count']} 个")
     print(f"字形字节 : {report['glyphs']['bytes_added']:,} B "
           f"(0x{int(report['glyphs']['alloc_base'], 16):x} 起)")
+    if bank1_info := report.get("bank1_version"):
+        mode = "显式指定" if bank1_info["explicit"] else ("自动递增" if bank1_info["after"] != bank1_info["before"] else "未变更")
+        print(f"Bank 1   : {bank1_info['before']} -> {bank1_info['after']}（{mode}）")
+        if bank1_info["changed"] and bank1_info["after"] == bank1_info["before"]:
+            print("警告     : Bank 1 内容已变更但版本号未提高，同版本升级时可能跳过写入")
     if report["skipped_entries"]:
         print("\n跳过明细：")
         for entry in report["skipped_entries"]:
@@ -844,6 +880,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog", type=Path, help="使用已有的原厂文案清单")
     parser.add_argument("--words", type=Path, default=Path("wordlists/zh_cn_menu.json"))
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--bank1-version", help="显式指定 Bank 1 版本号（ASCII，最多 8 字符；默认在原厂版本上自动递增）")
     parser.add_argument("--no-pack", action="store_true", help="只生成组件，不装包")
     parser.add_argument("--verify", action="store_true", help="构建后回读校验")
     parser.add_argument("--no-progress", action="store_true", help="关闭进度输出，保留构建摘要")
@@ -853,7 +890,8 @@ def main(argv: list[str] | None = None) -> int:
     check: dict | None = None
     try:
         report = build(args.dat, args.components, args.catalog, args.words,
-                       args.out, not args.no_pack, progress=progress)
+                       args.out, not args.no_pack, progress=progress,
+                       bank1_version=args.bank1_version)
         if args.verify:
             progress.stage(f"校验 {report['written']:,} 条译文、字形与宽度")
             check = verify(args.out)

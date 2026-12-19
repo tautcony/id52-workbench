@@ -532,7 +532,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 
 构建进度写入标准错误，摘要写入标准输出。终端按字形数量和组件压缩字节数刷新进度条，重定向时按约 25% 的间隔记录。加 `--no-progress` 可关闭进度，保留摘要及错误信息。
 
-汉化包在原固件文件名的扩展名前加 `-zh`，例如 `firmware.dat` 生成 `firmware-zh.dat`。构建产物默认输出至 `build/zh/`：
+汉化包在原固件文件名的扩展名前加 `-ZH`，例如 `firmware.dat` 生成 `firmwareZH.DAT`。构建产物默认输出至 `build/zh/`：
 
 | 产物路径 | 说明 |
 |---|---|
@@ -547,7 +547,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 | `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
 | `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
 | `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
-| `menu/firmware-zh.dat` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
+|| `menu/firmwareZH.DAT` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
 
 ### 9.1 全量包的 Display 首屏预览
 

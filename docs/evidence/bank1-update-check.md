@@ -6,7 +6,7 @@
 
 ```sh
 uv run --locked id52 update check \
-  --candidate build/zh/menu/52E127-zh.dat \
+  --candidate build/zh/menu/52E127ZH.DAT \
   --resources build/zh/menu/component4.patched.bin \
   --glyph-map build/zh/menu/glyphs.json \
   --prototype-glyph-map build/zh/menu/glyphs.json \
