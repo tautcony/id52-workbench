@@ -524,7 +524,30 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 
 ## 9. 离线汉化与验证
 
-全量构建（`uv run --locked id52 build --verify`）与虚拟机启动命令见 [README](../README.md)。`uv run --locked id52 catalog` 可从原厂 DAT 重新生成文案与地址清单；译文保存在 [zh_cn_menu.json](../wordlists/zh_cn_menu.json)（`id52-zh-menu-v2`，按 `component1` 十六进制偏移索引）。
+构建和启动步骤见 [README](../README.md#固件汉化)。维护译文时请参阅[词表与字形注入](evidence/menu-catalog.md#3-词表)。
+
+### 构建产物
+
+构建流程会自动从原厂 1.27 固件提取文案清单并与 `wordlists/id52e_127_menu_catalog.json` 核对，随后按偏移写回中文译文、重绘全部译文汉字、重绘九宫格主菜单标签，并执行回读测宽校验。
+
+构建进度写入标准错误，摘要写入标准输出。终端按字形数量和组件压缩字节数刷新进度条，重定向时按约 25% 的间隔记录。加 `--no-progress` 可关闭进度，保留摘要及错误信息。
+
+汉化包在原固件文件名的扩展名前加 `-zh`，例如 `firmware.dat` 生成 `firmware-zh.dat`。构建产物默认输出至 `build/zh/`：
+
+| 产物路径 | 说明 |
+|---|---|
+| `menu_catalog.json` | 当次构建提取的原厂文案与偏移清单 |
+| `menu/component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
+| `menu/menu_tiles.png` | 九宫格位图核对图，含两种主题和选中状态 |
+| `menu/bitmaps/index.html` | 全部位图左右对照，可搜索、放大和筛选改动 |
+| `menu/bitmaps/changes.png` | 本次变更的全部位图，左原厂、右汉化 |
+| `menu/bitmaps/{before,after}/` | 两套同版式总览及 `images/000.png` 至 `images/841.png` 原尺寸单图 |
+| `menu/bitmap_labels.png` | 写入目标和 FM 收音机位图，左原图、右构建结果 |
+| `menu/component4.patched.bin` | 写入字形与位图后的外部资源镜像 |
+| `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
+| `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
+| `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
+| `menu/firmware-zh.dat` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
 
 ### 9.1 全量包的 Display 首屏预览
 
@@ -539,6 +562,10 @@ uv run --locked id52 preview render-real \
 
 预览从改后的槽位读取实际字节；[zh_cn_display.json](../wordlists/zh_cn_display.json) 提供 Display 首屏的槽位定位与译文复核基准，全量写回结果以 `build/zh/menu/wordlist.md` 为准。
 
+运行 `uv run --locked id52 preview` 可生成并打开三语对照图，加 `--no-open` 仅生成图片。运行 `uv run --locked id52 preview verify` 可完成单页验证、打包与测试。该流程需要 Ghidra RX 处理器模块、JDK 21 和 `analyzeHeadless`（加入 `PATH` 或通过 `GHIDRA` 指定安装目录）。
+
+官方截图核对和字体匹配分别使用 `id52 screenshot check` 和 `id52 screenshot match-font`。[time_set_reference.json](../wordlists/time_set_reference.json) 提供 TIME SET 截图比对基准。
+
 ### 9.2 文本测宽与双后端渲染复核
 
 构建完成后，可单独复跑固件测宽与字形绘制校验（`--backend ghidra` 走可选分析环境 PCode，`--backend emu` 走内置 Python 虚拟机）：
@@ -549,6 +576,8 @@ uv run --locked id52 text render-glyphs --backend emu
 uv run --locked id52 text render-glyphs --backend ghidra
 uv run --locked id52 text render-lines
 ```
+
+模拟器输出大端帧 `build/p1_render/emu_text.bin`，Ghidra 输出小端参考帧 `build/p1_render/text.bin`。参考帧存在时，重新运行 `emu` 后端会自动转换字节序并比对结果。
 
 相关坐标与更新限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](evidence/display-coordinates.md) 与 [Bank 1 更新模拟](evidence/bank1-update-check.md)。
 
