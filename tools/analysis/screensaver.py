@@ -186,13 +186,16 @@ def install(code):
     code.finish()
 
 
-def install_logos(image):
+def load_plus():
     """Import the PLUS theme tables without changing the source DAT or target flash."""
     raw = Path("52PLUSE113.dat").read_bytes()
     if sha256(raw).hexdigest() != "6003a147bdc8fc95c595b34febfe57e8b36a5ea663e89ef9429e242f375060bc":
         raise ValueError("Expected unmodified 52PLUSE113.dat")
     components, _ = dat.unpack(raw)
-    rom, flash = components[0][1], components[3][1]
+    return components[0][1], components[3][1]
+
+
+def install_logos(image, rom, flash):
     assets = unpack_from(">I4xI4xI4xI4x", rom, 0x54330 - 0x8000)
     cursor = LOGOS + 64
     pointers = {}
@@ -212,13 +215,13 @@ def install_logos(image):
             pack_into(">HHI", image, LOGOS + (4 * theme + slot) * 8, w, h, pointers[addr])
 
 
-def patch(original):
+def patch(original, *, plus=None):
     if sha256(original).hexdigest() != ROM_HASH:
         raise ValueError("Expected factory 52E127 component1")
     image = bytearray(original)
     if image[TABLE:0x1A8000].strip(b"\xff"):
         raise ValueError("Injection area occupied")
-    install_logos(image)
+    install_logos(image, *(plus or load_plus()))
     image[0x51FF0:0x51FF4] = pack(">I", STATE + 16)
     # Index 311 clones Dim Timer, using the setting pointer as the record base.
     image[TABLE : TABLE + 311 * 68] = original[0x2AF58:0x301F4]
@@ -259,19 +262,21 @@ def patch(original):
     return dat.word_swap(rx)
 
 
-if __name__ == "__main__":
+def build_dat(path, transform):
     raw = Path("52E127.dat").read_bytes()
     if sha256(raw).hexdigest() != "e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce":
         raise ValueError("Expected unmodified 52E127.dat")
     components, report = dat.unpack(raw)
     images = [data for _, data in components]
-    images[0] = patch(images[0])
+    images[0] = transform(images[0])
     blocks = [raw[c["offset"] : c["offset"] + c["stored_size"]] for c in report["components"]]
     out = dat.pack(images, report["header_versions"], preserved=[None, *blocks[1:]])
     if [data for _, data in dat.unpack(out)[0]] != images:
         raise ValueError("DAT readback mismatch")
-    dest = PROBES / "127/screensaver"
-    dest.mkdir(parents=True, exist_ok=True)
-    path = dest / "screensaver.dat"
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(out)
     print(f"{path}  SHA-256 {sha256(out).hexdigest()}")
+
+
+if __name__ == "__main__":
+    build_dat(PROBES / "127/screensaver/screensaver.dat", patch)
