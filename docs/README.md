@@ -27,6 +27,8 @@
 - [ID-50 1.05](evidence/id50-dat.md) — 两段 DAT 解码与兼容边界
 - [ID-50 与 ID-52 语音音频格式与汉化分析](evidence/speech-audio.md) — ID-50（AMBE-2400）与 ID-52（Bank 2 IMA ADPCM）编码格式、512 项词表、首尾底噪取证与语音替换可行性
 - [DAT 尾部 RSA 签名](evidence/dat-signatures.md) — ID-52 PLUS 与 ID-50 末尾签名布局、公钥和覆盖范围
+- [ID-52E PLUS 1.13 屏保与频谱模式静态证据](evidence/plus-screensaver-memoryscope.md) — `Screen Saver`、`Scope Mode (VFO/CALL)`、`Memory Scope` 的菜单表、设置 ID、分发代码与未决项
+- [ID-52E 1.27 Screen Saver 模拟器实验](evidence/screensaver-127.md) — 补丁构建、菜单索引、计时和画面复现
 - [rx-decode-audit.md](evidence/rx-decode-audit.md) — RX 指令解码器对照校验（以 `rx-elf-objdump` 为基准）
 - [rtos-task-model.md](evidence/rtos-task-model.md) — 1.27 固件 RTOS 任务模型与调度逆向记录
 
