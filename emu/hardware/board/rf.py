@@ -1,10 +1,11 @@
-"""Synthetic RF environment driven by the Sub-CPU (IC2) LMX2571 PLL register bus."""
+"""Synthetic RF environment driven by Sub-CPU frames or direct PLL writes."""
 
 from __future__ import annotations
 
 import struct
 from dataclasses import asdict, dataclass
 
+from emu.hardware.board.pll_id50 import Id50Pll
 from emu.hardware.onchip.gpio import PORTC
 
 # Official ID-52A/ID-52E Service Manual (MAIN 9-4 & LOGIC 9-7):
@@ -57,6 +58,7 @@ class RadioEnvironment:
         self.changed = [0, 0]
         self.supported = False
         self._subcpu = None
+        self.pll = None
 
     def connect(self, session):
         self._ticks = lambda: session.ticks
@@ -66,13 +68,16 @@ class RadioEnvironment:
         self.gpio = session.gpio
         self.tuned = [0, 0]
         subcpu = getattr(session, "subcpu", None)
-        self.supported = session.model.name == "ID-52" and subcpu is not None
-        if self.supported:
-            if self._subcpu is not subcpu:
-                subcpu.watch_tx_range(SUBCPU_PLL_OFFSET, SUBCPU_PLL_LENGTH, self._on_pll_regs)
-                self._subcpu = subcpu
-        else:
-            self._subcpu = None
+        direct = session.model.name == "ID-50"
+        self.supported = direct or (session.model.name in ("ID-52", "ID-52 PLUS") and subcpu is not None)
+        if direct:
+            if self.pll is None or self.pll.gpio is not self.gpio:
+                self.pll = Id50Pll(self.gpio, self._tune)
+            else:
+                self.pll.reset()
+        elif self.supported and self._subcpu is not subcpu:
+            subcpu.watch_tx_range(SUBCPU_PLL_OFFSET, SUBCPU_PLL_LENGTH, self._on_pll_regs)
+            self._subcpu = subcpu
         self.refresh()
 
     def _on_pll_regs(self, regs: bytes) -> None:
@@ -81,17 +86,20 @@ class RadioEnvironment:
                 hz = 0
             else:
                 hz = struct.unpack_from(">I", regs, _BAND_FREQ_OFF[band])[0]
-            if self.tuned[band] != hz:
-                now = self._ticks()
-                interval = now - self.changed[band]
-                if hz and self.tuned[band] and 0 < interval <= SCAN_INTERVAL:
-                    self.steps[band] = min(3, self.steps[band] + 1)
-                else:
-                    self.steps[band] = 0
-                self.changed[band] = now
-                self.tuned[band] = hz
-                if self.signals:
-                    self.sample(band)
+            self._tune(band, hz)
+
+    def _tune(self, band, hz):
+        if self.tuned[band] != hz:
+            now = self._ticks()
+            interval = now - self.changed[band]
+            if hz and self.tuned[band] and 0 < interval <= SCAN_INTERVAL:
+                self.steps[band] = min(3, self.steps[band] + 1)
+            else:
+                self.steps[band] = 0
+            self.changed[band] = now
+            self.tuned[band] = hz
+            if self.signals:
+                self.sample(band)
 
     def _strength_at(self, hz: int) -> int:
         if not hz:
@@ -103,7 +111,7 @@ class RadioEnvironment:
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("signals 须为信号列表")
         if rows and not self.supported:
-            raise ValueError("当前机型不支持 Sub-CPU PLL 射频仿真")
+            raise ValueError("当前机型不支持 PLL 射频仿真")
         try:
             self.signals = [Signal(**row) for row in rows]
         except TypeError as exc:
@@ -121,7 +129,7 @@ class RadioEnvironment:
         return dict(
             activity=[self.activity(i) for i in range(2)],
             supported=self.supported,
-            source="Sub-CPU · LMX2571" if self.supported else None,
+            source="RX64M · LMX2571" if self.pll else "Sub-CPU · LMX2571" if self.supported else None,
             tuned_hz=self.tuned.copy(),
             signals=[asdict(signal) for signal in self.signals],
         )
@@ -145,8 +153,8 @@ class RadioEnvironment:
         hz = self.tuned[band]
         level = self._strength_at(hz)
         # ANOISE (PORTC.0) / BNOISE (PORTC.1): 0 = squelch open (S-meter + BUSY LED), 1 = closed.
-        # Scope dwells are ~25 ticks. RSSI responds immediately, squelch needs a longer dwell.
-        deadline = self.changed[band] + SQUELCH_TICKS
+        # J1.05 gates scope samples on ANOISE/BNOISE even during a single dwell.
+        deadline = self.changed[band] + (0 if self.pll else SQUELCH_TICKS)
         ready = level and self._ticks() >= deadline
         self.pending[band] = deadline if level and not ready else None
         self.gpio.set_external_input(PORTC, band, 0 if ready else 1)

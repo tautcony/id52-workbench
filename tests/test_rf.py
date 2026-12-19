@@ -8,8 +8,8 @@ import unittest
 from emu.hardware.board.rf import SUBCPU_PLL_OFFSET, RadioEnvironment, Signal
 from emu.hardware.board.subcpu import SubCpuDevice, encode_frame
 from emu.hardware.onchip.adc import S12AdController
-from emu.hardware.onchip.gpio import PORTC, GpioController
-from emu.runtime.models import ID50_MODEL, ID52_MODEL
+from emu.hardware.onchip.gpio import PORT7, PORTA, PORTC, GpioController
+from emu.runtime.models import ID50_MODEL, ID52_MODEL, ID52_PLUS_MODEL
 from emu.runtime.monitor import configure
 
 
@@ -50,7 +50,7 @@ class RadioEnvironmentTest(unittest.TestCase):
 
     def test_unsupported_model_or_missing_subcpu(self) -> None:
         for session in (
-            _FakeSession(model=ID50_MODEL),
+            _FakeSession(model=ID52_PLUS_MODEL, with_subcpu=False),
             _FakeSession(model=ID52_MODEL, with_subcpu=False),
         ):
             self.assertFalse(session.rf.supported)
@@ -60,6 +60,76 @@ class RadioEnvironmentTest(unittest.TestCase):
             # Clearing with an empty list is allowed even when unsupported.
             session.rf.configure([])
             self.assertEqual(session.rf.signals, [])
+
+    def test_plus_uses_subcpu(self):
+        session = _FakeSession(model=ID52_PLUS_MODEL)
+        session.send_subcpu_tx(8, struct.pack(">II", 145000000, 433000000))
+        self.assertEqual(session.rf.tuned, [145000000, 433000000])
+        self.assertTrue(session.rf.supported)
+
+    def test_id50_serial_pll(self):
+        session = _FakeSession(model=ID50_MODEL)
+        gpio = session.gpio
+        gpio._write_byte(PORTA, 0x8F)
+        session.rf.configure([dict(frequency_hz=145000000, bandwidth_hz=4000, strength=100)])
+
+        def write(band, word, count=24):
+            def pins(value):
+                gpio._write_byte(0x20 + PORTA, value)
+
+            select = 12 ^ (4 << band)
+            pins(12)
+            pins(select)
+            for bit in reversed(range(count)):
+                data = select | ((word >> bit) & 1)
+                pins(data)
+                pins(data | 2)
+            pins(12)
+
+        for band, divider, num, high in ((0, 0x8A21, 0xAAAB, 0xFF26), (1, 0x8521, 0x1C72, 0xFF46)):
+            for word in (0x150101, 0x160000 | divider, 0x143015, 0x13FFFF, 0x120000 | num, 0x110000 | high):
+                write(band, word)
+            self.assertEqual(session.rf.tuned[band], 0)
+            write(band, 0x43)
+        self.assertEqual(session.rf.tuned, [145000000, 433000000])
+        self.assertEqual(session.adc.get_channel(0, 6), 328)
+        self.assertEqual(session.adc.get_channel(0, 7), 0)
+        write(0, 0x1043, 16)
+        self.assertEqual(session.rf.tuned[0], 145000000)
+        write(0, 0x1043)
+        self.assertEqual(session.rf.tuned, [0, 433000000])
+        write(0, 0x43)
+        self.assertEqual(session.rf.tuned[0], 145000000)
+
+        # Preserve the selected crystal and uncommitted F2 registers across restore.
+        pll = session.rf.pll
+        gpio._write_byte(PORTC, 0x60)
+        gpio._write_byte(PORT7, 0x14)
+        for bit in reversed(range(24)):
+            data = ((0x61182A >> bit) & 1) << 6
+            gpio._write_byte(0x20 + PORTC, data)
+            gpio._write_byte(0x20 + PORTC, data | 0x20)
+        gpio._write_byte(0x20 + PORT7, 0x10)
+        for word in (0x168B61, 0x143017, 0x12E451, 0x11FF26):
+            write(0, word)
+        saved = pll.snapshot()
+        pll.reset()
+        pll.restore(saved)
+        write(0, 0x43)
+        self.assertEqual(session.rf.tuned, [127000000, 433000000])
+        pll.switches[0] = 0x29
+        for word in (0x168721, 0x143014, 0x1238E3, 0x11FFC7, 0x43):
+            write(0, word)
+        self.assertEqual(session.rf.tuned[0], 400000000)
+
+        for bit in reversed(range(8)):
+            data = 12 | ((0xAC >> bit) & 1)
+            gpio._write_byte(0x20 + PORTA, data)
+            gpio._write_byte(0x20 + PORTA, data | 2)
+        gpio._write_byte(0x20 + PORTA, 0x8C)
+        for word in (0x168561, 0x143016, 0x12EA09, 0x11FF1F, 0x43):
+            write(1, word)
+        self.assertEqual(session.rf.tuned, [400000000, 438000000])
 
     def test_bandwidth_overlap_strength_incremental_write_and_powerdown(self) -> None:
         session = _FakeSession()

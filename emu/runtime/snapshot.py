@@ -303,7 +303,10 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
         },
         "gps": None if session.gps is None else session.gps.snapshot(),
         "bluetooth": None if session.bluetooth is None else session.bluetooth.snapshot(),
-        "rf": dict(session.rf.state(), changed_ticks=session.rf.changed.copy(), scan_steps=session.rf.steps.copy()),
+        "rf": dict(
+            session.rf.state(), changed_ticks=session.rf.changed.copy(), scan_steps=session.rf.steps.copy(),
+            pll=session.rf.pll.snapshot() if session.rf.pll else None,
+        ),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
@@ -760,6 +763,11 @@ def apply_snapshot(
     adc._channels = [[int(v) for v in unit] for unit in adc_d["channels"]]
     rf = manifest.get("rf", {})
     session.rf.connect(session)
+    if session.rf.pll and rf.get("pll") is not None:
+        try:
+            session.rf.pll.restore(rf["pll"])
+        except ValueError as exc:
+            raise SnapshotError(str(exc)) from exc
     tuned = rf.get("tuned_hz", [0, 0])
     if not isinstance(tuned, list) or len(tuned) != 2 or any(type(f) is not int or not 0 <= f <= 0xFFFFFFFF for f in tuned):
         raise SnapshotError("无效的接收频率")

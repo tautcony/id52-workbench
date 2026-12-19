@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from emu.hardware.board.gps import SCI2_BASE, SCI2_RXI
-from emu.hardware.onchip.gpio import PORT6, PORTB, PORTG
+from emu.hardware.onchip.gpio import PORT6, PORTA, PORTB, PORTG
 from emu.runtime import monitor, snapshot
 from emu.runtime.session import EmuSession
 from tools._id52.runtime import create_directory
@@ -22,6 +22,23 @@ def board(model):
 
 
 class BoardTopologyTests(unittest.TestCase):
+    def test_id50_snapshot_mid_pll_transfer(self):
+        s = board("ID-50")
+        gpio = s.gpio
+        gpio._write_byte(PORTA, 0x0F)
+        gpio._write_byte(0x20 + PORTA, 12)
+        gpio._write_byte(0x20 + PORTA, 8)
+        for bit in reversed(range(24)):
+            data = 8 | ((0x168A21 >> bit) & 1)
+            gpio._write_byte(0x20 + PORTA, data)
+            gpio._write_byte(0x20 + PORTA, data | 2)
+            if bit == 11:
+                saved = s.save_snapshot()
+                gpio._write_byte(0x20 + PORTA, 12)
+                s.load_snapshot(saved)
+        gpio._write_byte(0x20 + PORTA, 12)
+        self.assertEqual(s.rf.pll.regs[0][-1], 0x8A21)
+
     def test_shared_gps_sci2_and_snapshot(self):
         for model in ("ID-50", "ID-52"):
             with self.subTest(model=model):
@@ -171,6 +188,7 @@ class BoardTopologyTests(unittest.TestCase):
             s.utc_epoch = datetime(2026, 12, 18, 3, 34, 50, tzinfo=timezone.utc)
             s.rtc.start = datetime(2026, 12, 18, 12, 34, 50)
             s._advance_ticks(6500)
+            self.assertEqual(s.rf.tuned, [145_000_000, 433_000_000])
             self.assertFalse(s.busy_led_on())
             self.assertFalse(s.tx_led_on())
             self.assertEqual(s.mem.ram_low[0xE9EC:0xE9EE], b"\x01\x0c")
