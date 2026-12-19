@@ -238,6 +238,7 @@ class ChipStorageTests(unittest.TestCase):
             s = EmuSession(_make_rom(), b"", sd_image=bytearray(512 * 1024))
         s.eeprom_dev.reads = 123
         s.eeprom_dev.writes = 45
+        assert s.sdhi.card is not None
         s.sdhi.card.reads = 1024
         s.sdhi.card.writes = 512
         snap = s.save_snapshot()
@@ -246,6 +247,7 @@ class ChipStorageTests(unittest.TestCase):
         self.assertEqual((rows["eeprom"]["read"], rows["eeprom"]["written"]), (123, 45))
         self.assertEqual((rows["sd"]["read"], rows["sd"]["written"]), (1024, 512))
         s.eeprom_dev.reads = s.eeprom_dev.writes = 0
+        assert s.sdhi.card is not None
         s.sdhi.card.reads = s.sdhi.card.writes = 0
         s.load_snapshot(snap)
         rows = {r["id"]: r for r in storage_map(s)}

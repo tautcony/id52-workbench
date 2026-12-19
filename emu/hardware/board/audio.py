@@ -9,10 +9,10 @@ running without a DMA feed.  The host receives 16-bit stereo PCM.
 
 from __future__ import annotations
 
-from collections import deque
-from collections.abc import Sequence
 import math
 import struct
+from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from emu.core.memory import MemoryBus

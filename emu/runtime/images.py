@@ -1,7 +1,7 @@
 """Fixed ID-52 runtime directory and optional read-only firmware overlays."""
 
-from dataclasses import dataclass, field
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from emu.core import nor

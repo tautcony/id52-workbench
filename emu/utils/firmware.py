@@ -3,7 +3,6 @@
 import re
 from typing import Any
 
-
 _HEADER_OFFSETS = (0, 0x8000)
 _MODEL_PREFIXES = (b"DX3867 ", b"DX4389 ")
 

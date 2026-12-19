@@ -18,7 +18,7 @@ from emu import HookManager, MemoryBus, RxCpu
 from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from emu.core.memory import MemoryErrorTrap
 from emu.core.storage import Mounts
-from emu.hardware.board.keypad import KS1_BIT
+from emu.hardware.board.keypad import KS1_BIT, KeypadMatrix
 from emu.hardware.board.rtc import CalendarClock
 from emu.runtime.images import DeviceImages
 from emu.runtime.session import EmuSession
@@ -1340,6 +1340,8 @@ class MessageTimerTests(unittest.TestCase):
     def test_scheduled_input_reaches_peripherals_without_writing_guest_state(self):
         self.session.schedule_encoder({"encoder": "VOL", "delta": 1})
         self.session._advance_ticks(1)
+        assert self.session.subcpu is not None
+        assert self.session.keypad is not None
         self.assertEqual(self.session.subcpu.encoders[1], 1)
         self.assertGreaterEqual(len(self.session.subcpu._rx_queue), 1)
         self.mem.write_u8(0x4BE0C, 1)
@@ -1358,6 +1360,7 @@ class MessageTimerTests(unittest.TestCase):
         self.session._advance_ticks(1)
         self.assertEqual(self.mem.read_u16(0x44FD8), 0)
         self.assertEqual(self.mem.read_u32(0x3F4BC), 122)
+        assert self.session.keypad is not None
         self.assertIn("V_MHZ", self.session.keypad.pressed_keys)
 
     def test_confirmation_and_untimed_prompts_keep_key_handling(self):
@@ -1419,6 +1422,7 @@ class TickDeliveryTests(unittest.TestCase):
             if delivered in boundary_ticks:
                 with self.subTest(delivered=delivered):
                     self.assertEqual(session.icu.delivered[164], delivered)
+                    assert isinstance(session.keypad, KeypadMatrix)
                     self.assertEqual(session.keypad.active_columns(0xFFFF ^ KS1_BIT),
                                      0xFF)
 

@@ -539,6 +539,7 @@ class SubCpuHandshakeExitTests(unittest.TestCase):
         max_chunks: int = 50,
     ) -> tuple[EmuSession, SubCpuHandshakeFixture, dict[str, int]]:
         session = EmuSession(self.rom, self.ext)
+        assert session.subcpu is not None
         session.subcpu.connected = False
         fixture = SubCpuHandshakeFixture(session, ack_on_req=ack_on_req)
         result: dict[str, int] = {}

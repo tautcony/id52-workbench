@@ -4,7 +4,6 @@ from pathlib import Path
 
 from tools._id52 import dat
 
-
 EXPECTED = (
     "f2ca42604bc6d54084fada880d31cd4e1101fe4fa1a406cec8fcc868535b28c9",
     "bca847efb22a61acd71ce796e1f3e4ddae015e1b164e08f1cd54fb6878074a0f",
