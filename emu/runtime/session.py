@@ -19,6 +19,7 @@ from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus, MemoryErrorTrap
 from emu.core.storage import PARTS, Mounts
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
+from emu.hardware.board.bluetooth import SUBCPU_BT_CTRL_OFFSET, BluetoothSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES
@@ -256,6 +257,11 @@ class EmuSession:
             self.gps.install(self.mem, self.icu)
         else:
             self.gps = None
+        if self.model.has_bluetooth:
+            self.bluetooth = BluetoothSerial()
+            self.bluetooth.install(self.mem, self.icu)
+        else:
+            self.bluetooth = None
         self.sdhi = SdhiController(
             None if self.sd_image is None else SdCard(self.sd_image, path=self._sd_path)
         )
@@ -266,6 +272,8 @@ class EmuSession:
             sub_code = self.chips.get("sub-code")
             self.subcpu = SubCpuDevice(firmware=sub_code.data if sub_code else None)
             self.subcpu.install(self.gpio)
+            if self.bluetooth is not None:
+                self.subcpu.watch_tx_byte(SUBCPU_BT_CTRL_OFFSET, self.bluetooth.on_subcpu_ctrl)
         else:
             self.subcpu = None
         self.power = self.model.connect_power(self.gpio, self.adc, self.subcpu)
@@ -612,6 +620,8 @@ class EmuSession:
                 self.sdhi.tick()
                 if self.gps is not None:
                     self.gps.tick()
+                if self.bluetooth is not None:
+                    self.bluetooth.tick()
                 self.dsp.tick()
                 self.audio.tick()
             if self.status.startswith("trap") or self.status == "breakpoint":
@@ -732,7 +742,7 @@ class EmuSession:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
-            elif kind in ("power", "gpio", "rtc", "adc", "gps"):
+            elif kind in ("power", "gpio", "rtc", "adc", "gps", "bluetooth"):
                 monitor.configure(self, payload)
                 self.seq += 1
             elif kind == "tick":
@@ -790,6 +800,7 @@ class EmuSession:
             }
             snapshot["dsp"] = self.dsp.diagnostics()
             snapshot["gps"] = None if self.gps is None else self.gps.diagnostics()
+            snapshot["bluetooth"] = None if self.bluetooth is None else self.bluetooth.diagnostics()
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
