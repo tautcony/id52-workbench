@@ -7,7 +7,7 @@ from pathlib import Path
 
 from emu.core.memory import MemoryBus
 from emu.hardware.board.dsp import DSP_VERSION_OFFSET_BACKUP, DSP_VERSION_OFFSET_PRIMARY, extract_dsp_version
-from emu.hardware.board.keypad import (
+from emu.hardware.board.keypad_id52 import (
     PIN_CK,
     PIN_DATA,
     PIN_LIOSTB,

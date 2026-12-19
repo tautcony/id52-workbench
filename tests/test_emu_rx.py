@@ -18,7 +18,7 @@ from emu import HookManager, MemoryBus, RxCpu
 from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
 from emu.core.memory import MemoryErrorTrap
 from emu.core.storage import Mounts
-from emu.hardware.board.keypad import KS1_BIT, KeypadMatrix
+from emu.hardware.board.keypad_id52 import KS1_BIT, KeypadMatrix
 from emu.hardware.board.rtc import CalendarClock
 from emu.runtime.images import DeviceImages
 from emu.runtime.session import EmuSession
@@ -679,7 +679,7 @@ class TestRxEmuCore(unittest.TestCase):
             self.skipTest("Firmware 1.27 components required")
 
         rom, ext, dsp = (path.read_bytes() for path in paths)
-        with patch("emu.runtime.session.datetime") as clock:
+        with patch("emu.runtime.machine.datetime") as clock:
             clock.now.return_value = datetime(2025, 9, 9, 12)
             session = EmuSession(rom, ext, dsp_rom=dsp)
         session._advance_ticks(7000)
@@ -1319,7 +1319,7 @@ class DiagnosticsTests(unittest.TestCase):
         session.cpu.pc = 0xFFE96E45
         session.cpu.r[12] = 0x0008708A
         stderr = io.StringIO()
-        with redirect_stderr(stderr), patch("emu.runtime.session.STEPS_PER_TICK", 1):
+        with redirect_stderr(stderr), patch("emu.runtime.machine.STEPS_PER_TICK", 1):
             session._advance_ticks(STALL_TICKS)
         log = stderr.getvalue()
         self.assertIn("固件执行停滞", log)

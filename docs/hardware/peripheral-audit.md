@@ -1,6 +1,6 @@
 # 外设覆盖清单与 MMIO 审计
 
-以 [EmuSession._reset](../../emu/runtime/session.py) 的装配和 [MemoryBus](../../emu/core/memory.py) 的实际分派为准。表中区分已有行为和缺口。一个设备可占多个地址，多个板级设备也可共用 GPIO，不能用地址覆盖率估算整机完成度。
+以 [EmuMachine._reset](../../emu/runtime/machine.py) 的装配和 [MemoryBus](../../emu/core/memory.py) 的实际分派为准。表中区分已有行为和缺口。一个设备可占多个地址，多个板级设备也可共用 GPIO，不能用地址覆盖率估算整机完成度。
 
 ## 外设拓扑
 

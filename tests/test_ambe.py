@@ -5,6 +5,8 @@ from __future__ import annotations
 import struct
 import unittest
 
+import pymbelib
+
 from emu.core.memory import MemoryBus
 from emu.hardware.board.ambe import (
     AMBE_DATA_BITS,
@@ -62,6 +64,20 @@ class Ambe2400Tests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             unpack_id50_frame(b"\x00" * 5)
+
+    def test_id50_keeps_accumulated_phase_without_changing_upstream_defaults(self) -> None:
+        payload = bytes.fromhex("5397329f2f8e")
+        decoder = Ambe2400Decoder()
+        default = pymbelib.Ambe2400Decoder()
+        for _ in range(2):
+            decoder.decode_frame(payload)
+            default.decode_data(unpack_id50_frame(payload))
+            state = decoder._py.prev_mp_enhanced
+            self.assertEqual(state.PHIl[1], state.PSIl[1])
+            other = default.prev_mp_enhanced
+            self.assertNotEqual(other.PHIl[1], other.PSIl[1])
+            decoder.reset()
+            default.reset()
 
     def test_max_harmonics_boundary_does_not_overflow(self) -> None:
         # Regression: prev_mp.L == 56 (b0 == 120) must not overflow log2Ml[intk + 1].

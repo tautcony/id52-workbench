@@ -8,7 +8,7 @@
 
 两款机型共用相同的 **512 项语音词表逻辑划分**（`288 + 68 + 156`，每项 8 字节大端 `{uint32 ptr, uint16 byte_len, uint16 reserved=0}`），但**底层存储位置、压缩编码格式与解码主体完全不同**：
 
-1. **ID-50 使用 D-STAR AMBE-2400（DSP 硬件解码）**：无外部并行 NOR，全部 262 段词条以 **6 字节（48 bit）DVSI AMBE-2400** 帧（D-STAR 2400 bps 去 FEC 净荷，20 ms / 160 样本 @ 8 kHz）存放在片内 ROM（`0xFFFA9438..0xFFFB41F6`，43.4 KiB），播放时由主控经 SCI1 `0x12` 命令逐帧下发给 TI TMS320C5517 DSP 解码。模拟器已通过内置纯 Python 解码器 `emu/utils/pymbelib`（`emu/hardware/board/ambe.py`）接入 `DspProtocol → AudioSink` 实现实时发声。
+1. **ID-50 使用 D-STAR AMBE-2400（DSP 硬件解码）**：无外部并行 NOR，全部 262 段词条以 **6 字节（48 bit）DVSI AMBE-2400** 帧（D-STAR 2400 bps 去 FEC 净荷，20 ms / 160 样本 @ 8 kHz）存放在片内 ROM（`0xFFFA9438..0xFFFB41F6`，43.4 KiB），播放时由主控经 SCI1 `0x12` 命令逐帧下发给 TI TMS320C5517 DSP 解码。模拟器已通过 PyPI 上的纯 Python 解码器 [`pymbelib`](https://pypi.org/project/pymbelib/)（`emu/hardware/board/ambe.py`）接入 `DspProtocol → AudioSink` 实现实时发声。
 2. **ID-52 使用 4-bit IMA ADPCM（主控软件解码，并非 D-STAR/AMBE）**：具备 32 MiB 外部并行 NOR，全部 252 段词条（含 1 段 16 字节占位）以无容器头的裸 **4-bit IMA ADPCM（DVI ADPCM，8 kHz 单声道，4 bit/样本）** 存放在 `component4` Bank 2（`0x05F00000..0x05F8A5AE`，553.4 KiB）。播放时由 RX71M 主控在软件中完成解码（`0xFFE8F8A5 → 0xFFE8F8D8 → 0xFFE8F928`），先写入外部 PSRAM（`0x07000000`），再搬运至 4 KiB 环形缓冲 `0x0007E000` 经 `DMAC4 → SSI → IC25 (TLV320AIC3105)` 输出 8 kHz 16-bit PCM，全程不经过 DSP。
 3. **ID-52 语音首尾底噪成因已定位**：全量扫描 Bank 2 的 251 段有效词条证实，原厂录音素材本身在首尾留有未归零的交流底噪（开头中位数 20 ms / 90 分位 60 ms，结尾中位数 40 ms / 90 分位 90 ms、最长 410 ms，电平约 -41 ~ -60 dBFS），叠加 4-bit IMA ADPCM 步长衰减量化粒噪，并与词间固件填入的纯 `0x0000` 静音形成强烈反差，听感上类似实机静噪/功放开关时的模拟底噪。
 4. **语音汉化可行性对比**：
@@ -91,6 +91,14 @@ struct speech_entry {
 - **ROM 空间余量**：原始数据区 `0xFFFA9438..0xFFFB41F6` 共 **262 段、44,478 字节（43.4 KiB，7,413 帧 = 148.26 s）**；紧邻其后的 `0xFFFB41F6..0xFFFFE000` 有 **302,602 字节（295.5 KiB）连续 `0xFF`**，约为原库容量的 6.8 倍。
 
 ---
+
+### QUICK 播报的帧间相位连续性
+
+在仓库根目录运行 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_ambe_quality`。探针用原厂 `50J105.dat` 新建设备，启动 6500 ticks，按住 QUICK 1500 ticks，松开后再运行 6000 ticks。需要本地 Git 历史中的 `006d446` 和 `6bc610a`。等响度 WAV 位于 `build/probes/50J105/ambe-quality/`。
+
+同一组 8 个词、212 帧，固定 seed 52、uvquality 3。以词内 204 个帧边界上的相邻样本差分 RMS 除以这些帧内部的差分 RMS，旧内嵌 pymbelib 为 1.06，PyPI 0.2.0 默认为 1.55。ID-50 保留逐帧累积相位，关闭邻近谐波相位修正后为 1.00，与独立关闭相位修正的对照逐样本相同。此项测量不包含浏览器播放时序。
+
+解码器支持 `phase_correction=False` 时直接使用该选项。PyPI 0.2.0 的兼容路径只替换 ID-50 解码器内部的合成函数。最低依赖版本支持该参数后可移除兼容路径。
 
 ## 二、ID-52：4-bit IMA ADPCM 软件解码与外部 NOR Bank 2
 

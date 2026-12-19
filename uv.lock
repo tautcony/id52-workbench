@@ -317,6 +317,7 @@ source = { editable = "." }
 dependencies = [
     { name = "mcp" },
     { name = "pillow" },
+    { name = "pymbelib" },
     { name = "wsproto" },
 ]
 
@@ -330,6 +331,7 @@ dev = [
 requires-dist = [
     { name = "mcp", specifier = ">=1.12,<2" },
     { name = "pillow", specifier = "==12.3.0" },
+    { name = "pymbelib", specifier = ">=0.2.0,<0.3" },
     { name = "wsproto", specifier = ">=1.3.2" },
 ]
 
@@ -764,6 +766,15 @@ wheels = [
 [package.optional-dependencies]
 crypto = [
     { name = "cryptography" },
+]
+
+[[package]]
+name = "pymbelib"
+version = "0.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/bf/d1/e56c6547949eadd0d63d28d954193b53987400356dbb9354992e40e65c73/pymbelib-0.2.0.tar.gz", hash = "sha256:26fe0038bcc00db5b16e9526fd0770a2d137cf9519564652685ac0fcb150c6a6", size = 70220, upload-time = "2026-12-19T04:28:05.674Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/37/53/1cc98ade8ec4572f5ed1825f7839f5926155b1bf71877f68643e9229d11a/pymbelib-0.2.0-py3-none-any.whl", hash = "sha256:23e79306096ac9f97cb5321d296624167409ab2753862c4df3a57b44414442ee", size = 72857, upload-time = "2026-12-19T04:28:04.697Z" },
 ]
 
 [[package]]

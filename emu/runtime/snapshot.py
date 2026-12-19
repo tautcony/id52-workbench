@@ -16,7 +16,7 @@ from emu.core.storage import PARTS
 from emu.hardware.board import eeprom as eeprom_mod
 from emu.hardware.board import rtc as rtc_mod
 from emu.hardware.board.eeprom import EEPROM_SIZE
-from emu.runtime.session import EmuSession
+from emu.runtime.machine import EmuMachine
 
 SNAPSHOT_FORMAT = "id52-snapshot"
 SNAPSHOT_VERSION = 1
@@ -79,7 +79,7 @@ def _restore_dma(ch: Any, data: dict[str, Any]) -> None:
     ch.enabled = bool(data["enabled"])
 
 
-def build_manifest(session: EmuSession) -> dict[str, Any]:
+def build_manifest(session: EmuMachine) -> dict[str, Any]:
     """Capture all structured metadata and register/device state from *session*."""
     cpu = session.cpu
     system = session.system
@@ -441,7 +441,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
     }
 
 
-def save_snapshot_bytes(session: EmuSession) -> bytes:
+def save_snapshot_bytes(session: EmuMachine) -> bytes:
     """Serialize *session* into a compressed ZIP snapshot byte string."""
     with session.lock:
         manifest = build_manifest(session)
@@ -460,10 +460,14 @@ def save_snapshot_bytes(session: EmuSession) -> bytes:
         return buf.getvalue()
 
 
-def save_snapshot_file(session: EmuSession, path: Path | str) -> Path:
+def save_snapshot_file(session: EmuMachine, path: Path | str) -> Path:
     """Write a snapshot of *session* to *path* atomically via temp replacement."""
+    return write_snapshot_file(path, save_snapshot_bytes(session))
+
+
+def write_snapshot_file(path: Path | str, data: bytes) -> Path:
+    """Atomically replace the target with an already encoded archive."""
     target = Path(path)
-    data = save_snapshot_bytes(session)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.tmp")
     tmp.write_bytes(data)
@@ -471,7 +475,7 @@ def save_snapshot_file(session: EmuSession, path: Path | str) -> Path:
     return target
 
 
-def _verify_images(session: EmuSession, images: dict[str, Any], mutable: set[str]) -> None:
+def _verify_images(session: EmuMachine, images: dict[str, Any], mutable: set[str]) -> None:
     checks = (
         ("主控 ROM", session.rom, images.get("rom_size"), images.get("rom_sha256")),
         ("外部并行 NOR", session.ext_flash, images.get("ext_flash_size"), images.get("ext_flash_sha256")),
@@ -489,7 +493,7 @@ def _verify_images(session: EmuSession, images: dict[str, Any], mutable: set[str
 
 
 def apply_snapshot(
-    session: EmuSession,
+    session: EmuMachine,
     manifest: dict[str, Any],
     blobs: dict[str, bytes],
     *,
@@ -916,7 +920,7 @@ def apply_snapshot(
 
 
 def load_snapshot_bytes(
-    session: EmuSession,
+    session: EmuMachine,
     data: bytes,
     *,
     verify_rom: bool = True,
@@ -959,7 +963,7 @@ def load_snapshot_bytes(
 
 
 def load_snapshot_file(
-    session: EmuSession,
+    session: EmuMachine,
     path: Path | str,
     *,
     verify_rom: bool = True,
