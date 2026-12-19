@@ -29,6 +29,7 @@
 - [DAT 尾部 RSA 签名](evidence/dat-signatures.md) — ID-52 PLUS 与 ID-50 末尾签名布局、公钥和覆盖范围
 - [ID-52E PLUS 1.13 屏保与频谱模式静态证据](evidence/plus-screensaver-memoryscope.md) — `Screen Saver`、`Scope Mode (VFO/CALL)`、`Memory Scope` 的菜单表、设置 ID、分发代码与未决项
 - [ID-52E 1.27 Screen Saver 模拟器实验](evidence/screensaver-127.md) — 补丁构建、菜单索引、计时和画面复现
+- [ID-52E 1.27 Memory Scope 模拟器实验](evidence/memory-scope-127.md) — 分组信道、逐槽频率、QUICK 菜单与 VFO 对照
 - [rx-decode-audit.md](evidence/rx-decode-audit.md) — RX 指令解码器对照校验（以 `rx-elf-objdump` 为基准）
 - [rtos-task-model.md](evidence/rtos-task-model.md) — 1.27 固件 RTOS 任务模型与调度逆向记录
 
