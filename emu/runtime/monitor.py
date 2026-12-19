@@ -49,6 +49,14 @@ def configure(session, payload):
         if not fields or fields.keys() - allowed:
             raise ValueError("无效 GPS 参数")
         session.gps.configure(**fields)
+    elif kind == "bluetooth":
+        if session.bluetooth is None:
+            raise ValueError(f"{session.model.name} 无蓝牙设备")
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {"enabled", "version", "bd_addr", "device_name", "raw_frame", "civ"}
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效蓝牙参数")
+        session.bluetooth.configure(**fields)
     else:
         raise ValueError("未知硬件输入")
 
@@ -111,6 +119,7 @@ def telemetry(session):
             "bus4": sd_card.bus4,
         },
         "gps": None if session.gps is None else session.gps.diagnostics(),
+        "bluetooth": None if session.bluetooth is None else session.bluetooth.diagnostics(),
     }
 
 

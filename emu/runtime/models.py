@@ -29,6 +29,7 @@ class BoardModel:
     has_subcpu: bool = True
     has_parallel_nor: bool = True
     has_gps: bool = True
+    has_bluetooth: bool = False
     gpio_pulls: tuple[tuple[int, int, bool], ...] = ()
     lcd_kind: str = "st7796s"
     dsp_kind: str = "id52-sci1"
@@ -108,6 +109,7 @@ ID52_MODEL = BoardModel(
     has_subcpu=True,
     has_parallel_nor=True,
     has_gps=True,
+    has_bluetooth=True,
     gpio_pulls=((PORT3, 0xFF, True), (PORTC, 0x03, True), (PORTG, 0xEF, True)),
     lcd_kind="st7796s",
     dsp_kind="id52-sci1",
