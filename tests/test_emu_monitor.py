@@ -76,6 +76,28 @@ class MonitorTests(unittest.TestCase):
         self.assertAlmostEqual(stopped["run_ratio"], stopped["run_ticks"] / stopped["run_wall_ms"])
         self.assertEqual(self.request("action", type="tick", count=1)["ticks"], stopped["ticks"] + 1)
 
+    def test_universal_screen_state_without_firmware_identity(self):
+        from emu.runtime.screen import screen_state
+
+        view = screen_state(self.session)
+        self.assertEqual(view["kind"], "blank")
+        self.assertEqual(view["source"], "layout")
+        self.assertTrue(view["visible"])
+
+        # Draw a synthetic 3-row list with cursor on row 2 directly into LCD GRAM.
+        fb = bytearray(b"\xff\xff" * (320 * 280))
+        fb[39 * 640:40 * 640] = b"\x84\x10" * 320
+        for row in range(3):
+            y = 48 + 40 * row
+            fb[(y * 320 + 12) * 2:(y * 320 + 100) * 2] = b"\x00\x00" * 88
+        for y in range(80, 118):
+            fb[(y * 320) * 2:(y * 320 + 300) * 2] = b"\x00\x1f" * 300
+        view = screen_state(self.session, bytes(fb))
+        self.assertEqual(view["kind"], "list")
+        self.assertEqual(view["cursor"], 2)
+        self.assertEqual(len(view["items"]), 3)
+        self.assertEqual(view["selected"], {"label": None})
+
     def test_mcp_stdio(self):
         import sys
 
@@ -97,6 +119,8 @@ class MonitorTests(unittest.TestCase):
                     limit = await client.call_tool("set_realtime", {"enabled": False})
                     assert limit.structuredContent is not None
                     self.assertFalse(limit.structuredContent["realtime"])
+                    view = await client.call_tool("inspect_device", {"device": "screen"})
+                    self.assertEqual(view.structuredContent["screen"], self.session.state_dict()["devices"]["screen"])
                     image = await client.call_tool("screen", {})
                     assert isinstance(image.content[0], ImageContent)
                     self.assertEqual(base64.b64decode(image.content[0].data), self.session.frame_png())

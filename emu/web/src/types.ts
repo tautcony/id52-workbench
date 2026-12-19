@@ -52,7 +52,21 @@ export interface AdcUnitSpec {
   channels: number[]
 }
 interface Timer { running: boolean; counter: number; compare: number }
+interface ScreenItem { label: string | null }
 interface Devices {
+  screen?: {
+    kind: string
+    visible: boolean
+    source?: 'off' | 'layout' | 'layout+text'
+    title: string | null
+    page?: number
+    pages?: number
+    cursor: number | null
+    lines: string[]
+    items: ScreenItem[]
+    selected: ScreenItem | null
+    tuned_hz: number[]
+  }
   versions?: {
     firmware: string | null
     rx: string | null

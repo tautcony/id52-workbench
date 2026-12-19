@@ -34,6 +34,7 @@ from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.timers import TimerUnit
+from emu.runtime.display_text import DisplayText
 from emu.runtime.models import BoardModel, resolve_model
 from emu.utils.firmware import image_diagnostics
 from emu.utils.icf import EEPROM_SIZE
@@ -312,6 +313,7 @@ class EmuMachine:
         self._encoder_events: deque[tuple[int, int, int]] = deque()
 
         self.cpu = RxCpu(self.mem, self.hooks)
+        self.display_text = DisplayText(self)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.mem.current_tick = 0
         self.exec_wall_ms = 0.0
@@ -783,7 +785,7 @@ class EmuMachine:
             return {
                 "seq": self.seq,
                 "model": self.model.name,
-                "devices": monitor.telemetry(self),
+                "devices": monitor.telemetry(self, visible_fb),
                 "pc": f"{self.cpu.pc:08X}",
                 "sp": f"{self.cpu.r[0]:08X}",
                 "steps": self.cpu.steps,

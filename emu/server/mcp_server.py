@@ -34,7 +34,8 @@ def create_server(port: int) -> FastMCP:
 
     def action(kind: str, **fields: Any) -> dict[str, Any]:
         state = request_json("action", {"type": kind, **fields})
-        state.pop("devices", None)
+        devices = state.pop("devices", {})
+        state["screen"] = devices.get("screen")
         return state
 
     @server.tool()
@@ -43,9 +44,9 @@ def create_server(port: int) -> FastMCP:
         return Image(data=_request_raw("frame.png"), format="png")
 
     @server.tool()
-    def inspect_device(device: Literal["overview", "cpu", "irq", "timers", "gpio", "adc", "subcpu",
+    def inspect_device(device: Literal["overview", "screen", "cpu", "irq", "timers", "gpio", "adc", "subcpu",
                                        "lcd", "rtc", "power", "audio", "storage", "diagnostics"] = "overview") -> dict[str, Any]:
-        """Read live state. Subcpu lists valid keys. Diagnostics includes firmware and DSP integrity."""
+        """Read live state. Use screen for universal UI layout (kind, source, title, page, lines, items, 1-based cursor, selected, tuned_hz). Subcpu lists valid keys. Diagnostics includes firmware and DSP integrity."""
         if device == "diagnostics":
             return request_json("diagnostics")
         state = request_json("state")
@@ -56,6 +57,7 @@ def create_server(port: int) -> FastMCP:
             prefixes = {"power": ("battery_", "external_", "backlight_", "panel_", "power_"),
                         "audio": ("audio_",), "storage": ("eeprom_",)}
             return {k: v for k, v in state.items() if k == "ticks" or k.startswith(prefixes[device])}
+        state["screen"] = devices.get("screen")
         return state
 
     @server.tool()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import os
 import struct
+from collections.abc import Callable
 
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus
@@ -78,6 +79,7 @@ class RxCpu:
     ) -> None:
         self.mem = mem
         self.hooks = hooks or HookManager()
+        self.pushm_trace: dict[int, Callable[[int, int, int], None]] = {}
         if disabled_fast_paths is None:
             env = os.environ.get("ID52_EMU_DISABLED_FAST_PATHS", "").strip().lower()
             if env:
@@ -1079,6 +1081,8 @@ class RxCpu:
             self.pc = (pc + 2) & 0xFFFFFFFF
             return
         if op == 0x6E:  # PUSHM r_lo-r_hi
+            if pc in self.pushm_trace:
+                self.pushm_trace[pc](self.r[0], self.r[1], self.r[2])
             for reg in range(lo, hi - 1, -1):
                 self._push32(self.r[reg])
             self.pc = (pc + 2) & 0xFFFFFFFF
