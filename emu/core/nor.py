@@ -9,6 +9,7 @@ END = 0x1000000
 SECTOR = 0x20000
 UNLOCK = [(0xAAA, 0xAA), (0x554, 0x55)]
 ERASE = UNLOCK + [(0xAAA, 0x80)] + UNLOCK
+_ERASED_SECTOR = b"\xff" * SECTOR
 
 
 class ParallelNor:
@@ -18,7 +19,40 @@ class ParallelNor:
         self.path: Path | None = None
         self.programmed = 0
         self.erases = 0
-        self.pending: list[tuple[int, int]] = []
+        self._state = 0
+        self._sector = 0
+        self._count = 0
+        self._start = -1
+        self._expect = -1
+        self._buf = bytearray()
+
+    @property
+    def pending(self) -> list[tuple[int, int]]:
+        state = self._state
+        if state == 0:
+            return []
+        if state <= 5:
+            return list(ERASE[:state])
+        items = [*UNLOCK, (self._sector, 0x25)]
+        if state == 6:
+            return items
+        items.append((self._sector, self._count // 2 - 1))
+        buf = self._buf
+        start = self._start
+        for i in range(0, len(buf), 2):
+            items.append((start + i, (buf[i] << 8) | buf[i + 1]))
+        return items
+
+    @pending.setter
+    def pending(self, items: list[tuple[int, int]]) -> None:
+        self._state = 0
+        self._sector = 0
+        self._count = 0
+        self._start = -1
+        self._expect = -1
+        self._buf.clear()
+        for off, val in items:
+            self.write(off, val)
 
     def commit(self, offset: int, data: bytes) -> None:
         if not self.chip.commit(offset, data):
@@ -36,34 +70,72 @@ class ParallelNor:
                     f.write(data)
 
     def write(self, offset: int, value: int) -> None:
-        pending = self.pending
-        if len(pending) < 2 or (len(pending) in (3, 4) and pending[:3] == ERASE[:3]):
-            offset %= END
-        pending.append((offset, value))
-        if len(pending) == 3 and pending[2][0] % END == 0xAAA:
-            pending[2] = (0xAAA, value)
-        if pending == ERASE[: len(pending)]:
+        state = self._state
+        if state == 0:
+            if offset % END == 0xAAA and value == 0xAA:
+                self._state = 1
             return
-        if pending[:-1] == ERASE and offset % SECTOR == 0 and value == 0x30:
-            self.commit(offset, b"\xff" * SECTOR)
-        elif len(pending) >= 3 and pending[:2] == UNLOCK and pending[2][0] % SECTOR == 0 and pending[2][1] == 0x25:
-            if len(pending) == 3:
-                return
-            sector = pending[2][0]
-            addr, count = pending[3]
-            if addr == sector and count < 32:
-                if len(pending) < count + 6:
-                    return
-                start = pending[4][0]
-                end = start + 2 * (count + 1)
+        if state == 1:
+            self._state = 2 if (offset % END == 0x554 and value == 0x55) else 0
+            return
+        if state == 2:
+            if offset % END == 0xAAA and value == 0x80:
+                self._state = 3
+            elif offset % SECTOR == 0 and value == 0x25:
+                self._sector = offset
+                self._state = 6
+            else:
+                self._state = 0
+            return
+        if state == 3:
+            self._state = 4 if (offset % END == 0xAAA and value == 0xAA) else 0
+            return
+        if state == 4:
+            self._state = 5 if (offset % END == 0x554 and value == 0x55) else 0
+            return
+        if state == 5:
+            self._state = 0
+            if offset % SECTOR == 0 and value == 0x30:
+                self.commit(offset, _ERASED_SECTOR)
+            return
+        if state == 6:
+            if offset == self._sector and value < 32:
+                self._count = (value + 1) * 2
+                self._start = -1
+                self._expect = -1
+                self._buf.clear()
+                self._state = 7
+            else:
+                self._state = 0
+            return
+        if state == 7:
+            if self._start < 0:
                 if (
-                    offset == sector
-                    and value == 0x29
-                    and sector <= start
-                    and end <= sector + SECTOR
-                    and start % 2 == 0
-                    and all(a == start + 2 * i for i, (a, _) in enumerate(pending[4:-1]))
+                    offset < self._sector
+                    or offset + self._count > self._sector + SECTOR
+                    or (offset & 1)
                 ):
-                    data = b"".join(v.to_bytes(2, "big") for _, v in pending[4:-1])
-                    self.commit(start, bytes(a & b for a, b in zip(self.flash[start:end], data)))
-        pending.clear()
+                    self._state = 0
+                    return
+                self._start = offset
+                self._expect = offset
+            if offset != self._expect:
+                self._state = 0
+                return
+            buf = self._buf
+            buf.append((value >> 8) & 0xFF)
+            buf.append(value & 0xFF)
+            self._expect = offset + 2
+            if len(buf) == self._count:
+                self._state = 8
+            return
+        # state == 8: buffer program confirm
+        self._state = 0
+        if offset == self._sector and value == 0x29:
+            start = self._start
+            size = self._count
+            old = self.flash[start : start + size]
+            merged = (
+                int.from_bytes(old, "big") & int.from_bytes(self._buf, "big")
+            ).to_bytes(size, "big")
+            self.commit(start, merged)

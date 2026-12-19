@@ -1,9 +1,24 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { NButton, NInput, NSwitch, NText } from 'naive-ui'
 import { fmt, useConsole } from '../console'
 
 const { state, apply, notify } = useConsole()
+
+const statusLegend = computed(() => {
+  const bt = state.value?.devices.bluetooth
+  if (!bt) return ''
+  if (bt.powered && bt.reset_released) return '已上电就绪'
+  if (bt.powered) return '上电复位中'
+  return '已断电（固件未开启）'
+})
+
+const powerResetText = computed(() => {
+  const bt = state.value?.devices.bluetooth
+  if (!bt) return ''
+  if (bt.powered) return bt.reset_released ? '已上电 / 已释放' : '已上电 / 复位中'
+  return bt.reset_released ? '断电 / 已释放' : '已断电（未开启）'
+})
 
 const versionInput = ref('')
 const bdAddrInput = ref('')
@@ -67,7 +82,7 @@ function sendRawFrame() {
   <div class="control-heading">
     <h2>蓝牙模块 (SCI6 · HRM1016)</h2>
     <span v-if="state?.devices.bluetooth" class="legend">
-      {{ state.devices.bluetooth.powered && state.devices.bluetooth.reset_released ? '已上电就绪' : '未上电 / 复位中' }}
+      {{ statusLegend }}
     </span>
   </div>
 
@@ -140,8 +155,7 @@ function sendRawFrame() {
       <div>
         <dt>供电 / 复位</dt>
         <dd class="mono-val">
-          {{ state.devices.bluetooth.powered ? '已上电' : '断电' }} /
-          {{ state.devices.bluetooth.reset_released ? '已释放' : '复位中' }}
+          {{ powerResetText }}
         </dd>
       </div>
       <div>
