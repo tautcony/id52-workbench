@@ -40,3 +40,18 @@ MCP SDK 随项目安装。将 MCP 客户端的工作目录设为仓库根目录�
 ```
 
 用 `inspect_device("overview")` 检查运行状态，`set_realtime(true)` 开启限速，`control("run")` 运行。用 `inspect_device("subcpu")` 查询按键名，`press_key("MENU")` 和 `turn_encoder("DIAL", 1)` 排队输入。暂停时可用 `control("tick", 300)` 推进 300 ms 后用 `screen()` 取 PNG。用 `read_memory("0x403DC", 3)` 读取电池与 DC 采样。可写入的外设工具还有 `set_power`、`set_gpio`、`set_adc`、`set_rtc`。
+
+### 读取当前界面
+
+运行总览、HTTP `GET /api/state` 的 `devices.screen` 和 MCP `inspect_device("screen")` 共用同一份只读状态。MCP 返回 `ticks` 和 `screen`，也可从 `inspect_device("overview")` 或按键动作返回值中读取。输入排队后先推进仿真再采样。需要逐像素确认时使用 `screen()`。
+
+解析采用**通用优先、按能力叠加**的两层设计，不依赖指定固件版本或写死的 RAM/ROM 地址：
+
+- **第一层（通用硬件与画面布局，`source: "layout"`）**：适用于所有固件版本、补丁/汉化 ROM 以及全部已仿真机型（ID-52、ID-52 PLUS 320×280 彩色 ST7796S 与 ID-50 128×104 单色屏）。仅从显示可见性、硬件 PLL 调谐频率和 LCD 帧缓冲像素识别：
+  - `kind`：`off`、`blank`、`main`、`grid`、`list`、`popup`、`editor`、`detail`、`unknown`。
+  - `visible`：模拟器是否允许显示帧；`tuned_hz`：两路接收调谐值（来自硬件 PLL，不保证等同于屏幕数字）。
+  - `cursor` 与 `items`：通过高亮条/焦点框和可见行内容识别 1 基光标与条目槽位；九宫格/四宫格按从左到右、从上到下编号。
+- **第二层（通用文本捕获，`source: "layout+text"`）**：当 ROM 中唯一匹配标准 CC-RX 字形渲染循环（ID-52 1.22–1.27、汉化/补丁版、ID-52 PLUS 等）时自动挂载，无需固件版本号判断或私有 RAM 地址：
+  - `title`、`page`、`pages`、`items[].label`、`selected` 和 `lines` 均来自实际渲染的文字。
+  - 通过对比 LCD 帧缓冲中对应绘制区域的像素活性自动剔除已擦除的旧画面文本（如开机画面、关闭后的弹窗或翻页残留行）。
+  - 快照会保存当前已捕获的文字记录；位图图标和主屏大号数字不经过通用文字入口。

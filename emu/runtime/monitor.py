@@ -6,6 +6,7 @@ from datetime import datetime
 from emu.core.storage import PARTS
 from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.onchip.adc import NUM_CHANNELS
+from emu.runtime.screen import screen_state
 from emu.utils.firmware import firmware_identity
 
 
@@ -77,7 +78,7 @@ def read_memory(session, address, length):
     raise ValueError("读取范围必须完全位于 RAM 内")
 
 
-def telemetry(session):
+def telemetry(session, frame=None):
     cpu, icu, gpio = session.cpu, session.icu, session.gpio
     sub, timers = session.subcpu, session.timers
     nor = session.mem.nor
@@ -91,6 +92,7 @@ def telemetry(session):
         if raw_marker.startswith(b"DX3867 "):
             c1_bank1 = raw_marker[8:16].decode("ascii", "replace").strip() or None
     return {
+        "screen": screen_state(session, frame),
         "versions": {
             "firmware": rom_id[0] if rom_id else None,
             "rx": rom_id[1] if rom_id else None,

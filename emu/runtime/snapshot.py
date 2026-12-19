@@ -354,6 +354,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "slave_driving_low": bool(eeprom_dev._slave_driving_low),
         },
         "lcd": {
+            "text": session.display_text.snapshot(),
             "kind": session.model.lcd_kind,
             "generation": int(lcd.generation),
             "display_on": bool(lcd.display_on),
@@ -888,6 +889,7 @@ def apply_snapshot(
         lcd._in_ramwr = bool(lcd_d["in_ramwr"])
         lcd._ramwr_pixels = int(lcd_d["ramwr_pixels"])
         lcd._ramwr_expected = int(lcd_d["ramwr_expected"])
+    session.display_text.restore(lcd_d.get("text", [[], []]))
     lcd.total_frames = int(lcd_d["total_frames"])
     lcd.total_pixels = int(lcd_d["total_pixels"])
     lcd.command_count = int(lcd_d["command_count"])

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { NIcon, NText, NTooltip } from 'naive-ui'
 import { InformationCircleOutline } from '@vicons/ionicons5'
+import ScreenSummary from './ScreenSummary.vue'
 import { fmt } from '../console'
 import { useConsole } from '../console'
 
@@ -117,6 +118,7 @@ const details = computed(() => {
         <dd>{{ item.value }}</dd>
       </div>
     </dl>
+    <ScreenSummary v-if="state.devices.screen" :screen="state.devices.screen" />
     <section v-if="firmwareInfo" class="fw-summary" aria-label="固件版本">
       <div class="fw-top">
         <div class="fw-item">
