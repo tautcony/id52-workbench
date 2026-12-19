@@ -9,6 +9,7 @@ import struct
 from pathlib import Path
 
 from . import dat as codec
+from . import update as update_tool
 from .progress import Progress
 
 EM_RX = 173
@@ -127,6 +128,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prefer", choices=("auto", "elf", "bin"), default="auto",
                     help="同一组件同时存在 .elf 与 .bin 时用哪个；auto=内容一致才通过，"
                          "不一致则报错要求明确选择")
+    ap.add_argument("--bank1-version", help="覆盖 DAT 头部的 Bank 1 版本号（ASCII，最多 8 字符）；"
+                    "变更时强制重算 component4 存储流")
     ap.add_argument("--progress", action="store_true", help="显示装包进度")
     args = ap.parse_args(argv)
     progress = Progress(args.progress)
@@ -134,6 +137,11 @@ def main(argv: list[str] | None = None) -> int:
 
     base_raw = codec.read_source(Path(args.base))
     base_images, base_report = codec.unpack(base_raw)
+    versions = list(base_report["header_versions"])
+    if args.bank1_version is not None:
+        versions[update_tool.BANK1_FIELD] = update_tool.validate_bank1_version(args.bank1_version)
+    bank1_version_changed = (versions[update_tool.BANK1_FIELD]
+                             != base_report["header_versions"][update_tool.BANK1_FIELD])
     src = Path(args.src)
 
     images, details, preserved = [], [], []
@@ -167,7 +175,9 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError(f"component{index + 1}: 尺寸变化需显式 --allow-size-change")
 
         images.append(image)
-        unchanged = image == old_image
+        # 字段 5 参与 component4 的 Autokey 种子计算，变更时不能复用原流。
+        force_repack = index == 3 and bank1_version_changed
+        unchanged = image == old_image and not force_repack
         details.append({**info, "index": index + 1, "unchanged": unchanged,
                         "diff": diff_ranges(old_image, image)})
         preserved.append(base_raw[base_report["components"][index]["offset"]:
@@ -182,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("基准 DAT 带全局 RSA 签名，暂不支持重封装")
     if base_report["trailer_hex"] != codec.TRAILER.hex():
         raise ValueError("基准 DAT 的 trailer 非标准，不能装包")
-    out = codec.pack(images, base_report["header_versions"], preserved=preserved,
+    out = codec.pack(images, versions, preserved=preserved,
                      progress=progress.count if args.progress else None, on_verify=progress.line)
 
     out_path = Path(args.out)
@@ -190,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
     out_path.write_bytes(out)
 
     print(f"基准 : {args.base}  ({len(base_raw)} 字节, {base_report['input_sha256'][:16]}…)")
-    print(f"版本 : {base_report['header_versions']}   trailer={base_report['trailer_hex']}")
+    print(f"版本 : {versions}   trailer={base_report['trailer_hex']}")
     print()
     for d in details:
         flag = "未改" if d["unchanged"] else "已改"

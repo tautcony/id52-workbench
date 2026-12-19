@@ -206,7 +206,7 @@ component1 的 `0x41c5c`、`0x42818` 各读取 444 个大端图像 ID，按相�
 
 | 项 | 值 |
 |---|---|
-| 文件 | `build/zh/menu/52E127-zh.dat` |
+| 文件 | `build/zh/menu/52E127ZH.DAT` |
 | 大小 | 9,023,177 B（原包 8,875,891 B，+147,286） |
 | SHA-256 | `4e0b33de2ec3381aa164e19ebb4b7682ff7405930abc27d66cd7f77a516fe001` |
 | component1 SHA-256 | `a7ac0f422ed1e66392e6edb92fab8829e5f3cd39a6859d83fefa12f12a95d587` |

@@ -31,6 +31,79 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(fields[4], "3.31")
         self.assertEqual(images[0][main_offset:main_offset + 16], original_marker)
 
+        patched_custom, custom_fields = update_check.with_bank1_version(images, fields, version="3.35")
+        custom_marker = update_check.marker("3.35")
+        self.assertEqual(custom_fields, fields[:4] + ["3.35"] + fields[5:])
+        self.assertEqual(patched_custom[0][main_offset:main_offset + 16], custom_marker)
+        self.assertEqual(patched_custom[3][resource_offset:resource_offset + 16], custom_marker)
+
+    def test_bank1_version_helpers_and_validation(self):
+        self.assertEqual(update_check.next_bank1_version("3.31"), "3.31.01")
+        self.assertEqual(update_check.next_bank1_version("3.31.01"), "3.31.02")
+        self.assertEqual(update_check.next_bank1_version("3.31.09"), "3.31.10")
+        self.assertLess("3.31".ljust(8), "3.31.01".ljust(8))
+        self.assertLess("3.31.01".ljust(8), "3.32".ljust(8))
+        self.assertEqual(update_check.resolve_bank1_version("3.31", None, True), "3.31.01")
+        self.assertEqual(update_check.resolve_bank1_version("3.31", None, False), "3.31")
+        self.assertEqual(update_check.resolve_bank1_version("3.31", "3.31.05", True), "3.31.05")
+        self.assertEqual(update_check.resolve_bank1_version("3.31", "3.31", True), "3.31")
+        for bad in ("", "3.31 ", "3 31", "123456789", "中文"):
+            with self.assertRaises(ValueError):
+                update_check.validate_bank1_version(bad)
+        with self.assertRaises(ValueError):
+            update_check.next_bank1_version("3.31-E00")
+
+    def test_bank1_version_official_332_overwrites_33101(self):
+        stock_v = "3.31"
+        zh_v = update_check.next_bank1_version(stock_v)
+        official_next_v = "3.32"
+        c4_stock = bytearray(0xF00000)
+        c4_stock[update_check.BANK1_RESOURCE_MARKER:update_check.BANK1_RESOURCE_MARKER + 16] = update_check.marker(stock_v)
+        c4_zh = bytearray(c4_stock)
+        c4_zh[update_check.BANK1_RESOURCE_MARKER:update_check.BANK1_RESOURCE_MARKER + 16] = update_check.marker(zh_v)
+        self.assertTrue(update_check.bank_dirty([""] * 4 + [zh_v, "", ""], bytes(c4_stock))[1])
+        self.assertTrue(update_check.bank_dirty([""] * 4 + [official_next_v, "", ""], bytes(c4_zh))[1])
+        self.assertTrue(update_check.bank_dirty([""] * 4 + [stock_v, "", ""], bytes(c4_zh))[1])
+
+    def test_bank1_version_pack_roundtrip_updates_header_and_markers(self):
+        from _id52 import pack as pack_tool
+        import tempfile
+
+        stock = ROOT / "52E127.dat"
+        if not stock.is_file():
+            self.skipTest("requires local factory 52E127.dat")
+        base_raw = stock.read_bytes()
+        base_pairs, base_meta = core.unpack(base_raw)
+        base_images = [img for _, img in base_pairs]
+        patched_images, _ = update_check.with_bank1_version(
+            base_images, base_meta["header_versions"], version="3.33")
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
+            tmp = Path(directory)
+            src = tmp / "src"
+            src.mkdir()
+            for i, img in enumerate(patched_images, 1):
+                (src / f"component{i}.bin").write_bytes(img)
+            out_dat = tmp / "out.dat"
+            rc = pack_tool.main([
+                "--base", str(stock),
+                "--src", str(src),
+                "--out", str(out_dat),
+                "--prefer", "bin",
+                "--bank1-version", "3.33",
+            ])
+            self.assertEqual(rc, 0)
+            roundtrip_pairs, roundtrip_meta = core.unpack(out_dat.read_bytes())
+            self.assertEqual(roundtrip_meta["header_versions"][update_check.BANK1_FIELD], "3.33")
+            expected_marker = update_check.marker("3.33")
+            self.assertEqual(
+                roundtrip_pairs[0][1][update_check.BANK1_MAIN_MARKER:update_check.BANK1_MAIN_MARKER + 16],
+                expected_marker)
+            self.assertEqual(
+                roundtrip_pairs[3][1][update_check.BANK1_RESOURCE_MARKER:update_check.BANK1_RESOURCE_MARKER + 16],
+                expected_marker)
+            self.assertTrue(update_check.bank_dirty(
+                roundtrip_meta["header_versions"], base_images[3])[1])
+
     @unittest.skipUnless((ROOT / "52E127.dat").is_file() and
                          (FIXTURES / "zh/52E127-zh-proto-verify-only.dat").is_file() and
                          (FIXTURES / "zh/component4.patched.bin").is_file() and
