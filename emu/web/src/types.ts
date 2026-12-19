@@ -53,6 +53,12 @@ export interface AdcUnitSpec {
 }
 interface Timer { running: boolean; counter: number; compare: number }
 interface Devices {
+  versions?: {
+    firmware: string | null
+    rx: string | null
+    dsp: string | null
+    bank1_expected: string | null
+  }
   cpu: { registers: number[]; psw: number; intb: number; waiting: boolean }
   irq: { vector: number; enabled: boolean; pending: boolean; priority: number; delivered: number }[]
   timers: { tmr01: string; tpu: Timer[]; cmt: Timer[] }

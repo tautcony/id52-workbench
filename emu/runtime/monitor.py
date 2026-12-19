@@ -6,6 +6,7 @@ from datetime import datetime
 from emu.core.storage import PARTS
 from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.onchip.adc import NUM_CHANNELS
+from emu.utils.firmware import firmware_identity
 
 
 def integer(payload, field, low, high):
@@ -80,7 +81,20 @@ def telemetry(session):
     nor = session.mem.nor
     sdhi = getattr(session, "sdhi", None)
     sd_card = sdhi.card if sdhi is not None else None
+    rom_id = firmware_identity(bytes(session.mem.rom[:0x8028])) if len(session.mem.rom) >= 0x28 else None
+    dsp_info = session.dsp.diagnostics() if getattr(session, "dsp", None) is not None else None
+    c1_bank1 = None
+    if session.model.has_parallel_nor and len(session.mem.rom) >= 0x5445F:
+        raw_marker = bytes(session.mem.rom[0x5444F:0x5445F])
+        if raw_marker.startswith(b"DX3867 "):
+            c1_bank1 = raw_marker[8:16].decode("ascii", "replace").strip() or None
     return {
+        "versions": {
+            "firmware": rom_id[0] if rom_id else None,
+            "rx": rom_id[1] if rom_id else None,
+            "dsp": dsp_info.get("version") if dsp_info else None,
+            "bank1_expected": c1_bank1,
+        },
         "cpu": {"registers": list(cpu.r), "psw": cpu.psw, "intb": cpu.intb, "waiting": cpu.waiting},
         "irq": [{"vector": v, "enabled": icu.is_enabled(v), "pending": icu.is_pending(v),
                  "priority": icu.priority(v), "delivered": icu.delivered[v]}

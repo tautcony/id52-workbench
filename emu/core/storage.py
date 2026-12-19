@@ -1,5 +1,6 @@
 """Physical chip images, independent of the update package and CPU windows."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -44,6 +45,42 @@ class Chip:
 
     # Keep the underlying bytes out of the effective CPU view until the overlay is removed.
     underlay: tuple[int, bytes] | None = None
+    _fd: int | None = field(default=None, init=False, repr=False, compare=False)
+    _fd_path: Path | None = field(default=None, init=False, repr=False, compare=False)
+
+    def _write_back(self, offset: int, data: bytes) -> None:
+        path = self.path
+        if path is None:
+            return
+        if self._fd is None or self._fd_path != path:
+            self.close()
+            self._fd = os.open(path, os.O_RDWR)
+            self._fd_path = path
+        if hasattr(os, "pwrite"):
+            written = 0
+            total = len(data)
+            view = memoryview(data)
+            while written < total:
+                n = os.pwrite(self._fd, view[written:], offset + written)
+                if n <= 0:
+                    raise OSError(f"写入 {path} 失败")
+                written += n
+        else:
+            os.lseek(self._fd, offset, os.SEEK_SET)
+            os.write(self._fd, data)
+
+    def close(self) -> None:
+        fd = self._fd
+        self._fd = None
+        self._fd_path = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+    def __del__(self) -> None:
+        self.close()
 
     def overlay(self, offset: int, data: bytes) -> None:
         if self.underlay is not None or not 0 <= offset <= len(self.data) - len(data):
@@ -82,9 +119,7 @@ class Chip:
             if offset < start + len(base) and offset + len(data) > start:
                 return False
         if self.path:
-            with self.path.open("r+b") as f:
-                f.seek(offset)
-                f.write(data)
+            self._write_back(offset, data)
         self.data[offset : offset + len(data)] = data
         self.written += len(data) if programmed is None else programmed
         return True
