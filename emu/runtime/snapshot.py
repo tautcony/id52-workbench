@@ -303,7 +303,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
         },
         "gps": None if session.gps is None else session.gps.snapshot(),
         "bluetooth": None if session.bluetooth is None else session.bluetooth.snapshot(),
-        "rf": session.rf.state(),
+        "rf": dict(session.rf.state(), changed_ticks=session.rf.changed.copy(), scan_steps=session.rf.steps.copy()),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
@@ -323,6 +323,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "tx_bit_idx": int(subcpu._tx_bit_idx),
             "tx_cur_byte": int(subcpu._tx_cur_byte),
             "tx_frame": _bytes_to_hex(subcpu._tx_frame),
+            "tx_regs": _bytes_to_hex(subcpu._tx_regs),
             "rx_queue": [_bytes_to_hex(frame) for frame in subcpu._rx_queue],
             "rx_active": bool(subcpu._rx_active),
             "rx_cur_frame": _bytes_to_hex(subcpu._rx_cur_frame),
@@ -762,7 +763,14 @@ def apply_snapshot(
     tuned = rf.get("tuned_hz", [0, 0])
     if not isinstance(tuned, list) or len(tuned) != 2 or any(type(f) is not int or not 0 <= f <= 0xFFFFFFFF for f in tuned):
         raise SnapshotError("无效的接收频率")
+    steps = rf.get("scan_steps", [0, 0])
+    changed = rf.get("changed_ticks", [0, 0])
+    for pair, limit in ((steps, 3), (changed, session.ticks)):
+        if not isinstance(pair, list) or len(pair) != 2 or any(type(v) is not int or not 0 <= v <= limit for v in pair):
+            raise SnapshotError("无效的射频调谐记录")
     session.rf.tuned = tuned.copy()
+    session.rf.steps = steps.copy()
+    session.rf.changed = changed.copy()
     session.rf.configure(rf.get("signals", []))
     adc.conversions = int(adc_d["conversions"])
     unit_convs = adc_d.get("unit_conversions")
@@ -799,6 +807,14 @@ def apply_snapshot(
         subcpu._tx_bit_idx = int(sub_d["tx_bit_idx"])
         subcpu._tx_cur_byte = int(sub_d["tx_cur_byte"])
         subcpu._tx_frame = bytearray(_hex_to_bytes(sub_d["tx_frame"], name="subcpu.tx_frame"))
+        if "tx_regs" in sub_d:
+            _copy_into_bytearray(
+                subcpu._tx_regs,
+                _hex_to_bytes(sub_d["tx_regs"], expected_len=len(subcpu._tx_regs), name="subcpu.tx_regs"),
+                "subcpu.tx_regs",
+            )
+        else:
+            subcpu._tx_regs[:] = bytes(len(subcpu._tx_regs))
         subcpu._rx_queue = deque(_hex_to_bytes(item, name="subcpu.rx_queue") for item in sub_d["rx_queue"])
         subcpu._rx_active = bool(sub_d["rx_active"])
         subcpu._rx_cur_frame = _hex_to_bytes(sub_d["rx_cur_frame"], name="subcpu.rx_cur_frame")

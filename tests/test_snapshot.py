@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
+from emu.hardware.board.subcpu import encode_frame
 from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
@@ -43,6 +44,23 @@ class SnapshotTests(unittest.TestCase):
     def _new_session(self, *, rom: bytes | None = None, ext: bytes = b"", dsp: bytes = b"") -> EmuSession:
         with patch.object(EmuSession, "_run_steps"):
             return EmuSession(rom or _make_rom(), ext, dsp_rom=dsp)
+
+    def test_rf_mid_sweep(self):
+        session = self._new_session()
+        session.rf.configure([dict(frequency_hz=146010000, bandwidth_hz=4000, strength=100)])
+        for hz in (145995000, 146000000, 146005000, 146010000):
+            session.ticks += 25
+            session.subcpu._process_tx_frame(encode_frame(8, hz.to_bytes(4, "big")))
+        snapshot = session.save_snapshot()
+        session.subcpu._process_tx_frame(encode_frame(20, b"\x02"))
+        self.assertEqual(session.rf.activity(0), "off")
+        session.load_snapshot(snapshot)
+        self.assertEqual(session.rf.activity(0), "scanning")
+        session.ticks += 60
+        session.rf.tick(session.ticks)
+        self.assertEqual(session.rf.activity(0), "receiving")
+        session.subcpu._process_tx_frame(encode_frame(10, (146005000).to_bytes(4, "big")[2:]))
+        self.assertEqual(session.rf.tuned[0], 146005000)
 
     def test_power_roundtrip_and_reset(self):
         session = self._new_session()

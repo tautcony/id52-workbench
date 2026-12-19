@@ -225,7 +225,6 @@ class EmuMachine:
         self.gpio.install(self.mem)
         self.adc = S12AdController()
         self.adc.install(self.mem)
-        self.rf.connect(self)
         self.model.install_inputs(self.gpio, self.adc)
         if self.model.has_parallel_nor:
             self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
@@ -268,6 +267,7 @@ class EmuMachine:
                 self.subcpu.watch_tx_byte(SUBCPU_BT_CTRL_OFFSET, self.bluetooth.on_subcpu_ctrl)
         else:
             self.subcpu = None
+        self.rf.connect(self)
         self.power = self.model.connect_power(self.gpio, self.adc, self.subcpu)
         if self.power is not None:
             self.power.set_power(**(previous_power.power_state() if previous_power else {}), notify=False)
@@ -581,6 +581,8 @@ class EmuMachine:
                 self._apply_encoder(idx, delta)
             if self.keypad is not None:
                 self.keypad.tick_encoders()
+            if self.rf.signals:
+                self.rf.tick(self.ticks)
             self._run_steps(STEPS_PER_TICK)
             self.ticks += 1
             self.mem.current_tick = self.ticks

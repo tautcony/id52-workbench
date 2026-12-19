@@ -1,9 +1,27 @@
-"""Synthetic RF environment driven by the ID-52E 1.27 RX parameter dispatcher."""
+"""Synthetic RF environment driven by the Sub-CPU (IC2) LMX2571 PLL register bus."""
 
+from __future__ import annotations
+
+import struct
 from dataclasses import asdict, dataclass
 
-DISPATCH = 0xFFF009DF
-SIGNATURE = bytes.fromhex("610613e369610713c37bec01610121030d ec01c31e3f6d09")
+from emu.hardware.onchip.gpio import PORTC
+
+# Official ID-52A/ID-52E Service Manual (MAIN 9-4 & LOGIC 9-7):
+# Both PLL synthesizers — IC206 (Band A, TI LMX2571) and IC205 (Band B, TI LMX2571) —
+# are driven by the Sub-CPU (IC2: STM32L051R8H6) via PLLCK/PLLDATA/APLLSTB/BPLLSTB.
+# The Main CPU (IC1: RX71M) sends target RF frequencies and PLL power/mute states to IC2
+# over the PORT6/PORTG bit-bang serial protocol into IC2's TX register table:
+#   offset  8..11 (>I): Band A RF frequency in Hz
+#   offset 12..15 (>I): Band B RF frequency in Hz
+#   offset 20     (B) : Band A PLL control (0x00 = active, 0x02 = powered down)
+#   offset 21     (B) : Band B PLL control (0x00 = active, 0x02 = powered down)
+SCAN_INTERVAL = 50
+SQUELCH_TICKS = 60
+SUBCPU_PLL_OFFSET = 8
+SUBCPU_PLL_LENGTH = 14
+_BAND_FREQ_OFF = (0, 4)
+_BAND_CTRL_OFF = (12, 13)
 
 
 @dataclass(frozen=True)
@@ -21,55 +39,120 @@ class Signal:
             raise ValueError("强度须为 0–100 的整数，enabled 须为布尔值")
 
 
+def _adc_floor(hz: int) -> int:
+    """Calibrated S12AD0 AN006/AN007 1-segment floor on ID-52 (full 8-seg = floor + 84)."""
+    if hz < 137_000_000:
+        mhz = max(108.0, hz / 1_000_000)
+        return round(266 - (mhz - 118.0))
+    if 175_000_000 <= hz < 400_000_000:
+        return 218
+    return 241
+
+
 class RadioEnvironment:
     def __init__(self):
         self.signals = []
         self.tuned = [0, 0]
+        self.steps = [0, 0]
+        self.changed = [0, 0]
         self.supported = False
+        self._subcpu = None
 
     def connect(self, session):
+        self._ticks = lambda: session.ticks
+        self.steps = [0, 0]
+        self.changed = [0, 0]
         self.adc = session.adc
+        self.gpio = session.gpio
         self.tuned = [0, 0]
-        offset = DISPATCH - session.mem.ROM_BASE
-        self.supported = (session.model.name == "ID-52" and
-                          session.mem.code[offset:offset + len(SIGNATURE)] == SIGNATURE)
+        subcpu = getattr(session, "subcpu", None)
+        self.supported = session.model.name == "ID-52" and subcpu is not None
         if self.supported:
-            session.hooks.register(DISPATCH, self.observe)
+            if self._subcpu is not subcpu:
+                subcpu.watch_tx_range(SUBCPU_PLL_OFFSET, SUBCPU_PLL_LENGTH, self._on_pll_regs)
+                self._subcpu = subcpu
+        else:
+            self._subcpu = None
         self.refresh()
+
+    def _on_pll_regs(self, regs: bytes) -> None:
+        for band in range(2):
+            if regs[_BAND_CTRL_OFF[band]] == 2:
+                hz = 0
+            else:
+                hz = struct.unpack_from(">I", regs, _BAND_FREQ_OFF[band])[0]
+            if self.tuned[band] != hz:
+                now = self._ticks()
+                interval = now - self.changed[band]
+                if hz and self.tuned[band] and 0 < interval <= SCAN_INTERVAL:
+                    self.steps[band] = min(3, self.steps[band] + 1)
+                else:
+                    self.steps[band] = 0
+                self.changed[band] = now
+                self.tuned[band] = hz
+                if self.signals:
+                    self.sample(band)
+
+    def _strength_at(self, hz: int) -> int:
+        if not hz:
+            return 0
+        return max((s.strength for s in self.signals
+                    if s.enabled and 2 * abs(hz - s.frequency_hz) <= s.bandwidth_hz), default=0)
 
     def configure(self, rows):
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise ValueError("signals 须为信号列表")
         if rows and not self.supported:
-            raise ValueError("当前固件未识别到 ID-52E 1.27 接收分发点")
+            raise ValueError("当前机型不支持 Sub-CPU PLL 射频仿真")
         try:
             self.signals = [Signal(**row) for row in rows]
         except TypeError as exc:
             raise ValueError("信号字段无效") from exc
         self.refresh()
 
-    def state(self):
-        return dict(supported=self.supported, tuned_hz=self.tuned.copy(),
-                    signals=[asdict(signal) for signal in self.signals])
+    def activity(self, band):
+        if not self.tuned[band]:
+            return "off"
+        if self._ticks() - self.changed[band] < SQUELCH_TICKS:
+            return "scanning" if self.steps[band] >= 3 else "tuning"
+        return "receiving" if self.gpio.read_pin(PORTC, band) == 0 else "monitoring"
 
-    def observe(self, cpu, mem):
-        band = cpu.r[8]
-        if self.supported and band in (0, 1) and self.tuned[band] != cpu.r[9]:
-            self.tuned[band] = cpu.r[9]
-            if self.signals:
-                self.sample(band)
-        return False
+    def state(self):
+        return dict(
+            activity=[self.activity(i) for i in range(2)],
+            supported=self.supported,
+            source="Sub-CPU · LMX2571" if self.supported else None,
+            tuned_hz=self.tuned.copy(),
+            signals=[asdict(signal) for signal in self.signals],
+        )
+
+    def tick(self, now):
+        for band, deadline in enumerate(self.pending):
+            if deadline is not None and now >= deadline:
+                self.pending[band] = None
+                self.gpio.set_external_input(PORTC, band, 0)
 
     def refresh(self):
+        self.pending = [None, None]
         for band in range(2):
             if self.supported and self.signals:
                 self.sample(band)
             else:
                 self.adc.overrides.pop((0, 6 + band), None)
+                self.gpio.set_external_input(PORTC, band, None)
 
     def sample(self, band):
         hz = self.tuned[band]
-        level = max((s.strength for s in self.signals
-                     if s.enabled and hz and 2 * abs(hz - s.frequency_hz) <= s.bandwidth_hz), default=0)
-        # Calibrated against ID-52E 1.27 VFO scope (AN006: 0 seg <= 237, 1 seg >= 241, 8 seg full >= 325).
-        self.adc.overrides[0, 6 + band] = 241 + (level - 1) * 84 // 99 if level else 0
+        level = self._strength_at(hz)
+        # ANOISE (PORTC.0) / BNOISE (PORTC.1): 0 = squelch open (S-meter + BUSY LED), 1 = closed.
+        # Scope dwells are ~25 ticks. RSSI responds immediately, squelch needs a longer dwell.
+        deadline = self.changed[band] + SQUELCH_TICKS
+        ready = level and self._ticks() >= deadline
+        self.pending[band] = deadline if level and not ready else None
+        self.gpio.set_external_input(PORTC, band, 0 if ready else 1)
+        if not level:
+            self.adc.overrides[0, 6 + band] = 0
+            return
+        # Calibrated per-band against ID-52 scope (full 8/8 at floor+84) and S-meter (full at floor+87).
+        floor = _adc_floor(hz)
+        self.adc.overrides[0, 6 + band] = floor + (level - 1) * 87 // 99
