@@ -1,0 +1,146 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 524" width="1200" height="524" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="16" y="14" width="1168" height="496" rx="10" fill="#fafbfc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="50" y="46" font-size="18" font-weight="700" fill="#0f172a">ID-52E 1.27 (52E127.dat) 外部 NOR (component4.bin) 条带状空间分布图</text>
+<text x="50" y="66" font-size="11.5" fill="#475569">按实际字节地址严格等比例绘制 · 对比汉化构建 build/zh/menu/ · 原厂 9 套字库点阵块之间间隙均为 0 B</text>
+<text x="50" y="100" font-size="13" font-weight="700" fill="#1e293b">1. 全盘视图：component4.bin（16.00 MiB，0x000000–0x1000000）</text>
+<rect x="50" y="128" width="1100" height="52" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="128" width="8.59" height="52" fill="#cbd5e1" stroke="#64748b" stroke-width="0.6"/>
+<rect x="58.59" y="128" width="214.94" height="52" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="166.06" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">RGB565 图片 (38–841)</text>
+<text x="166.06" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">3.12 MiB</text>
+<rect x="273.53" y="128" width="0.80" height="52" fill="#64748b" stroke="#334155" stroke-width="0.6"/>
+<rect x="273.77" y="128" width="1.77" height="52" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="275.54" y="128" width="0.80" height="52" fill="#94a3b8" stroke="#475569" stroke-width="0.6"/>
+<rect x="275.86" y="128" width="57.44" height="52" fill="#bfdbfe" stroke="#3b82f6" stroke-width="0.6"/>
+<text x="304.57" y="152.00" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">Font 3</text>
+<text x="304.57" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">0.84 MiB</text>
+<rect x="333.29" y="128" width="88.50" height="52" fill="#93c5fd" stroke="#2563eb" stroke-width="0.6"/>
+<text x="377.54" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">Font 4</text>
+<text x="377.54" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">1.29 MiB</text>
+<rect x="421.80" y="128" width="75.22" height="52" fill="#60a5fa" stroke="#1d4ed8" stroke-width="0.6"/>
+<text x="459.40" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">Font 0</text>
+<text x="459.40" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">1.09 MiB</text>
+<rect x="497.01" y="128" width="0.80" height="52" fill="#64748b" stroke="#334155" stroke-width="0.6"/>
+<rect x="497.02" y="128" width="157.31" height="52" fill="#fdba74" stroke="#ea580c" stroke-width="0.6"/>
+<text x="575.68" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">Font 6 (50px)</text>
+<text x="575.68" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">2.29 MiB</text>
+<rect x="654.33" y="128" width="275.74" height="52" fill="#fb923c" stroke="#c2410c" stroke-width="0.6"/>
+<text x="792.20" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">Font 7 (68px)</text>
+<text x="792.20" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">4.01 MiB</text>
+<rect x="930.07" y="128" width="0.80" height="52" fill="#94a3b8" stroke="#475569" stroke-width="0.6"/>
+<rect x="930.10" y="128" width="0.80" height="52" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="930.15" y="128" width="28.23" height="52" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<rect x="958.38" y="128" width="0.80" height="52" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="958.80" y="128" width="17.82" height="52" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.6"/>
+<rect x="976.62" y="128" width="104.63" height="52" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="1028.93" y="152.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">空闲 0xFF</text>
+<text x="1028.93" y="166.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">1.52 MiB</text>
+<rect x="1081.25" y="128" width="0.80" height="52" fill="#0f172a" stroke="#0f172a" stroke-width="0.6"/>
+<rect x="1081.25" y="128" width="42.97" height="52" fill="#fcd34d" stroke="#b45309" stroke-width="0.6"/>
+<text x="1102.73" y="158.00" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">B2</text>
+<rect x="1124.22" y="128" width="8.59" height="52" fill="#e9d5ff" stroke="#9333ea" stroke-width="0.6"/>
+<rect x="1132.81" y="128" width="17.19" height="52" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
+<line x1="50" y1="186" x2="1150" y2="186" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="186" x2="50.00" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="203" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x000000</text>
+<line x1="187.50" y1="186" x2="187.50" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="187.50" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x200000</text>
+<line x1="325.00" y1="186" x2="325.00" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="325.00" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x400000</text>
+<line x1="462.50" y1="186" x2="462.50" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="462.50" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x600000</text>
+<line x1="600.00" y1="186" x2="600.00" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x800000</text>
+<line x1="737.50" y1="186" x2="737.50" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="737.50" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xA00000</text>
+<line x1="875.00" y1="186" x2="875.00" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="875.00" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xC00000</text>
+<line x1="1012.50" y1="186" x2="1012.50" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="1012.50" y="203" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xE00000</text>
+<line x1="1150.00" y1="186" x2="1150.00" y2="191" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="203" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1000000</text>
+<polyline points="54.30,128 54.30,120 50.00,120" fill="none" stroke="#475569" stroke-width="0.9" opacity="0.75"/>
+<circle cx="54.30" cy="128" r="2" fill="#475569"/>
+<text x="50.00" y="115" text-anchor="start" font-size="10" font-weight="600" fill="#475569">Bank 0 (128K)</text>
+<polyline points="944.26,128 944.26,120 888.00,120" fill="none" stroke="#6d28d9" stroke-width="0.9" opacity="0.75"/>
+<circle cx="944.26" cy="128" r="2" fill="#6d28d9"/>
+<text x="888.00" y="115" text-anchor="end" font-size="10" font-weight="600" fill="#6d28d9">描述符 420K</text>
+<polyline points="967.71,128 967.71,120 962.00,120" fill="none" stroke="#1d4ed8" stroke-width="0.9" opacity="0.75"/>
+<circle cx="967.71" cy="128" r="2" fill="#1d4ed8"/>
+<text x="962.00" y="115" text-anchor="middle" font-size="10" font-weight="600" fill="#1d4ed8">汉化 265K</text>
+<polyline points="1128.52,128 1128.52,120 1076.00,120" fill="none" stroke="#7e22ce" stroke-width="0.9" opacity="0.75"/>
+<circle cx="1128.52" cy="128" r="2" fill="#7e22ce"/>
+<text x="1076.00" y="115" text-anchor="end" font-size="10" font-weight="600" fill="#7e22ce">B3 (128K)</text>
+<polyline points="1141.41,128 1141.41,120 1150.00,120" fill="none" stroke="#15803d" stroke-width="0.9" opacity="0.75"/>
+<circle cx="1141.41" cy="128" r="2" fill="#15803d"/>
+<text x="1150.00" y="115" text-anchor="end" font-size="10" font-weight="600" fill="#15803d">尾区 256K</text>
+<text x="50" y="240" font-size="13" font-weight="700" fill="#1e293b">2. 尾区特写：描述符表 → 汉化新增点阵 → Bank 1 剩余空闲（2.22 MiB，0xcc8000–0xf00000）</text>
+<rect x="50" y="276" width="1100" height="56" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="276" width="9.82" height="56" fill="#fb923c" stroke="#c2410c" stroke-width="0.6"/>
+<rect x="59.82" y="276" width="0.80" height="56" fill="#94a3b8" stroke="#475569" stroke-width="0.6"/>
+<rect x="59.99" y="276" width="0.80" height="56" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="60.38" y="276" width="203.55" height="56" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<text x="162.15" y="302.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">9 套描述符表 (1→8)</text>
+<text x="162.15" y="316.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">420.4 KiB</text>
+<rect x="263.93" y="276" width="3.04" height="56" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="266.97" y="276" width="43.48" height="56" fill="#3b82f6" stroke="#1d4ed8" stroke-width="0.6"/>
+<text x="288.71" y="302.00" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">F0</text>
+<text x="288.71" y="316.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">91K</text>
+<rect x="310.45" y="276" width="33.18" height="56" fill="#2563eb" stroke="#1e40af" stroke-width="0.6"/>
+<rect x="343.63" y="276" width="51.86" height="56" fill="#1d4ed8" stroke="#1e3a8a" stroke-width="0.6"/>
+<text x="369.56" y="302.00" text-anchor="middle" font-size="10" font-weight="600" fill="#ffffff">F4</text>
+<text x="369.56" y="316.00" text-anchor="middle" font-size="9.5" fill="#ffffff" opacity="0.92">109K</text>
+<rect x="395.49" y="276" width="754.50" height="56" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="772.74" y="302.00" text-anchor="middle" font-size="11" font-weight="600" fill="#0f172a">Bank 1 剩余连续空闲区（全 0xFF）</text>
+<text x="772.74" y="316.00" text-anchor="middle" font-size="9.5" fill="#0f172a" opacity="0.92">1,595,794 B  /  1.52 MiB</text>
+<rect x="1149.99" y="276" width="0.80" height="56" fill="#0f172a" stroke="#0f172a" stroke-width="0.6"/>
+<polyline points="60.38,276 60.38,266 76.00,266" fill="none" stroke="#6d28d9" stroke-width="0.9" opacity="0.75"/>
+<circle cx="60.38" cy="276" r="2" fill="#6d28d9"/>
+<text x="76.00" y="261" text-anchor="start" font-size="10" font-weight="600" fill="#6d28d9">0xccd5c4</text>
+<polyline points="265.45,276 265.45,266 370.00,266" fill="none" stroke="#475569" stroke-width="0.9" opacity="0.75"/>
+<circle cx="265.45" cy="276" r="2" fill="#475569"/>
+<text x="370.00" y="261" text-anchor="end" font-size="10" font-weight="600" fill="#475569">图片索引表 6.3K</text>
+<polyline points="327.04,276 327.04,266 462.00,266" fill="none" stroke="#1e40af" stroke-width="0.9" opacity="0.75"/>
+<circle cx="327.04" cy="276" r="2" fill="#1e40af"/>
+<text x="462.00" y="261" text-anchor="middle" font-size="10" font-weight="600" fill="#1e40af">F3 新点阵 70K</text>
+<polyline points="1150.00,276 1150.00,266 1150.00,266" fill="none" stroke="#0f172a" stroke-width="0.9" opacity="0.75"/>
+<circle cx="1150.00" cy="276" r="2" fill="#0f172a"/>
+<text x="1150.00" y="261" text-anchor="end" font-size="10" font-weight="600" fill="#0f172a">标记 16B</text>
+<line x1="50" y1="338" x2="1150" y2="338" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="338" x2="50.00" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="355" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xcc8000</text>
+<line x1="266.97" y1="338" x2="266.97" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="266.97" y="355" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xd3808c</text>
+<line x1="395.49" y1="338" x2="395.49" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="395.49" y="355" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xd7a65e</text>
+<line x1="654.23" y1="338" x2="654.23" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="654.23" y="355" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xe00000</text>
+<line x1="902.11" y1="338" x2="902.11" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="902.11" y="355" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xe80000</text>
+<line x1="1150.00" y1="338" x2="1150.00" y2="343" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="355" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xf00000</text>
+<line x1="50" y1="366" x2="1150" y2="366" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="50" y="380" width="14" height="12" rx="2" fill="#fb923c" stroke="#c2410c" stroke-width="0.8"/>
+<text x="71" y="390" font-size="11" fill="#334155">Font 7 点阵（4.01 MiB / 27.0%）</text>
+<rect x="422" y="380" width="14" height="12" rx="2" fill="#fdba74" stroke="#ea580c" stroke-width="0.8"/>
+<text x="443" y="390" font-size="11" fill="#334155">Font 6 点阵（2.29 MiB / 15.4%）</text>
+<rect x="794" y="380" width="14" height="12" rx="2" fill="#93c5fd" stroke="#2563eb" stroke-width="0.8"/>
+<text x="815" y="390" font-size="11" fill="#334155">Font 4 点阵（1.29 MiB / 8.7%）</text>
+<rect x="50" y="402" width="14" height="12" rx="2" fill="#60a5fa" stroke="#1d4ed8" stroke-width="0.8"/>
+<text x="71" y="412" font-size="11" fill="#334155">Font 0 点阵（1.09 MiB / 7.4%）</text>
+<rect x="422" y="402" width="14" height="12" rx="2" fill="#bfdbfe" stroke="#3b82f6" stroke-width="0.8"/>
+<text x="443" y="412" font-size="11" fill="#334155">Font 3 点阵（0.84 MiB / 5.6%）</text>
+<rect x="794" y="402" width="14" height="12" rx="2" fill="#94a3b8" stroke="#475569" stroke-width="0.8"/>
+<text x="815" y="412" font-size="11" fill="#334155">Font 1/2/5/8 点阵（8.8 KiB / 0.1%）</text>
+<rect x="50" y="424" width="14" height="12" rx="2" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.8"/>
+<text x="71" y="434" font-size="11" fill="#334155">9 套描述符表（420.4 KiB / 2.8%）</text>
+<rect x="422" y="424" width="14" height="12" rx="2" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.8"/>
+<text x="443" y="434" font-size="11" fill="#334155">汉化新增点阵（265.5 KiB / 1.7%）</text>
+<rect x="794" y="424" width="14" height="12" rx="2" fill="#22c55e" stroke="#15803d" stroke-width="0.8"/>
+<text x="815" y="434" font-size="11" fill="#334155">Bank 1 剩余空闲 0xFF（1.52 MiB / 10.2%）</text>
+<rect x="50" y="446" width="14" height="12" rx="2" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.8"/>
+<text x="71" y="456" font-size="11" fill="#334155">RGB565 图片 + 索引表 + 30.3K 小点阵（3.16 MiB / 21.3%）</text>
+<text x="50" y="478" font-size="10.5" fill="#64748b">注：百分比以 Bank 1 总容量（14.88 MiB / 15,597,568 B）为分母。原厂未汉化前 Bank 1 结尾空闲为 0xd3808c–0xeffff0（1,867,620 B / 1.78 MiB）。</text>
+<text x="50" y="497" font-size="10.2" fill="#64748b">其他 Bank 1 明细：0x020000–0x33f8f8 为 RGB565 位图（id 38–841，约 3.12 MiB）；0xd3676c–0xd3808c 为位图索引表 IMG_TABLE_HIGH（6,432 B）；0x33f8f8–0x34059c、0x3413f4–0x347d59、0xccd293–0xccd5c4 共约 30.3 KiB 为未归类小点阵/描述符。</text>
+</svg>
