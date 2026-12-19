@@ -70,10 +70,10 @@ class Ambe2400Tests(unittest.TestCase):
         self.assertEqual(len(dec.decode_frame(bytes.fromhex("5397329f2f8e"))), AMBE_SAMPLES_PER_FRAME)
         self.assertEqual(dec.frames_decoded, 2)
 
-    def test_pyambe2400_dsp_and_audio_sink_integration(self) -> None:
+    def test_pymbelib_dsp_and_audio_sink_integration(self) -> None:
         dec = Ambe2400Decoder()
         self.assertTrue(dec.available)
-        self.assertEqual(dec.backend, "pyambe2400")
+        self.assertEqual(dec.backend, "pymbelib")
 
         mem = MemoryBus(b"")
         gpio = GpioController()
@@ -99,7 +99,7 @@ class Ambe2400Tests(unittest.TestCase):
         _sci1_exchange(mem, gpio, packet)
 
         diag = dsp.diagnostics()
-        self.assertEqual(diag["ambe_decoder"], "pyambe2400")
+        self.assertEqual(diag["ambe_decoder"], "pymbelib")
         self.assertEqual(diag["speech_frames"], 2)
         self.assertEqual(diag["speech_words"], 1)
         self.assertEqual(diag["ambe_frames_decoded"], 2)
