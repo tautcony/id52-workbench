@@ -25,6 +25,7 @@ class SystemController:
         """Reset all SYSTEM/CLOCK registers to power-on defaults."""
         self.syscr0 = 0x0001
         self.syscr1 = 0x0001
+        self.sbycr = 0x0000
         self.mstpcra = 0xFFFFFFFF
         self.mstpcrb = 0xFFFFFFFF
         self.mstpcrc = 0xFFFFFFFF
@@ -63,8 +64,8 @@ class SystemController:
 
     @property
     def dpsby(self) -> bool:
-        """DPSBYCR.DPSBY: execute WAIT into deep software standby."""
-        return bool(self.dpsbycr & 0x80)
+        """SBYCR.SSBY & DPSBYCR.DPSBY: execute WAIT into deep software standby."""
+        return bool((self.sbycr & 0x8000) and (self.dpsbycr & 0x80))
 
     @property
     def iokeep(self) -> bool:
@@ -145,6 +146,9 @@ class SystemController:
         )
         mem.bind_register(
             0x00080008, 2, lambda: self.syscr1, lambda v: setattr(self, "syscr1", v & 0xFFFF), name="SYSTEM.SYSCR1"
+        )
+        mem.bind_register(
+            0x0008000C, 2, lambda: self.sbycr, lambda v: setattr(self, "sbycr", v & 0xFFFF), name="SYSTEM.SBYCR"
         )
 
         mem.bind_register(

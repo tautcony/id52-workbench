@@ -7,6 +7,7 @@ export interface Region {
   access: string
   payload?: string
   offset?: number
+  payload_size?: number
   override?: { file: string; start: number; end: number }
   present: boolean
   source?: string
