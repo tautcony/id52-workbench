@@ -798,7 +798,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
 
     if pack:
         progress.stage("装包并回读 DAT")
-        dat_out = out / "52E127-zh-full-verify-only.dat"
+        dat_out = out / f"{dat.stem}-zh.dat"
         result = subprocess.run(
             [sys.executable, str(ROOT / "tools/id52.py"), "pack", "--base", str(dat),
              "--src", str(pack_input), "--out", str(dat_out), "--prefer", "bin",

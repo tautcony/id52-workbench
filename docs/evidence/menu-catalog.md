@@ -1,8 +1,8 @@
 # 全量界面文案清单、汉化写回与新固件
 
-本页记录从 `SET > Display` 单页原型推进到**全量界面文案**的三步实测：清单提取 → 简体中文词表 → 字形注入与原位写回，最后装成新的 verify-only `.dat`。全部数据来自官方 `52E127.dat`（SHA-256 `e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce`）。
+本页记录从 `SET > Display` 单页原型推进到**全量界面文案**的三步实测：清单提取 → 简体中文词表 → 字形注入与原位写回，最后装成供离线验证的汉化 `.dat`。全部数据来自官方 `52E127.dat`（SHA-256 `e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce`）。
 
-按 [README](../../README.md) 运行全量构建和离线测试。DAT 更新路径的独立模拟见 [Bank 1 更新模拟](bank1-update-check.md)。
+[README](../../README.md#固件汉化) 介绍构建和运行步骤，[操作手册](../manual.md#9-离线汉化与验证) 列出构建产物和离线验证方法。DAT 更新路径的独立模拟见 [Bank 1 更新模拟](bank1-update-check.md)。
 
 ## 1. 三层文案结构
 
@@ -75,6 +75,10 @@ uv run --locked id52 build --out build/probes/127/catalog-v6 --verify
 ## 3. 词表
 
 运行 `uv run --locked id52 catalog` 可从原厂 DAT 重建 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。[简体中文译文](../../wordlists/zh_cn_menu.json) 采用 `id52-zh-menu-v2` 格式，在 `translations` 中以 `component1` 十六进制偏移为键、值为 `[原文, 译文]`，支持同一日文词在不同语境下独立翻译，当前有 1,524 条启用的地址译文。
+
+修改文字时，在清单中按 `text_offset` 定位对应条目，核对原文和 `slot_bytes`（含结尾 `NUL`）。译文留空或缺失时沿用日文原文。重复键或清单以外的偏移会导致构建失败。图标文字单独维护在 `bitmap_translations` 中，见[位图标签与倒影](#九宫格位图标签与倒影)。
+
+修改后运行 `uv run --locked id52 build --dat firmware.dat --verify`，将 `firmware.dat` 换成原厂 1.27 固件路径。检查 `build/zh/menu/wordlist.md` 中的原文、译文和写回状态，跳过原因见同目录的 `build.json`。
 
 - 术语统一：`レピータ`→中继台、`コールサイン`→呼号、`トーン`→亚音频、`リフレクタ`→反射器。`Tone選択` 译为「亚音频」而非「音调选择」，与手册术语一致。
 - 译文不含假名残留（测试断言只允许汉字与拉丁字符）。
@@ -202,7 +206,7 @@ component1 的 `0x41c5c`、`0x42818` 各读取 444 个大端图像 ID，按相�
 
 | 项 | 值 |
 |---|---|
-| 文件 | `build/zh/menu/52E127-zh-full-verify-only.dat` |
+| 文件 | `build/zh/menu/52E127-zh.dat` |
 | 大小 | 9,023,177 B（原包 8,875,891 B，+147,286） |
 | SHA-256 | `4e0b33de2ec3381aa164e19ebb4b7682ff7405930abc27d66cd7f77a516fe001` |
 | component1 SHA-256 | `a7ac0f422ed1e66392e6edb92fab8829e5f3cd39a6859d83fefa12f12a95d587` |
@@ -213,7 +217,7 @@ component1 的 `0x41c5c`、`0x42818` 各读取 444 个大端图像 ID，按相�
 
 更新路径模拟（`id52 update check`，参数需同时给 `--glyph-map` 与 `--prototype-glyph-map`，两者都指向本轮的 `glyphs.json`）：
 
-- verify-only 包沿用 Bank 1 `3.31` 标记，主控审计标记与 component4 标记相符，最低版本检查通过；但**同版本规则会跳过 Bank 1**（`changed_bank1_payload_would_be_skipped = true`），88,944 个改动字节不会被安装。
+- 汉化包沿用 Bank 1 `3.31` 标记，主控审计标记与 component4 标记相符，最低版本检查通过；但**同版本规则会跳过 Bank 1**（`changed_bank1_payload_would_be_skipped = true`），88,944 个改动字节不会被安装。
 - 内存候选把头部字段 5、主控审计标记、Bank 1 标记联动到 `3.32` 后，更新会选择 Bank 1，写入扇区 `102–106` 与 marker sector `119`，共 6 个扇区，与候选差异扇区一致；回滚与恢复均能把四组件逐字节还原为原包。
 - 负例：候选标记错误退回 `3.31` 时，同版本规则跳过恢复数据，模型能检出资源仍与原包不同。
 
