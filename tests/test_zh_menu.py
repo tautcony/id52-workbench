@@ -84,6 +84,7 @@ class MenuCatalogTests(unittest.TestCase):
             self.assertEqual(len(slots), ref["pointer_count"])
             for ptr in slots:
                 target = cat.pointer_at(self.main, int(ptr, 16))
+                assert target is not None
                 if target != int(offset, 16):
                     self.assertEqual(target + 1, int(offset, 16))
                     self.assertIn(self.main[target], range(1, 32))
@@ -136,8 +137,12 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertTrue(dialogs["0x4cc74"].startswith("正在写入固件。此过程"))
         self.assertEqual(dialogs["0x4cd5c"], "要写入固件吗?")
         self.assertIn("电台可能无法正常开机。", dialogs["0x4c9bc"])
-        warning = "".join(line(hex(ptr), hex(cat.pointer_at(self.main, ptr)))
-                          for ptr in (0x41154, 0x4113c, 0x41124))
+        warning_parts = []
+        for ptr in (0x41154, 0x4113c, 0x41124):
+            off = cat.pointer_at(self.main, ptr)
+            assert off is not None
+            warning_parts.append(line(hex(ptr), hex(off)))
+        warning = "".join(warning_parts)
         self.assertEqual(warning, "处理期间请勿拔出USB线或关闭电源。")
 
     def test_catalog_with_edited_address_is_rejected(self):
@@ -268,6 +273,7 @@ class MenuCatalogTests(unittest.TestCase):
             index = font["index"]
             for char, code in mapping.items():
                 glyph = core.glyph_of(font, patched_nor, code)
+                assert glyph is not None
                 record = glyphs["records"][char][index]
                 self.assertEqual(glyph["offset"], record["bitmap_offset"])
                 self.assertGreater(record["ink_px"], 0)
@@ -462,8 +468,14 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertEqual(component[0x29d70:0x29d80], self.main[0x29d70:0x29d80])
         for slot in (0x2bdac, 0x2e71c, 0x2e760):
             table = cat.pointer_at(component, slot)
-            choices = [proto.decode_text(cat.read_cstr(component, cat.pointer_at(component, table + i)), mapping)
-                       for i in (0, 4, 8, 12)]
+            assert table is not None
+            choices = []
+            for i in (0, 4, 8, 12):
+                ptr = cat.pointer_at(component, table + i)
+                assert ptr is not None
+                raw = cat.read_cstr(component, ptr)
+                assert raw is not None
+                choices.append(proto.decode_text(raw, mapping))
             if slot == 0x2e71c:
                 self.assertEqual(choices, ["English", "Chinese", "英语", "中文"])
             else:
@@ -479,6 +491,7 @@ class MenuCatalogTests(unittest.TestCase):
             for i, label in enumerate(["全开", "自动", *(f"等级{n}" for n in range(1, 10))]):
                 ptr = first + 12 * i
                 off = cat.pointer_at(self.main, ptr)
+                assert off is not None
                 self.assertEqual(lengths[off], ptr + 4)
                 self.assertEqual(self.targets[off]["zh"], label)
 

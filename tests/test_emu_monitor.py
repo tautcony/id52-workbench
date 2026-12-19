@@ -47,6 +47,7 @@ class MonitorTests(unittest.TestCase):
             with self.assertRaises(HTTPError) as error:
                 self.request("action", **fields)
             self.assertEqual(error.exception.code, 400)
+        assert self.session.subcpu is not None
         self.assertEqual(self.session.subcpu.external_mv, 12000)
 
     def test_ram_only(self):
@@ -91,6 +92,7 @@ class MonitorTests(unittest.TestCase):
                     await client.initialize()
                     response = await client.call_tool("set_power", {"external_mv": 13100})
                     self.assertFalse(response.isError)
+                    assert self.session.subcpu is not None
                     self.assertEqual(self.session.subcpu.external_mv, 13100)
                     limit = await client.call_tool("set_realtime", {"enabled": False})
                     assert limit.structuredContent is not None

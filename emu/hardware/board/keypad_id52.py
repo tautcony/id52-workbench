@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from emu.hardware.board.keypad import KeypadDevice, normalize_key
-from emu.hardware.board.subcpu import SubCpuDevice
-from emu.hardware.onchip.gpio import PORT3, PORTC, PORTJ, GpioController
+from emu.hardware.board.keypad import KeypadDevice
+from emu.hardware.onchip.gpio import PORT3, PORTC, PORTJ
 
 # Side keys on PORT3 (active-LOW external inputs, idle HIGH = 1).
 PIN_PWR_SW = 1  # PORT3.bit1 (0x02), S13 [PWR]
@@ -124,7 +123,8 @@ class KeypadMatrix(KeypadDevice):
         }
 
     def restore(self, data: dict[str, object]) -> None:
-        self.pressed_keys = {str(key) for key in data.get("pressed_keys", [])}
+        raw_keys = data.get("pressed_keys", [])
+        self.pressed_keys = {str(key) for key in raw_keys} if isinstance(raw_keys, (list, tuple, set)) else set()
         if "shift_reg" in data:
             self._shift_reg = int(data["shift_reg"])  # type: ignore[arg-type]
         if "latched_rows" in data:

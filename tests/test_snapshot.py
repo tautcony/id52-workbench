@@ -17,6 +17,7 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
+from emu.hardware.board.keypad import KeypadMatrix
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
 from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
@@ -50,6 +51,7 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 session.handle_action({"type": "power", "source": source, "mv": mv})
         session.handle_action({"type": "power", "external_mv": 13800})
+        assert session.subcpu is not None
         self.assertFalse(session.subcpu.external_connected)
         self.assertEqual(session.subcpu.build_status_payload()[36:38], bytes(2))
         payload = session.subcpu.build_status_payload()
@@ -68,6 +70,7 @@ class SnapshotTests(unittest.TestCase):
         session._set_key("PTT")
         state = session.save_snapshot()
         session._set_key(None)
+        assert session.subcpu is not None
         self.assertEqual(session.subcpu.build_status_payload()[51], 1)
         session.load_snapshot(state)
         self.assertEqual(session.subcpu.build_status_payload()[51], 0)
@@ -141,6 +144,8 @@ class SnapshotTests(unittest.TestCase):
         session.adc.set_channel(0, 3, 0x0ABC)
         session.adc.conversions = 9
 
+        assert session.subcpu is not None
+        assert isinstance(session.keypad, KeypadMatrix)
         session.subcpu.encoders = [10, 20]
         session.subcpu.tx_frames = 12
         session.subcpu._rx_queue.append(b"\xfc\x00\xfe")
@@ -221,6 +226,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(list(restored.spiflash._rx_queue), [0x11, 0x22])
         self.assertEqual(restored.dsp._position, 5)
         self.assertEqual(restored.adc.get_channel(0, 3), 0x0ABC)
+        assert restored.subcpu is not None
+        assert restored.keypad is not None
         self.assertEqual(restored.subcpu.encoders, [10, 20])
         self.assertEqual(list(restored.subcpu._rx_queue), [b"\xfc\x00\xfe"])
         self.assertEqual(restored.keypad.pressed_keys, {"MENU"})

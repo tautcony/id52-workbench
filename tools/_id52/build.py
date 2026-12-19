@@ -789,11 +789,12 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     progress.line("  导出全部位图原图、译图与逐图对照")
     bitmaps.export_review(component4, patched_c4, catalog, changed_images, out / "bitmaps")
     menu_tiles.badge_review(component4, patched_c4, catalog).save(out / "bitmap_labels.png")
-    report["bitmap_texts"] = {
+    bitmap_texts = {
         key: dict(group, zh=bitmap_labels.get(key)) for key, group in catalog["bitmap_texts"].items()
     }
+    report["bitmap_texts"] = bitmap_texts
     progress.line(f"  位图标签 · 重绘 {len(bitmap_labels)} 组，共 "
-                  f"{sum(len(report['bitmap_texts'][k]['ids']) for k in bitmap_labels)} 张")
+                  f"{sum(len(catalog['bitmap_texts'][k]['ids']) for k in bitmap_labels)} 张")
 
     if pack:
         progress.stage("装包并回读 DAT")
@@ -849,6 +850,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     progress = Progress(not args.no_progress, 6 + int(not args.no_pack) + int(args.verify))
 
+    check: dict | None = None
     try:
         report = build(args.dat, args.components, args.catalog, args.words,
                        args.out, not args.no_pack, progress=progress)
@@ -859,7 +861,7 @@ def main(argv: list[str] | None = None) -> int:
         progress.finish(f"构建失败（第 {progress.index} 步）")
         parser.error(str(error))
     print_summary(report)
-    if args.verify:
+    if check is not None:
         print("\n回读校验：")
         print(f"  检查条目 : {check['checked']} 条")
         print(f"  文本不符 : {len(check['failures'])} 条")

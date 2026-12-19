@@ -9,6 +9,7 @@ import json
 import re
 import struct
 from pathlib import Path
+from typing import Any
 
 from . import bitmaps
 from .dat import COMPONENT1_BASE as BASE
@@ -32,27 +33,27 @@ class CatalogError(RuntimeError):
     pass
 
 
-def read_u32(data: bytes, offset: int) -> int:
+def read_u32(data: bytes | bytearray, offset: int) -> int:
     return struct.unpack_from(">I", data, offset)[0]
 
 
-def read_cstr(data: bytes, offset: int, limit: int = 96) -> bytes | None:
+def read_cstr(data: bytes | bytearray, offset: int, limit: int = 96) -> bytes | None:
     """读取 NUL 结尾字符串；越界或未终止返回 None。"""
     if offset < 0 or offset >= len(data):
         return None
     end = data.find(b"\0", offset, min(offset + limit, len(data)))
     if end < 0:
         return None
-    return data[offset:end]
+    return bytes(data[offset:end])
 
 
-def to_offset(data: bytes, value: int) -> int | None:
+def to_offset(data: bytes | bytearray, value: int) -> int | None:
     """运行地址 -> 文件偏移；不在 component1 映射范围内返回 None。"""
     offset = value - BASE
     return offset if 0 <= offset < len(data) else None
 
 
-def pointer_at(data: bytes, offset: int) -> int | None:
+def pointer_at(data: bytes | bytearray, offset: int) -> int | None:
     if offset < 0 or offset + 4 > len(data):
         return None
     return to_offset(data, read_u32(data, offset))
@@ -347,7 +348,7 @@ def iter_dialogs(data: bytes) -> list[dict]:
             base = start + index * (2 * stride + 4)
             if base + stride + 56 > len(data):
                 break
-            record = {"offset": hexs(base)}
+            record: dict[str, Any] = {"offset": hexs(base)}
             for lang, block in (("en", base), ("jp", base + stride)):
                 slots = {}
                 for delta in DIALOG_FIELDS:
@@ -410,7 +411,7 @@ def text_references(data: bytes, catalog: dict) -> dict:
         if "candidate" in groups:
             groups["candidate"] -= known
         raw = read_cstr(data, int(offset, 16), 256)
-        entry = {"text": decode(raw, "cp932"), "slot_bytes": len(raw) + 1,
+        entry = {"text": decode(raw, "cp932"), "slot_bytes": (len(raw) + 1) if raw is not None else 0,
                  "pointer_count": len(known | groups.get("candidate", set()))}
         for lang in ("en", "jp", "candidate"):
             if groups.get(lang):
@@ -653,7 +654,8 @@ def iter_ascii_strings(component1: bytes, pages: list[dict], unpaired: list[dict
         records = []
         for index, label in enumerate(labels):
             slot = first + index * 12
-            item = by_offset.get(pointer_at(component1, slot))
+            target = pointer_at(component1, slot)
+            item = by_offset.get(target) if target is not None else None
             if (not item or item["text"] != label or item["pointer_offset"] != hexs(slot)
                     or read_u32(component1, slot - 4) != 0x01000000
                     or read_u32(component1, slot + 4) != len(label) << 24):

@@ -91,10 +91,10 @@ def create_session(
 def create_runtime_session(root: Path, boot_ticks: int, *, diagnostics: bool = False) -> EmuSession:
     """Boot a runtime directory with all persistent storage kept in memory."""
     device = open_directory(root, read_only=True)
-    model_kwargs = {"model": device.model} if getattr(device, "model", "ID-52") != "ID-52" else {}
+    model = getattr(device, "model", "ID-52")
     session = EmuSession(
         b"", b"", eeprom=device.eeprom, sd_image=device.sd_image,
-        mounts=device.mounts, diagnostics=diagnostics, **model_kwargs,
+        mounts=device.mounts, diagnostics=diagnostics, model=model,
     )
     if boot_ticks > 0:
         session._advance_ticks(boot_ticks)
@@ -325,12 +325,15 @@ def cmd_scan_gpio(session: EmuSession, args: argparse.Namespace) -> None:
 
 
 def cmd_scan_subcpu(session: EmuSession, args: argparse.Namespace) -> None:
+    subcpu = session.subcpu
+    if subcpu is None:
+        raise RuntimeError("当前机型不含 Sub-CPU，无法执行 scan-subcpu")
     ranges = parse_ram_specs(args.ram)
     save_dir = Path(args.save_dir) if args.save_dir else None
     state = session.save_snapshot()
     results: list[dict[str, Any]] = []
 
-    orig_build = session.subcpu.build_status_payload
+    orig_build = subcpu.build_status_payload
     if args.offset is not None:
         base_val = orig_build()[args.offset]
         probes = [(f"payload[{args.offset}].bit{b}", {args.offset: base_val ^ (1 << b)}) for b in parse_int_list(args.bits)]
@@ -345,6 +348,7 @@ def cmd_scan_subcpu(session: EmuSession, args: argparse.Namespace) -> None:
                 for k, v in m.items():
                     buf[k] = v & 0xFF
                 return bytes(buf)
+            assert s.subcpu is not None
             s.subcpu.build_status_payload = patched_build
 
         try:
@@ -354,7 +358,7 @@ def cmd_scan_subcpu(session: EmuSession, args: argparse.Namespace) -> None:
             )
             results.append(res)
         finally:
-            session.subcpu.build_status_payload = orig_build
+            subcpu.build_status_payload = orig_build
     _emit_results(results, args.json)
 
 

@@ -23,13 +23,12 @@ from emu.hardware.board.bluetooth import SUBCPU_BT_CTRL_OFFSET, BluetoothSerial
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES
-from emu.hardware.board.lcd import LcdController
 from emu.hardware.board.power import POWER_PRESETS
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.board.subcpu import SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
-from emu.hardware.onchip.gpio import PORT3, PORTC, PORTF, PORTG, GpioController
+from emu.hardware.onchip.gpio import PORT3, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController

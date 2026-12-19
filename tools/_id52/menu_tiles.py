@@ -161,7 +161,9 @@ def render_badges(data, catalog, labels, font_path):
             for j in range(height):
                 for i in range(width):
                     pos = offset + 2 * ((j + y) * row["width"] + i + x)
-                    pixel = _blend(bg, fg, 15 - round(mask.getpixel((i, j)) / 17))
+                    px = mask.getpixel((i, j))
+                    level = int(px) if isinstance(px, (int, float)) else 0
+                    pixel = _blend(bg, fg, 15 - round(level / 17))
                     struct.pack_into(">H", result, pos, pixel)
     return bytes(result)
 

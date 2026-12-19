@@ -326,18 +326,28 @@ def main(argv: list[str] | None = None) -> int:
             args.dir, rom=args.rom, dsp=args.dsp, ext=args.ext,
             eeprom=args.eeprom, icf=args.icf, sd=args.sd,
         )
-        model_kwargs = {"model": device.model} if getattr(device, "model", "ID-52") != "ID-52" else {}
+        model = getattr(device, "model", "ID-52")
         if use_jit and not args.snapshot:
             started = time.perf_counter()
             warm = Mounts(inputs={**device.mounts.inputs, **device.mounts.outputs},
                           overrides=device.mounts.overrides)
-            EmuSession(b"", b"", eeprom=device.eeprom, mounts=warm, **model_kwargs).handle_action(
-                {"type": "tick", "count": 600}
+            warm_session = (
+                EmuSession(b"", b"", eeprom=device.eeprom, mounts=warm)
+                if model == "ID-52"
+                else EmuSession(b"", b"", eeprom=device.eeprom, mounts=warm, model=model)
             )
+            warm_session.handle_action({"type": "tick", "count": 600})
             print(f"PyPy JIT 预热耗时 {time.perf_counter() - started:.3f} s", file=sys.stderr)
-        session = EmuSession(
-            b"", b"", eeprom=device.eeprom, snapshot=args.snapshot,
-            sd_image=device.sd_image, mounts=device.mounts, **model_kwargs,
+        session = (
+            EmuSession(
+                b"", b"", eeprom=device.eeprom, snapshot=args.snapshot,
+                sd_image=device.sd_image, mounts=device.mounts,
+            )
+            if model == "ID-52"
+            else EmuSession(
+                b"", b"", eeprom=device.eeprom, snapshot=args.snapshot,
+                sd_image=device.sd_image, mounts=device.mounts, model=model,
+            )
         )
     except (SnapshotError, ValueError, OSError) as exc:
         parser.error(str(exc))

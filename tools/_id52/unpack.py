@@ -199,6 +199,8 @@ def main(argv: list[str] | None = None) -> int:
         "component1.elf": elf1,
         "component1.bin": img1,
     }
+    img3 = b""
+    img4 = b""
     if is_id50:
         img2 = images[1][1]
         c55x = parse_c55x(img2)
