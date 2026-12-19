@@ -7,13 +7,14 @@ import subprocess
 import sys
 import tempfile
 import wave
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
 import pymbelib
 from pymbelib.core import synth
 
-from emu.hardware.board.ambe import _Id50Decoder, unpack_id50_frame
+from emu.hardware.board.ambe import unpack_id50_frame
 from tools._id52.runtime import create_directory
 from tools.analysis.probe_hw import create_runtime_session
 
@@ -87,7 +88,7 @@ def main():
             for rev, package in [("006d446", "pyambe2400"), ("6bc610a", "pymbelib")]:
                 render(output / f"{package}-{rev}.wav", frames, historical_decoder(tmp, rev, package))
         render(output / "pypi.wav", frames, pymbelib.Ambe2400Decoder)
-        render(output / "id50.wav", frames, _Id50Decoder)
+        render(output / "id50.wav", frames, partial(pymbelib.Ambe2400Decoder, phase_correction=False))
         with patch.object(synth, "_PHASE_KERNEL_SCALE", 0):
             render(output / "phase-control.wav", frames, pymbelib.Ambe2400Decoder)
 
