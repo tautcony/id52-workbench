@@ -78,3 +78,33 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 ```sh
 uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_voltage_samples_refresh_without_source_change
 ```
+
+## 6. A/B 接收机与 Band Scope
+
+ID-52 的 IC2 通过 PLLCK、PLLDATA 和各路 STB 控制 LMX2571。IC206 对应 A 路，IC205 对应 B 路。模拟器拼接主控发给 IC2 的增量写入，按大端 Hz 读取 TX 偏移 8–11、12–15。20、21 分别控制两路。实测 00 工作、02 停用，其他值尚未定性，暂保留频率。TX 指总线发送方向。
+
+从仓库根目录运行。探针使用原厂 component、ICF 夹具 EEPROM、6500 ticks 冷启动，各组从同一快照开始。结果在 `build/probes/<版本>/rf/`。
+
+```sh
+for fw in 127 122; do
+  uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf "$fw"
+  uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf "$fw" ptt
+done
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf 127 receive
+```
+
+每个待机频点上方 25 kHz 放置带宽 4 kHz、强度 100 的信号。空闲 2000 ticks 后按 MENU、DOWN、ENT，每键后运行 650 ticks，最后再运行 2000 ticks。两版均得到以下结果。末列仅在 1.27 读取。
+
+| 场景 | 待机控制字 A/B | 扫描时 A/B | 非零 ADC | 0x4BDFC |
+|---|---|---|---|---|
+| air 单 A 120.500 AM | 00/02 | 自扫 / 关闭 | AN006 350 | 0 |
+| single 单 A 146.010 FM | 00/02 | 守候 / 扫描 | AN007 328 | 1 |
+| single_b 单 B 440.000 FM | 02/00 | 扫描 / 守候 | AN006 328 | 1 |
+| dual 双守候主 A | 00/00 | 自扫 / 守候 | AN006 328 | 0 |
+| dual_b 双守候主 B | 00/00 | 守候 / 自扫 | AN007 328 | 0 |
+
+每组扫描路有 31 个不同频点，另一路不变。相邻两次写入间均有对应 ADC 读取，首读延迟见探针 ADC delays。记录的是模拟器数据寄存器访问，无法据此断言硬件转换完成时刻。1.27 单 A 截图中航空峰在中心右一列，VHF 峰在右五列，瀑布亮点与峰对齐。双守候显示压缩频谱。
+
+修正前自扫经过偏频信号时 PORTF.5 短亮，1.27 航空一例为 tick 20502–20536。现 RSSI 即时变化，静噪要求同一频点驻留 60 ticks，离频立即关闭。十组偏频试验均未见 BUSY 边沿。1.27 的 receive 对照在 146.010 MHz 同频注入 1200 ticks，A 路 S 表满格，BUSY 亮，B 路守候。PTT 对照中两版按住 300、1200 ticks 均亮 TX，控制字为 02/00，松开 600 ticks 后恢复 00/00。
+
+面板按物理接收路径显示。频率为零显示关闭，连续三次间隔 1–50 ticks 的非零换频显示扫描，其他短驻留显示调谐。驻留满 60 ticks 后按 PORTC.0/1 低电平显示收听，高电平显示守候。收听表示静噪打开，未验证解调音频。快速连续转动 DIAL 可能短暂显示扫描。时间阈值是模拟参数。尚未核实广播 FM、其他扫速、不同调制的滤波与静噪曲线，以及 PLUS 和 ID-50。

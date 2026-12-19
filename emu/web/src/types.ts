@@ -117,7 +117,9 @@ interface Devices {
   } | null
   rf?: {
     supported: boolean
+    source?: string | null
     tuned_hz: number[]
+    activity: ('off' | 'tuning' | 'monitoring' | 'receiving' | 'scanning')[]
     signals: RfSignal[]
   }
 }

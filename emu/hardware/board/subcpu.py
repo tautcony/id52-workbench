@@ -24,6 +24,7 @@ FRAME_END = 0xFE
 FRAME_ESC = 0xFF
 
 STATUS_PAYLOAD_LEN = 53
+TX_REG_LEN = 64
 ENCODER_OFFSET = 48
 INPUT_STATUS_OFFSET = 51
 PLL_LOCK_OFFSET = 52
@@ -120,7 +121,9 @@ class SubCpuDevice:
         self._rx_byte_idx: int = 0
         self._rx_bit_idx: int = 0
 
+        self._tx_regs: bytearray = bytearray(TX_REG_LEN)
         self._tx_watchers: list[tuple[int, Callable[[int], None]]] = []
+        self._tx_range_watchers: list[tuple[int, int, Callable[[bytes], None]]] = []
 
     @property
     def _rx_pending(self) -> bool:
@@ -147,6 +150,7 @@ class SubCpuDevice:
         self._tx_bit_idx = 0
         self._tx_cur_byte = 0
         self._tx_frame.clear()
+        self._tx_regs[:] = bytes(TX_REG_LEN)
 
         self._rx_queue.clear()
         self._rx_active = False
@@ -299,9 +303,20 @@ class SubCpuDevice:
                 else:
                     self._set_miso(1)
 
+    @property
+    def tx_regs(self) -> bytes:
+        """Shadow copy of the Sub-CPU's master->slave register table."""
+        return bytes(self._tx_regs)
+
     def watch_tx_byte(self, offset: int, callback: Callable[[int], None]) -> None:
         """Register *callback(value)* for master->slave writes covering *offset*."""
         self._tx_watchers.append((offset, callback))
+
+    def watch_tx_range(self, start: int, length: int, callback: Callable[[bytes], None]) -> None:
+        """Register *callback(slice)* whenever a master->slave write touches [start, start+length)."""
+        if start < 0 or length <= 0 or start + length > TX_REG_LEN:
+            raise ValueError(f"invalid TX register range: [{start}, {start + length})")
+        self._tx_range_watchers.append((start, length, callback))
 
     def _process_tx_frame(self, frame: bytes) -> None:
         if not frame:
@@ -310,13 +325,19 @@ class SubCpuDevice:
         self.last_tx_frame = frame
         if frame[0] == FRAME_START and frame[-1] == FRAME_END:
             body = unescape_payload(frame[1:-1])
-            if len(body) >= 2 and self._tx_watchers:
+            if len(body) >= 2:
                 base = body[0]
                 payload = body[1:]
                 end = base + len(payload)
+                if base < TX_REG_LEN:
+                    write_end = min(end, TX_REG_LEN)
+                    self._tx_regs[base:write_end] = payload[:write_end - base]
                 for offset, callback in self._tx_watchers:
                     if base <= offset < end:
                         callback(payload[offset - base])
+                for start, length, callback in self._tx_range_watchers:
+                    if base < start + length and end > start:
+                        callback(bytes(self._tx_regs[start:start + length]))
             self.queue_status_frame()
         elif frame[0] == FRAME_SYNC:
             self.queue_status_frame()
