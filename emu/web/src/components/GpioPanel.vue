@@ -2,47 +2,42 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NSelect, NTag } from 'naive-ui'
 import { hex, useConsole } from '../console'
-import { GPIO_PIN_HINTS, ID50_PIN_HINTS } from '../hardwareHints'
+import { getHardwareProfile } from '../hardwareHints'
 
 const { state, apply } = useConsole()
 
-// 主控封装存在的端口与引脚位（不含不存在的 PH 及未引出位）
-const PORT_DEFS: { label: string; value: number; bits: number[] }[] = [
-  { label: 'P0', value: 0, bits: [7, 5, 3, 2, 1, 0] },
-  { label: 'P1', value: 1, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P2', value: 2, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P3', value: 3, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P4', value: 4, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P5', value: 5, bits: [3, 2, 1, 0] },
-  { label: 'P6', value: 6, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P7', value: 7, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'P8', value: 8, bits: [7, 6, 3, 2, 1, 0] },
-  { label: 'P9', value: 9, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PA', value: 10, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PB', value: 11, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PC', value: 12, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PD', value: 13, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PE', value: 14, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PF', value: 15, bits: [5, 4, 3, 2, 1, 0] },
-  { label: 'PG', value: 16, bits: [7, 6, 5, 4, 3, 2, 1, 0] },
-  { label: 'PJ', value: 18, bits: [5, 3] },
-]
-const ports = PORT_DEFS.map(({ label, value }) => ({ label, value }))
-const portByValue = Object.fromEntries(PORT_DEFS.map(p => [p.value, p]))
-const port = ref(3)
-const pin = ref(1)
+const profile = computed(() => getHardwareProfile(state.value?.model))
+const portDefs = computed(() => profile.value.gpioPorts)
+const portByValue = computed(() => Object.fromEntries(portDefs.value.map(p => [p.value, p])))
+const ports = computed(() => portDefs.value.map(({ label, value }) => ({ label, value })))
 
-const currentPortDef = computed(() => portByValue[port.value] ?? PORT_DEFS[0])
+const port = ref(profile.value.defaultGpio.port)
+const pin = ref(profile.value.defaultGpio.pin)
+
+const currentPortDef = computed(() => portByValue.value[port.value] ?? portDefs.value[0])
 const pins = computed(() => currentPortDef.value.bits.map(value => ({ label: `${currentPortDef.value.label}${value}`, value })))
 const currentPort = computed(() => state.value?.devices.gpio[port.value])
-const currentPinHint = computed(() => (state.value?.model === 'ID-50' ? ID50_PIN_HINTS : GPIO_PIN_HINTS)[`${port.value}:${pin.value}`])
+const currentPinHint = computed(() => profile.value.gpioHints[`${port.value}:${pin.value}`])
+const currentPinPeripheral = computed(() => Boolean(((currentPort.value?.pmr ?? 0) >> pin.value) & 1))
 
-watch(port, () => {
-  const validBits = currentPortDef.value.bits
-  if (!validBits.includes(pin.value)) {
-    pin.value = validBits[0]
-  }
-})
+function pinHint(bit: number) {
+  return profile.value.gpioHints[`${port.value}:${bit}`]
+}
+
+watch(
+  [profile, port],
+  () => {
+    if (!portByValue.value[port.value]) {
+      port.value = profile.value.defaultGpio.port
+      pin.value = profile.value.defaultGpio.pin
+      return
+    }
+    const validBits = currentPortDef.value.bits
+    if (!validBits.includes(pin.value)) {
+      pin.value = validBits[0]
+    }
+  },
+)
 
 function drive(level: number | null) {
   apply({ type: 'gpio', port: port.value, pin: pin.value, level })
@@ -69,6 +64,7 @@ function drive(level: number | null) {
       type="button"
       class="pin-cell"
       :class="{ selected: bit === pin }"
+      :title="pinHint(bit) ? `${pinHint(bit)!.label}${pinHint(bit)!.desc ? ` · ${pinHint(bit)!.desc}` : ''}` : undefined"
       @click="pin = bit"
     >
       <span class="pin-bit">{{ currentPortDef.label }}{{ bit }}</span>
@@ -79,14 +75,18 @@ function drive(level: number | null) {
           · {{ (currentPort.drive >> bit) & 1 ? 'H' : 'L' }}
         </template>
       </small>
+      <small v-if="pinHint(bit)" class="pin-tag">{{ pinHint(bit)!.label }}</small>
     </button>
   </div>
 
-  <div v-if="currentPinHint" class="pin-hint-bar">
-    <n-tag size="small" type="info" :bordered="false" class="mono-val">
+  <div v-if="currentPinHint || currentPinPeripheral" class="pin-hint-bar">
+    <n-tag v-if="currentPinHint" size="small" type="info" :bordered="false" class="mono-val">
       {{ currentPortDef.label }}{{ pin }} · {{ currentPinHint.label }}
     </n-tag>
-    <span v-if="currentPinHint.desc" class="legend">{{ currentPinHint.desc }}</span>
+    <n-tag v-if="currentPinPeripheral" size="small" type="warning" :bordered="false">
+      外设复用 (PMR)
+    </n-tag>
+    <span v-if="currentPinHint?.desc" class="legend">{{ currentPinHint.desc }}</span>
   </div>
 
   <p class="legend">外部驱动可能与按键或总线共用引脚。释放后由设备和上拉决定电平。</p>
@@ -104,7 +104,7 @@ function drive(level: number | null) {
       </thead>
       <tbody>
         <tr
-          v-for="def in PORT_DEFS"
+          v-for="def in portDefs"
           :key="def.value"
           :class="{ selected: def.value === port }"
           style="cursor: pointer"
@@ -149,6 +149,7 @@ function drive(level: number | null) {
   color: inherit;
   cursor: pointer;
   font: inherit;
+  min-width: 0;
 }
 .pin-cell:hover {
   border-color: var(--accent);
@@ -161,6 +162,14 @@ function drive(level: number | null) {
 .pin-val {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 14px;
+}
+.pin-tag {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10px;
+  color: var(--accent);
 }
 .pin-hint-bar {
   display: flex;

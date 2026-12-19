@@ -2,30 +2,74 @@
 import { computed, ref, watch } from 'vue'
 import { NButton, NInputNumber, NSlider, NTag } from 'naive-ui'
 import { fmt, hex, useConsole } from '../console'
-import { ADC_CHANNEL_HINTS } from '../hardwareHints'
+import { formatAdcChannel, getHardwareProfile, type AdcUnitDef } from '../hardwareHints'
 
 const { state, apply } = useConsole()
-const channel = ref(6)
+
+const profile = computed(() => getHardwareProfile(state.value?.model))
+const adcUnits = computed<AdcUnitDef[]>(() => {
+  const fromState = state.value?.devices.adc.units
+  if (fromState?.length) {
+    return fromState.map(u => ({
+      unit: u.unit,
+      label: `S12AD${u.unit}`,
+      channels: u.channels,
+    }))
+  }
+  return profile.value.adcUnits
+})
+
+const unit = ref(profile.value.defaultAdc.unit)
+const channel = ref(profile.value.defaultAdc.channel)
 const value = ref(0)
 
-const currentHint = computed(() => ADC_CHANNEL_HINTS[`0:${channel.value}`])
-const adcChannels = computed(() => (state.value?.devices.adc.channels[0] ?? []).slice(0, 8))
+const currentSample = computed(() => state.value?.devices.adc.channels[unit.value]?.[channel.value] ?? 0)
+const currentHint = computed(() => profile.value.adcHints[`${unit.value}:${channel.value}`])
+const powerLinked = computed(() => {
+  const p = state.value?.devices.power_adc
+  return Boolean(p && p.unit === unit.value && (p.dc === channel.value || p.sense === channel.value || p.battery === channel.value))
+})
 
 watch(
-  channel,
-  () => {
-    value.value = state.value?.devices.adc.channels[0]?.[channel.value] ?? 0
+  adcUnits,
+  (units) => {
+    const found = units.find(u => u.unit === unit.value)
+    if (!found) {
+      unit.value = units[0]?.unit ?? profile.value.defaultAdc.unit
+      channel.value = units[0]?.channels[0] ?? profile.value.defaultAdc.channel
+      return
+    }
+    if (!found.channels.includes(channel.value)) {
+      channel.value = found.channels[0] ?? 0
+    }
+  },
+)
+
+watch(
+  [unit, channel, currentSample],
+  ([, , sample]) => {
+    value.value = sample
   },
   { immediate: true },
 )
 
+function channelSample(u: number, ch: number): number {
+  return state.value?.devices.adc.channels[u]?.[ch] ?? 0
+}
+
+function unitConversions(u: number): number | null {
+  const counts = state.value?.devices.adc.unit_conversions
+  return counts && u < counts.length ? counts[u] : null
+}
+
 function applyValue(next = value.value) {
   const clamped = Math.max(0, Math.min(4095, Math.round(next ?? 0)))
   value.value = clamped
-  apply({ type: 'adc', unit: 0, channel: channel.value, value: clamped })
+  apply({ type: 'adc', unit: unit.value, channel: channel.value, value: clamped })
 }
 
-function selectChannel(ch: number, sample: number) {
+function selectChannel(u: number, ch: number, sample: number) {
+  unit.value = u
   channel.value = ch
   value.value = sample
 }
@@ -40,7 +84,10 @@ function selectChannel(ch: number, sample: number) {
   <div class="adc-editor">
     <div class="adc-row">
       <n-tag size="small" :type="currentHint ? 'info' : 'default'" :bordered="false" class="mono-val">
-        S12AD0 · AN00{{ channel }}{{ currentHint ? ` · ${currentHint.label}` : '' }}
+        S12AD{{ unit }} · {{ formatAdcChannel(unit, channel) }}{{ currentHint ? ` · ${currentHint.label}` : '' }}
+      </n-tag>
+      <n-tag v-if="powerLinked" size="small" type="warning" :bordered="false">
+        电源联动
       </n-tag>
       <n-input-number
         v-model:value="value"
@@ -72,27 +119,38 @@ function selectChannel(ch: number, sample: number) {
     </div>
   </div>
 
-  <div class="adc-grid">
-    <button
-      v-for="(sample, i) in adcChannels"
-      :key="i"
-      type="button"
-      class="adc-ch"
-      :class="{ selected: i === channel }"
-      @click="selectChannel(i, sample)"
-    >
-      <span class="adc-ch-row">
-        <span class="adc-ch-name">AN00{{ i }}</span>
-        <b>0x{{ hex(sample, 3) }}</b>
-      </span>
-      <span class="adc-ch-row adc-ch-sub">
-        <span class="adc-ch-tag">{{ ADC_CHANNEL_HINTS[`0:${i}`]?.label ?? '' }}</span>
-        <span class="legend">{{ sample }}</span>
-      </span>
-      <span class="adc-bar" aria-hidden="true">
-        <i :style="{ width: `${(sample / 4095) * 100}%` }" />
-      </span>
-    </button>
+  <div class="adc-units">
+    <section v-for="u in adcUnits" :key="u.unit" class="adc-unit-section">
+      <div v-if="adcUnits.length > 1" class="adc-unit-heading">
+        <strong class="mono-val">{{ u.label }}</strong>
+        <span v-if="unitConversions(u.unit) !== null" class="legend">
+          已转换 {{ fmt(unitConversions(u.unit) ?? 0) }} 次
+        </span>
+      </div>
+      <div class="adc-grid">
+        <button
+          v-for="ch in u.channels"
+          :key="`${u.unit}:${ch}`"
+          type="button"
+          class="adc-ch"
+          :class="{ selected: u.unit === unit && ch === channel }"
+          :title="profile.adcHints[`${u.unit}:${ch}`]?.desc"
+          @click="selectChannel(u.unit, ch, channelSample(u.unit, ch))"
+        >
+          <span class="adc-ch-row">
+            <span class="adc-ch-name">{{ formatAdcChannel(u.unit, ch) }}</span>
+            <b>0x{{ hex(channelSample(u.unit, ch), 3) }}</b>
+          </span>
+          <span class="adc-ch-row adc-ch-sub">
+            <span class="adc-ch-tag">{{ profile.adcHints[`${u.unit}:${ch}`]?.label ?? '' }}</span>
+            <span class="legend">{{ channelSample(u.unit, ch) }}</span>
+          </span>
+          <span class="adc-bar" aria-hidden="true">
+            <i :style="{ width: `${(channelSample(u.unit, ch) / 4095) * 100}%` }" />
+          </span>
+        </button>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -121,6 +179,20 @@ function selectChannel(ch: number, sample: number) {
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
+}
+.adc-units {
+  display: grid;
+  gap: 12px;
+}
+.adc-unit-section {
+  display: grid;
+  gap: 6px;
+}
+.adc-unit-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
 }
 .adc-grid {
   display: grid;

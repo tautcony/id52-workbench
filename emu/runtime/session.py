@@ -262,9 +262,12 @@ class EmuSession:
             self.bluetooth.install(self.mem, self.icu)
         else:
             self.bluetooth = None
-        self.sdhi = SdhiController(
-            None if self.sd_image is None else SdCard(self.sd_image, path=self._sd_path)
-        )
+        previous_sd = getattr(self, "sdhi", None)
+        sd_card = None if self.sd_image is None else SdCard(self.sd_image, path=self._sd_path)
+        if sd_card is not None and previous_sd is not None and previous_sd.card is not None:
+            sd_card.reads = previous_sd.card.reads
+            sd_card.writes = previous_sd.card.writes
+        self.sdhi = SdhiController(sd_card)
         self.sdhi.install(self.mem, self.icu)
 
         previous_power = getattr(self, "power", None)
@@ -282,7 +285,11 @@ class EmuSession:
         self.keypad = self.model.create_keypad()
         if self.keypad is not None:
             self.keypad.install(self.gpio, self.subcpu)
+        previous_eeprom = getattr(self, "eeprom_dev", None)
         self.eeprom_dev = Eeprom24xxDevice(self.eeprom, eeprom_path=self._eeprom_path)
+        if previous_eeprom is not None:
+            self.eeprom_dev.reads = previous_eeprom.reads
+            self.eeprom_dev.writes = previous_eeprom.writes
         self.eeprom_dev.split_paths = {k:p for k,p in self.mounts.outputs.items() if k in ("ic31","ic32")}
         self.eeprom_dev.install(self.gpio)
 
@@ -705,7 +712,7 @@ class EmuSession:
     def display_visible(self) -> bool:
         if not self.gpio.pdr[PORTG] & _PORTG_BACKLIGHT_MASK:
             return True
-        if not self.backlight_on():
+        if self._deep_standby:
             return False
         return self.lcd.display_on and self.lcd.sleep_out
 

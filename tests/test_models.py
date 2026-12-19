@@ -6,7 +6,7 @@ from pathlib import Path
 from emu.core.storage import PARTS
 from emu.runtime import monitor
 from emu.runtime.images import open_directory
-from emu.runtime.models import ID50_MODEL, ID52_MODEL, BoardModel, resolve_model
+from emu.runtime.models import ID50_MODEL, ID52_MODEL, ID52_PLUS_MODEL, BoardModel, resolve_model
 from emu.runtime.session import EmuSession
 from emu.utils.icf import EEPROM_SIZE
 
@@ -15,6 +15,9 @@ class ModelAbstractionTests(unittest.TestCase):
     def test_resolve_model(self):
         self.assertIs(resolve_model(), ID52_MODEL)
         self.assertIs(resolve_model("id52"), ID52_MODEL)
+        self.assertIs(resolve_model("id52plus"), ID52_PLUS_MODEL)
+        self.assertIs(resolve_model("ID-52 PLUS"), ID52_PLUS_MODEL)
+        self.assertIs(resolve_model("id-52+"), ID52_PLUS_MODEL)
         self.assertIs(resolve_model("id50"), ID50_MODEL)
         self.assertIs(resolve_model("ID-50"), ID50_MODEL)
         custom = BoardModel(
@@ -90,3 +93,29 @@ class ModelAbstractionTests(unittest.TestCase):
             self.assertEqual(device.model, "ID-50")
             self.assertNotIn("parallel", device.mounts.inputs)
             self.assertNotIn("sub-code", device.mounts.inputs)
+
+    def test_adc_units_profile_and_telemetry(self):
+        self.assertEqual([u.unit for u in ID52_MODEL.adc_units], [0])
+        self.assertEqual([u.unit for u in ID50_MODEL.adc_units], [0, 1])
+        rom = bytearray(b"\xff" * 0x200000)
+        rom[0:4] = bytes((0x00, 0x00, 0x00, 0x2E))
+        rom[-4:] = (0xFFE00000).to_bytes(4, "big")
+        for model, expected_units in (("ID-52", [0]), ("ID-50", [0, 1])):
+            with self.subTest(model=model):
+                s = EmuSession(bytes(rom), b"", model=model)
+                s.mem.write_u8(0x00089000, 0x80)  # S12AD0 ADST
+                s.mem.write_u8(0x00089100, 0x80)  # S12AD1 ADST
+                s.mem.write_u8(0x00089100, 0x80)  # S12AD1 ADST
+                s.gpio.pmr[1] = 0x0C
+                telem = monitor.telemetry(s)
+                self.assertEqual([u["unit"] for u in telem["adc"]["units"]], expected_units)
+                self.assertEqual(telem["adc"]["conversions"], 3)
+                self.assertEqual(telem["adc"]["unit_conversions"], [1, 2])
+                self.assertEqual(telem["gpio"][1]["pmr"], 0x0C)
+                monitor.configure(s, {"type": "adc", "unit": 1, "channel": 7, "value": 640})
+                self.assertEqual(monitor.telemetry(s)["adc"]["channels"][1][7], 640)
+                snap = s.save_snapshot()
+                s.adc.reset()
+                self.assertEqual(s.adc.unit_conversions, [0, 0])
+                s.load_snapshot(snap)
+                self.assertEqual(s.adc.unit_conversions, [1, 2])

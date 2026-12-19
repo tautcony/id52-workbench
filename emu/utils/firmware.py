@@ -4,23 +4,36 @@ import re
 from typing import Any
 
 
+_HEADER_OFFSETS = (0, 0x8000)
+_MODEL_PREFIXES = (b"DX3867 ", b"DX4389 ")
+
+
+def firmware_header_offset(rom: bytes) -> int | None:
+    """Return the offset (0 or 0x8000) where a valid ICOM RX firmware header starts."""
+    for base in _HEADER_OFFSETS:
+        if len(rom) < base + 0x28:
+            continue
+        raw_fw = rom[base : base + 8].split(b"\0", 1)[0]
+        raw_rx = rom[base + 0x1C : base + 0x28]
+        if not raw_rx.startswith(_MODEL_PREFIXES):
+            continue
+        try:
+            fw = raw_fw.decode("ascii")
+            rx = raw_rx[7:12].decode("ascii")
+        except UnicodeDecodeError:
+            continue
+        if re.fullmatch(r"\d+\.\d{2}-\d{3}", fw) and re.fullmatch(r"V\d+\.\d{2}", rx):
+            return base
+    return None
+
+
 def firmware_identity(rom: bytes) -> tuple[str, str] | None:
     """Extract (firmware version, RX firmware version) from the ROM header."""
-    if len(rom) < 0x28:
+    base = firmware_header_offset(rom)
+    if base is None:
         return None
-    raw_fw = rom[:8].split(b"\0", 1)[0]
-    raw_rx = rom[0x1C:0x28]
-    if not raw_rx.startswith(b"DX3867 "):
-        return None
-    try:
-        fw = raw_fw.decode("ascii")
-        rx = raw_rx[7:12].decode("ascii")
-    except UnicodeDecodeError:
-        return None
-    if not re.fullmatch(r"\d+\.\d{2}-\d{3}", fw):
-        return None
-    if not re.fullmatch(r"V\d+\.\d{2}", rx):
-        return None
+    fw = rom[base : base + 8].split(b"\0", 1)[0].decode("ascii")
+    rx = rom[base + 0x23 : base + 0x28].decode("ascii")
     return fw, rx
 
 

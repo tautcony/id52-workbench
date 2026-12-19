@@ -519,7 +519,15 @@ class SdhiController:
             "fixed": self.fixed.hex() if self.fixed is not None else None,
             "card": None
             if card is None
-            else {"state": card.state, "app": card.app, "polls": card.polls, "block_len": card.block_len, "bus4": card.bus4},
+            else {
+                "state": card.state,
+                "app": card.app,
+                "polls": card.polls,
+                "block_len": card.block_len,
+                "bus4": card.bus4,
+                "reads": card.reads,
+                "writes": card.writes,
+            },
         }
 
     def restore(self, data: dict) -> None:
@@ -537,3 +545,5 @@ class SdhiController:
             self.card.state, self.card.app = int(card["state"]), bool(card["app"])
             self.card.polls, self.card.block_len = int(card["polls"]), int(card["block_len"])
             self.card.bus4 = bool(card["bus4"])
+            self.card.reads = int(card.get("reads", 0))
+            self.card.writes = int(card.get("writes", 0))

@@ -326,6 +326,13 @@ class KeypadAndAdcTests(unittest.TestCase):
         self.assertFalse(session.tx_led_on())
         self.assertFalse(session.busy_led_on())
         session.cpu.waiting = False
+        # Transflective color LCD remains visible (dimmed in UI) with backlight off.
+        self.assertTrue(session.display_visible())
+        self.assertNotEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+        self.assertEqual(session.frame_png(), png_on)
+        # Turning the LCD panel off (DISPOFF) blanks frame output.
+        session.mem.write_u16(0x0600FFFE, 0x28)  # DISPOFF
+        self.assertFalse(session.display_visible())
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
         self.assertNotEqual(session.frame_png(), png_on)
 
@@ -429,7 +436,8 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertFalse(session.gpio.podr[PORTG] & 0x80)
         self.assertFalse(session.backlight_on())
         self.assertTrue(any(session.lcd.frame_bytes()))
-        self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
+        self.assertTrue(session.display_visible())
+        self.assertTrue(any(session.frame_raw()))
         session.keypad.press("SQL")
         session._advance_ticks(200)
         session.keypad.release("SQL")
@@ -477,10 +485,22 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertTrue(any(session.frame_raw()))
         session._advance_ticks(12000)
         self.assertTrue(session.cpu.waiting)
+        self.assertFalse(session._deep_standby)
         self.assertFalse(session.panel_powered())
         self.assertFalse(session.backlight_on())
         self.assertFalse(session.tx_led_on())
         self.assertFalse(session.busy_led_on())
+        # With external DC connected, ID-52 keeps the LCD on for the Charging... screen.
+        self.assertTrue(session.lcd.display_on)
+        self.assertTrue(session.display_visible())
+        self.assertTrue(any(session.frame_raw()))
+
+        # Disconnecting external DC turns the LCD off and enters deep standby.
+        session.handle_action({"type": "power", "external_connected": False})
+        session._advance_ticks(3000)
+        self.assertTrue(session._deep_standby)
+        self.assertFalse(session.lcd.display_on)
+        self.assertFalse(session.display_visible())
         self.assertEqual(session.frame_raw(), bytes(len(session.frame_raw())))
 
         # Press PWR again -> IRQ1 wakes CPU and boots back to standby
@@ -488,6 +508,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         session.schedule_key({"key": "PWR", "ticks": 500})
         session._advance_ticks(500)
         session._advance_ticks(4500)
+        self.assertFalse(session._deep_standby)
         self.assertFalse(session.cpu.waiting)
         self.assertTrue(session.backlight_on())
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)

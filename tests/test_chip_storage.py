@@ -171,3 +171,89 @@ class ChipStorageTests(unittest.TestCase):
             self.assertEqual(s.eeprom[65], 0x55)
             self.assertEqual(storage_bytes(s, "ic32"), b.read_bytes())
             self.assertEqual(storage_bytes(s, "ic31"), a.read_bytes())
+
+    def test_id50_and_plus_headers_overrides_and_topology_segments(self):
+        from emu.runtime.images import open_directory
+        from emu.utils.firmware import image_diagnostics
+
+        for model, prefix, fw, rx in (
+            ("ID-50", b"DX4389 ", b"1.05-000", b"V3.41"),
+            ("ID-52 PLUS", b"DX3867 ", b"1.13-000", b"V3.31"),
+        ):
+            with self.subTest(model=model):
+                short_rom = bytearray(b"\xff" * 0x1F8000)
+                short_rom[:8] = fw
+                short_rom[0x1C:0x28] = prefix + rx
+                short_rom[-4:] = (0xFFE08000).to_bytes(4, "big")
+                padded = b"\xff" * 0x8000 + bytes(short_rom)
+                diag = image_diagnostics(padded)
+                self.assertTrue(diag["valid"])
+                self.assertEqual((diag["firmware"], diag["rx"]), (fw.decode(), rx.decode()))
+                with patch.object(EmuSession, "_run_steps"):
+                    s = EmuSession(padded, b"", model=model)
+                rows = {r["id"]: r for r in storage_map(s)}
+                self.assertEqual(rows["rx-code"]["offset"], 0x208000)
+                self.assertEqual(rows["rx-code"]["payload_size"], 0x1F8000)
+                self.assertEqual(rows["spi"]["payload_size"], 0x30000 if model == "ID-50" else 0x40000)
+
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
+            root = Path(directory) / "id50"
+            root.mkdir()
+            (root / "runtime.json").write_text('{"model": "ID-50"}\n', encoding="utf-8")
+            (root / "rx-code.bin").write_bytes(b"\xff" * 0x400000)
+            (root / "rx-data.bin").write_bytes(b"\xff" * 0x10000)
+            (root / "spi.bin").write_bytes(b"\xff" * 0x80000)
+            (root / "eeprom.bin").write_bytes(b"\xff" * 0x40000)
+            override_rom = Path(directory) / "component1.bin"
+            payload = bytearray(b"\xaa" * 0x1F8000)
+            payload[:8] = b"1.05-000"
+            payload[0x1C:0x28] = b"DX4389 V3.41"
+            override_rom.write_bytes(payload)
+            device = open_directory(root, rom=override_rom)
+            with patch.object(EmuSession, "_run_steps"):
+                s = EmuSession(b"", b"", eeprom=device.eeprom, mounts=device.mounts, model=device.model)
+            row = next(r for r in storage_map(s) if r["id"] == "rx-code")
+            self.assertEqual(row["override"], {"file": "component1.bin", "start": 0x208000, "end": 0x3FFFFF})
+            self.assertEqual(s.mem.read_bytes(0xFFE08000, 8), b"1.05-000")
+            self.assertEqual(s.mem.read_u8(0xFFE07FFF), 0xFF)
+            bad_override = Path(directory) / "too_large.bin"
+            bad_override.write_bytes(b"\xff" * 0x200000)
+            with self.assertRaises(ValueError):
+                open_directory(root, rom=bad_override)
+
+        # Every model derives rx-code layout purely from its BoardModel profile, even on blank ROM.
+        for model, expected in (
+            ("ID-52", (0x200000, 0x200000)),
+            ("ID-52 PLUS", (0x208000, 0x1F8000)),
+            ("ID-50", (0x208000, 0x1F8000)),
+        ):
+            with self.subTest(blank_model=model):
+                with patch.object(EmuSession, "_run_steps"):
+                    blank = EmuSession(b"\xff" * 0x200000, b"", model=model)
+                row = next(r for r in storage_map(blank) if r["id"] == "rx-code")
+                self.assertEqual((row["offset"], row["payload_size"]), expected)
+
+    def test_eeprom_sd_counters_and_spi_jedec_id(self):
+        with patch.object(EmuSession, "_run_steps"):
+            s = EmuSession(_make_rom(), b"", sd_image=bytearray(512 * 1024))
+        s.eeprom_dev.reads = 123
+        s.eeprom_dev.writes = 45
+        s.sdhi.card.reads = 1024
+        s.sdhi.card.writes = 512
+        snap = s.save_snapshot()
+        s._reset(boot_steps=0)
+        rows = {r["id"]: r for r in storage_map(s)}
+        self.assertEqual((rows["eeprom"]["read"], rows["eeprom"]["written"]), (123, 45))
+        self.assertEqual((rows["sd"]["read"], rows["sd"]["written"]), (1024, 512))
+        s.eeprom_dev.reads = s.eeprom_dev.writes = 0
+        s.sdhi.card.reads = s.sdhi.card.writes = 0
+        s.load_snapshot(snap)
+        rows = {r["id"]: r for r in storage_map(s)}
+        self.assertEqual((rows["eeprom"]["read"], rows["eeprom"]["written"]), (123, 45))
+        self.assertEqual((rows["sd"]["read"], rows["sd"]["written"]), (1024, 512))
+        spi = s.spiflash
+        spi._start_command()
+        spi._spi_tx_byte(0x9F)
+        jedec = tuple(spi._spi_tx_byte(0xFF) for _ in range(3))
+        spi._end_command()
+        self.assertEqual(jedec, (0x1C, 0x30, 0x13))

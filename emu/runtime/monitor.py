@@ -91,8 +91,13 @@ def telemetry(session):
             "cmt": [{"running": t.running, "counter": t.cmcnt, "compare": t.cmcor} for t in timers._cmt],
         },
         "gpio": [{"input": gpio.read_port(i), "output": gpio.podr[i], "direction": gpio.pdr[i],
-                  "mask": gpio.ext_mask[i], "drive": gpio.ext_drive[i]} for i in range(19)],
-        "adc": {"channels": [list(c) for c in session.adc._channels], "conversions": session.adc.conversions},
+                  "mask": gpio.ext_mask[i], "drive": gpio.ext_drive[i], "pmr": gpio.pmr[i]} for i in range(19)],
+        "adc": {
+            "channels": [list(c) for c in session.adc._channels],
+            "conversions": session.adc.conversions,
+            "unit_conversions": list(session.adc.unit_conversions),
+            "units": [{"unit": spec.unit, "channels": list(spec.channels)} for spec in session.model.adc_units],
+        },
         "lcd": session.lcd.diagnostics(),
         "subcpu": {"connected": False, "tx": 0, "rx": 0, "encoders": list(session._encoders),
                    "pressed": sorted(session.keypad.pressed_keys) if session.keypad is not None else [],
@@ -144,13 +149,15 @@ def storage_map(session):
         chip = session.chips.get(key)
         src = session.mounts.sources.get(key)
         output = chip.path.name if chip and chip.path else None
+        offset, payload_size = session.model.payload_layout(key, part)
         override = None
         if key in session.mounts.overrides:
             path, length = session.mounts.overrides[key]
-            override = {"file": path.name, "start": part.offset, "end": part.offset + length - 1}
+            start = session.model.payload_offset(key, part, length)
+            override = {"file": path.name, "start": start, "end": start + length - 1}
         owner = session.model.cpu_label if key.startswith("rx-") else part.owner
         rows.append(dict(id=key, owner=owner, name=part.name, size=part.size, mapping=part.mapping,
-                         payload=part.payload, offset=part.offset, override=override,
+                         payload=part.payload, offset=offset, payload_size=payload_size, override=override,
                          access=part.access, source=src, output=output,
                          read=chip.reads if chip else None,
                          written=chip.written if chip else 0,

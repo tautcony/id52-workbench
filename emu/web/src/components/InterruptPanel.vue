@@ -2,10 +2,12 @@
 import { computed, ref } from 'vue'
 import { NEmpty, NSwitch, NTag } from 'naive-ui'
 import { fmt, useConsole } from '../console'
-import { IRQ_VECTOR_HINTS } from '../hardwareHints'
+import { getHardwareProfile } from '../hardwareHints'
 
 const { state } = useConsole()
 const enabledOnly = ref(true)
+
+const irqHints = computed(() => getHardwareProfile(state.value?.model).irqHints)
 
 const visibleIrqs = computed(() => {
   const irqs = state.value?.devices.irq ?? []
@@ -45,7 +47,7 @@ const visibleIrqs = computed(() => {
         <tbody>
           <tr v-for="irq in visibleIrqs" :key="irq.vector">
             <td class="mono-val" style="text-align: left">V{{ irq.vector }}</td>
-            <td class="legend" :title="IRQ_VECTOR_HINTS[irq.vector]?.desc">{{ IRQ_VECTOR_HINTS[irq.vector]?.label ?? '—' }}</td>
+            <td class="legend" :title="irqHints[irq.vector]?.desc">{{ irqHints[irq.vector]?.label ?? '—' }}</td>
             <td class="mono-val">{{ irq.priority }}</td>
             <td>
               <n-tag size="tiny" :type="irq.enabled ? 'success' : 'default'" :bordered="false">

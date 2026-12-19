@@ -165,6 +165,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
         "system": {
             "syscr0": int(system.syscr0),
             "syscr1": int(system.syscr1),
+            "sbycr": int(system.sbycr),
             "mstpcra": int(system.mstpcra),
             "mstpcrb": int(system.mstpcrb),
             "mstpcrc": int(system.mstpcrc),
@@ -309,6 +310,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
             "conversions": int(adc.conversions),
+            "unit_conversions": [int(v) for v in adc.unit_conversions],
         },
         "subcpu": None if subcpu is None else {
             "connected": bool(subcpu.connected),
@@ -331,6 +333,7 @@ def build_manifest(session: EmuSession) -> dict[str, Any]:
         },
         "keypad": None if keypad is None else keypad.snapshot(),
         "eeprom_dev": {
+            "reads": int(eeprom_dev.reads),
             "writes": int(eeprom_dev.writes),
             "state": eeprom_dev._state.name,
             "next_state": eeprom_dev._next_state.name,
@@ -635,6 +638,7 @@ def apply_snapshot(
         # Older snapshots stored MOSCWTCR under the legacy "mofcr" key.
         system.moscwtcr = int(sys_d.get("mofcr", 0))
         system.mofcr = 0
+    system.sbycr = int(sys_d.get("sbycr", 0x8000 if sess_d.get("deep_standby") else 0)) & 0xFFFF
     system.hocopcr = int(sys_d.get("hocopcr", 0))
     system.volsr = int(sys_d.get("volsr", 0))
     system.dpsbycr = int(sys_d.get("dpsbycr", 0))
@@ -752,6 +756,11 @@ def apply_snapshot(
         _copy_into_bytearray(adc._regs[idx], _hex_to_bytes(reg_hex, expected_len=len(adc._regs[idx]), name=f"adc.regs[{idx}]"), f"adc.regs[{idx}]")
     adc._channels = [[int(v) for v in unit] for unit in adc_d["channels"]]
     adc.conversions = int(adc_d["conversions"])
+    unit_convs = adc_d.get("unit_conversions")
+    if isinstance(unit_convs, list) and len(unit_convs) == 2:
+        adc.unit_conversions = [int(v) for v in unit_convs]
+    else:
+        adc.unit_conversions = [adc.conversions, 0]
 
     if "power" not in manifest and session.model.adc_power is not None:
         # Older direct-input snapshots saved floating PLL pins and unconnected ADC defaults.
@@ -796,6 +805,7 @@ def apply_snapshot(
 
     # Apply Eeprom24xxDevice.
     eeprom_dev = session.eeprom_dev
+    eeprom_dev.reads = int(eep_d.get("reads", 0))
     eeprom_dev.writes = int(eep_d["writes"])
     eeprom_dev._state = eeprom_mod._I2cState[eep_d["state"]]
     eeprom_dev._next_state = eeprom_mod._I2cState[eep_d["next_state"]]

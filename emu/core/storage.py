@@ -119,7 +119,8 @@ class Mounts:
                 payload = f.read(length)
             if len(payload) != length:
                 raise ValueError(f"读取覆盖文件失败：{path}")
-            chip.overlay(part.offset, payload)
+            overlay_offset = part.size - length if key == "rx-code" else part.offset
+            chip.overlay(overlay_offset, payload)
         return chip
 
     def flash_chips(self, rom: bytes, ext: bytes, dsp: bytes) -> dict[str, Chip]:

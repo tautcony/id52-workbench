@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable
 
+from emu.core.storage import Part
 from emu.hardware.board.dsp_id50 import DspProtocol, seed_id50_flash
 from emu.hardware.board.dsp_id52 import DspSerial
 from emu.hardware.board.keypad import KeypadDevice
@@ -16,6 +17,14 @@ from emu.hardware.board.power import AdcPowerInputs, PowerSupply
 from emu.hardware.board.subcpu import SubCpuDevice
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import PORT3, PORTB, PORTC, PORTG, GpioController
+
+
+@dataclass(frozen=True)
+class AdcUnitSpec:
+    """Exposed S12AD unit and wired channel indices for a board model."""
+
+    unit: int
+    channels: tuple[int, ...] = tuple(range(8))
 
 
 @dataclass(frozen=True)
@@ -38,6 +47,7 @@ class BoardModel:
     has_psram: bool = True
     cpu_label: str = "IC1 · RX71M"
 
+    adc_units: tuple[AdcUnitSpec, ...] = (AdcUnitSpec(0, tuple(range(8))),)
     adc_power: AdcPowerInputs | None = None
     adc_defaults: tuple[tuple[int, int, int], ...] = ()
 
@@ -63,6 +73,21 @@ class BoardModel:
         if key == "sram":
             return self.has_psram
         return True
+
+    def payload_offset(self, key: str, part: Part, payload_size: int | None = None) -> int:
+        """Return the flash offset of a component payload within its physical part."""
+        size = self.component_sizes.get(key, 0) if payload_size is None else payload_size
+        if key == "rx-code" and size:
+            # RX code flash is right-aligned to the reset vector at 0xFFFFFFFC.
+            return part.size - size
+        return part.offset
+
+    def payload_layout(self, key: str, part: Part) -> tuple[int, int]:
+        """Return (offset, payload_size) directly from this model profile."""
+        if not part.payload:
+            return part.offset, 0
+        size = self.component_sizes.get(key, 0)
+        return self.payload_offset(key, part, size), size
 
     def create_lcd(self) -> Any:
         """Instantiate the LCD controller configured for this model."""
@@ -116,11 +141,17 @@ ID52_MODEL = BoardModel(
     keypad_kind="id52",
 )
 
+ID52_PLUS_MODEL = replace(
+    ID52_MODEL,
+    name="ID-52 PLUS",
+    component_sizes={**ID52_MODEL.component_sizes, "rx-code": 0x1F8000},
+)
+
 ID50_MODEL = BoardModel(
     name="ID-50",
     components=("rx-code", "spi"),
     component_sizes={
-        "rx-code": 0x200000,
+        "rx-code": 0x1F8000,
         "spi": 0x30000,
     },
     required_images=("rx-code", "rx-data", "spi"),
@@ -131,6 +162,7 @@ ID50_MODEL = BoardModel(
     has_gps=True,
     # PB4 MIC_PTT idle low, PB6/7 PLLs locked, PC0/1 squelch closed.
     gpio_pulls=((PORTB, 0xC0, True), (PORTB, 0x10, False), (PORTC, 0x03, True)),
+    adc_units=(AdcUnitSpec(0, tuple(range(8))), AdcUnitSpec(1, tuple(range(8)))),
     adc_power=AdcPowerInputs(unit=1, dc=4, sense=0, battery=5),
     # J1.05 packs these sensor readings into ten bits. 0xC00 would read as zero.
     adc_defaults=((1, 1, 512), (1, 6, 512), (1, 7, 512)),
@@ -142,12 +174,19 @@ ID50_MODEL = BoardModel(
 
 MODELS: dict[str, BoardModel] = {
     "ID-52": ID52_MODEL,
+    "ID-52 PLUS": ID52_PLUS_MODEL,
     "ID-50": ID50_MODEL,
 }
 
 _ALIASES: dict[str, str] = {
     "id52": "ID-52",
     "id-52": "ID-52",
+    "id52plus": "ID-52 PLUS",
+    "id-52plus": "ID-52 PLUS",
+    "id52 plus": "ID-52 PLUS",
+    "id-52 plus": "ID-52 PLUS",
+    "id52+": "ID-52 PLUS",
+    "id-52+": "ID-52 PLUS",
     "id50": "ID-50",
     "id-50": "ID-50",
 }

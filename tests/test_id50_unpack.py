@@ -71,6 +71,10 @@ class ID50UnpackTests(unittest.TestCase):
             self.assertEqual(spi[0x3FFEE:0x3FFEE + len(marker)], marker)
             manifest = json.loads((target / "runtime.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["model"], "ID-50")
+            self.assertEqual(manifest["components"][0]["offset"], 0x208000)
+            self.assertEqual(manifest["components"][0]["size"], 0x1F8000)
+            self.assertEqual(manifest["components"][1]["offset"], 0x0)
+            self.assertEqual(manifest["components"][1]["size"], 0x30000)
 
     def test_verify_and_disasm(self):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:

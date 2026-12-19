@@ -29,6 +29,7 @@ class S12AdController:
             [val] * NUM_CHANNELS,
         ]
         self.conversions: int = 0
+        self.unit_conversions: list[int] = [0, 0]
 
     def install(self, mem: MemoryBus) -> None:
         """Bind S12AD0 and S12AD1 register regions onto the memory bus."""
@@ -69,6 +70,7 @@ class S12AdController:
             for i in range(len(regs)):
                 regs[i] = 0
         self.conversions = 0
+        self.unit_conversions = [0, 0]
 
     def _read_byte(self, unit: int, offset: int) -> int:
         if offset < 0 or offset >= S12AD_SIZE:
@@ -90,6 +92,7 @@ class S12AdController:
         if offset == ADCSR_OFFSET and (val & ADCSR_ADST_BIT):
             # Conversion completes immediately; ADST reads back 0.
             self.conversions += 1
+            self.unit_conversions[unit] += 1
             val &= ~ADCSR_ADST_BIT
         self._regs[unit][offset] = val
 

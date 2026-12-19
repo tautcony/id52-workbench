@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { rxHighMapping } from '../rxMemory'
 import { computed, onActivated, onDeactivated, onMounted, onUnmounted, ref } from 'vue'
 import { NAlert, NButton, NTag } from 'naive-ui'
 
@@ -72,8 +71,30 @@ onActivated(start)
 onDeactivated(stop)
 onUnmounted(stop)
 
+interface Segment {
+  label: string
+  size: number
+  covered: boolean
+}
+function segments(row: Region): Segment[] {
+  if (!row.payload || !row.size) return []
+  const offset = row.offset ?? 0
+  const payloadSize = row.payload_size && row.payload_size > 0 ? row.payload_size : row.size / 2
+  const result: Segment[] = []
+  if (offset > 0) {
+    result.push({ label: '低地址', size: offset, covered: false })
+  }
+  result.push({ label: row.payload, size: payloadSize, covered: true })
+  const tail = row.size - offset - payloadSize
+  if (tail > 0) {
+    result.push({ label: '高地址', size: tail, covered: false })
+  }
+  return result
+}
 function size(n: number) {
-  return n >= 1048576 ? n / 1048576 + ' MiB' : n / 1024 + ' KiB'
+  if (n >= 1048576 && n % 1048576 === 0) return n / 1048576 + ' MiB'
+  if (n >= 1024) return Number((n / 1024).toFixed(3)) + ' KiB'
+  return n + ' B'
 }
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`
@@ -123,13 +144,19 @@ function mode(row: Region) {
           </n-tag>
           <n-button v-if="r.present && r.id !== 'sd'" text type="primary" size="small" tag="a" :href="'/api/storage/' + r.id">导出</n-button>
         </div>
-        <div class="legend">{{ r.id === 'rx-high' ? rxHighMapping : r.mapping }}</div>
-        <div v-if="r.payload" class="segments" aria-label="固件与资源在芯片内的位置">
+        <div class="legend">{{ r.mapping }}</div>
+        <div
+          v-if="r.payload"
+          class="segments"
+          :style="{ gridTemplateColumns: segments(r).map(s => `${s.size}fr`).join(' ') }"
+          aria-label="固件与资源在芯片内的位置"
+        >
           <span
-            v-for="(label, index) in ['低地址', '高地址']" :key="label"
-            :class="{ covered: index * r.size / 2 === r.offset }"
+            v-for="seg in segments(r)"
+            :key="seg.label"
+            :class="{ covered: seg.covered }"
           >
-            {{ index * r.size / 2 === r.offset ? r.payload : label }} · {{ size(r.size / 2) }}
+            {{ seg.label }} · {{ size(seg.size) }}
           </span>
         </div>
         <details v-if="r.override" class="route">
