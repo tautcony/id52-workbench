@@ -13,6 +13,7 @@ import ClockPanel from './components/ClockPanel.vue'
 import StoragePanel from './components/StoragePanel.vue'
 import GpsPanel from './components/GpsPanel.vue'
 import BluetoothPanel from './components/BluetoothPanel.vue'
+import RfPanel from './components/RfPanel.vue'
 import type { EmulatorState } from './types'
 
 export interface DeviceNode {
@@ -85,6 +86,12 @@ export const DEVICE_TREE: DeviceGroup[] = [
         label: '存储',
         component: StoragePanel,
         active: s => s?.devices.sd != null,
+      },
+      {
+        id: 'rf',
+        label: '射频信号',
+        component: RfPanel,
+        active: s => Boolean(s?.devices.rf?.signals.some(sig => sig.enabled)),
       },
       {
         id: 'gps',

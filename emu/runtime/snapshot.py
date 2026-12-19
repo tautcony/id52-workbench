@@ -303,6 +303,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
         },
         "gps": None if session.gps is None else session.gps.snapshot(),
         "bluetooth": None if session.bluetooth is None else session.bluetooth.snapshot(),
+        "rf": session.rf.state(),
         "adc": {
             "regs": [_bytes_to_hex(r) for r in adc._regs],
             "channels": [[int(v) for v in unit] for unit in adc._channels],
@@ -756,6 +757,13 @@ def apply_snapshot(
     for idx, reg_hex in enumerate(adc_d["regs"]):
         _copy_into_bytearray(adc._regs[idx], _hex_to_bytes(reg_hex, expected_len=len(adc._regs[idx]), name=f"adc.regs[{idx}]"), f"adc.regs[{idx}]")
     adc._channels = [[int(v) for v in unit] for unit in adc_d["channels"]]
+    rf = manifest.get("rf", {})
+    session.rf.connect(session)
+    tuned = rf.get("tuned_hz", [0, 0])
+    if not isinstance(tuned, list) or len(tuned) != 2 or any(type(f) is not int or not 0 <= f <= 0xFFFFFFFF for f in tuned):
+        raise SnapshotError("无效的接收频率")
+    session.rf.tuned = tuned.copy()
+    session.rf.configure(rf.get("signals", []))
     adc.conversions = int(adc_d["conversions"])
     unit_convs = adc_d.get("unit_conversions")
     if isinstance(unit_convs, list) and len(unit_convs) == 2:

@@ -18,7 +18,9 @@ def integer(payload, field, low, high):
 
 def configure(session, payload):
     kind = payload["type"]
-    if kind == "adc":
+    if kind == "rf":
+        session.rf.configure(payload.get("signals"))
+    elif kind == "adc":
         session.adc.set_channel(integer(payload, "unit", 0, 1),
                                 integer(payload, "channel", 0, NUM_CHANNELS - 1),
                                 integer(payload, "value", 0, 4095))
@@ -106,8 +108,9 @@ def telemetry(session):
         },
         "gpio": [{"input": gpio.read_port(i), "output": gpio.podr[i], "direction": gpio.pdr[i],
                   "mask": gpio.ext_mask[i], "drive": gpio.ext_drive[i], "pmr": gpio.pmr[i]} for i in range(19)],
+        "rf": session.rf.state(),
         "adc": {
-            "channels": [list(c) for c in session.adc._channels],
+            "channels": [[session.adc.get_channel(u, ch) for ch in range(NUM_CHANNELS)] for u in range(2)],
             "conversions": session.adc.conversions,
             "unit_conversions": list(session.adc.unit_conversions),
             "units": [{"unit": spec.unit, "channels": list(spec.channels)} for spec in session.model.adc_units],
