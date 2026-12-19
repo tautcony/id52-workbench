@@ -8,18 +8,20 @@ import sys
 import unittest
 from pathlib import Path
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import dat as core                    # noqa: E402
-from _id52 import preview as zh                 # noqa: E402
+from _id52 import dat as core  # noqa: E402
+from _id52 import preview as zh  # noqa: E402
 
-COMPONENTS = ROOT / "build" / "127"
+COMPONENTS = FIXTURES / "127"
 SPEC = ROOT / "wordlists" / "zh_cn_display.json"
-PATCHED = ROOT / "build" / "zh" / "component4.patched.bin"
-MAPPING = ROOT / "build" / "zh" / "glyphs.json"
-PATCH_C1 = ROOT / "build" / "zh" / "component1.patched.bin"
-PATCH_META = ROOT / "build" / "zh" / "patch.json"
+PATCHED = FIXTURES / "zh" / "component4.patched.bin"
+MAPPING = FIXTURES / "zh" / "glyphs.json"
+PATCH_C1 = FIXTURES / "zh" / "component1.patched.bin"
+PATCH_META = FIXTURES / "zh" / "patch.json"
 HAVE_FIRMWARE = (COMPONENTS / "component1.bin").exists()
 
 
@@ -62,7 +64,7 @@ class SpecTests(unittest.TestCase):
 
     def test_spec_rows_are_resolved_against_firmware(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, _ = core.load_components(COMPONENTS)
         page = zh.resolve_spec(zh.load_spec(SPEC), c1)
         self.assertEqual(page["title"]["en_bytes"], b"DISPLAY")
@@ -85,7 +87,7 @@ class SpecTests(unittest.TestCase):
             self.assertEqual(row["jp_ptr_word"], int(pointer_word, 0))
             self.assertEqual(struct.unpack_from(">I", c1, int(pointer_word, 0))[0] - zh.BASE,
                              jp_start)
-        glyph_mapping = ROOT / "build/zh/glyphs.json"
+        glyph_mapping = FIXTURES / "zh/glyphs.json"
         if not glyph_mapping.exists():
             self.skipTest("缺少注入映射，无法验证汉字码位的一一映射")
         mapping = json.loads(glyph_mapping.read_text(encoding="utf-8"))["mapping"]
@@ -99,7 +101,7 @@ class SpecTests(unittest.TestCase):
 class MeasurementTests(unittest.TestCase):
     def test_missing_glyph_contributes_zero_width(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, c4 = core.load_components(COMPONENTS)
         font = core.read_fonts(c1, c4)[3]
         # 0xE0FD 在 1.27 原厂固件里没有描述符
@@ -110,7 +112,7 @@ class MeasurementTests(unittest.TestCase):
 
     def test_space_advances_without_bitmap(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, c4 = core.load_components(COMPONENTS)
         font = core.read_fonts(c1, c4)[3]
         run = zh.run_text(b" ", font, c4)
@@ -154,7 +156,7 @@ class CanvasTests(unittest.TestCase):
 
     def test_row_text_rect_helper_applies_parent_origin_to_factory_local_rect(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, _ = core.load_components(COMPONENTS)
         self.assertEqual(zh.row_text_rect_local(c1), (4, 2, 296, 34))
         self.assertEqual(zh.row_text_rect(c1, 13, 29), (17, 31, 296, 34))
@@ -166,7 +168,7 @@ class CanvasTests(unittest.TestCase):
 
     def test_row_text_rect_and_stock_palette_match_firmware_bytes(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, _ = core.load_components(COMPONENTS)
         rect = struct.unpack_from(">4h", c1, 0x159A8 + 0x579 * 8)
         self.assertEqual(rect, (4, 2, 299, 35))
@@ -187,7 +189,7 @@ class CanvasTests(unittest.TestCase):
 class SlotTests(unittest.TestCase):
     def test_free_slots_avoid_nul_and_restricted_trails(self):
         if not HAVE_FIRMWARE:
-            self.skipTest("缺少 build/127")
+            self.skipTest("缺少 build/tests/fixtures/127")
         c1, c4 = core.load_components(COMPONENTS)
         font = core.read_fonts(c1, c4)[3]
         slots = zh.free_slots(font, c4, limit=8)
@@ -201,7 +203,7 @@ class SlotTests(unittest.TestCase):
 
 @unittest.skipUnless(PATCHED.exists() and MAPPING.exists(), "缺少注入产物")
 class InjectionTests(unittest.TestCase):
-    """需要先运行 tools/id52.py preview inject。"""
+    """需要先运行 python -m tools.analysis.prepare_fixtures。"""
 
     @classmethod
     def setUpClass(cls):
@@ -220,6 +222,7 @@ class InjectionTests(unittest.TestCase):
                 font = fonts[index]
                 desc = zh.descriptor(font, self.patched, code)
                 self.assertIsNotNone(desc, f"{char} f{index}")
+                assert desc is not None
                 width, top, bottom, height, pointer = desc
                 self.assertGreater(width, 0)
                 self.assertGreater(height, 0)
@@ -228,10 +231,12 @@ class InjectionTests(unittest.TestCase):
 
     def test_bitmap_stays_inside_the_image(self):
         fonts = core.read_fonts(self.c1, self.patched)
-        for char, code in self.mapping.items():
+        for _char, code in self.mapping.items():
             for index in (3, 4):
                 font = fonts[index]
-                width, _, _, height, pointer = zh.descriptor(font, self.patched, code)
+                desc = zh.descriptor(font, self.patched, code)
+                assert desc is not None
+                width, _, _, height, pointer = desc
                 size = ((width * 4 + 7) // 8) * height
                 self.assertLessEqual(pointer - zh.RESOURCE_BASE + size, len(self.patched))
 
@@ -245,6 +250,7 @@ class InjectionTests(unittest.TestCase):
                 continue
             entry = core.glyph_of(font, self.c4, code)
             self.assertIsNotNone(entry, char)
+            assert entry is not None
             self.assertEqual(core.glyph_of(patched_fonts, self.patched, code), entry,
                              f"{char} 的原厂描述符被改写")
             if entry["empty"]:

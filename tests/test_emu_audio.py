@@ -3,8 +3,10 @@
 import struct
 import unittest
 
-from emu.audio import AUDIO_SAMPLE_RATE, AudioSink, SSI_BASE, DMAC4_BASE
-from emu.memory import MemoryBus
+from emu.core.memory import MemoryBus
+from emu.hardware.board.audio import AUDIO_SAMPLE_RATE, DMAC4_BASE, SSI_BASE, AudioSink
+from emu.hardware.onchip.icu import Icu
+from emu.hardware.onchip.timers import TimerUnit
 
 
 class AudioSinkTests(unittest.TestCase):
@@ -85,11 +87,13 @@ class AudioSinkTests(unittest.TestCase):
         self.assertFalse(self.mem.read_u32(0x8A510) & 0x10000)
 
     def start_cmt_beep(self, period: int = 0xBC) -> None:
-        self.mem.write_u8(0x4F13C, 0x0C)
-        self.mem.write_u16(0x88008, 0x00C1)  # CMT1 CMIE=1, PCLKB/32
+        self.mem.write_u32(0x82004, 0x88040)  # DMAC0 DMDAR = DAC DADR0
+        self.mem.write_u16(0x82010, 0x5101)   # DMAC0 DMTMD = repeat mode
+        self.mem.write_u8(0x8201C, 1)         # DMAC0 DMCNT.DTE = 1
+        self.mem.write_u16(0x88008, 0x00C1)   # CMT1 CMIE=1, PCLKB/32
         self.mem.write_u16(0x8800C, period)
-        self.mem.write_u8(0x87400, 29)  # DMAC0 triggered by CMT1 CMI1
-        self.mem.write_u8(0x88001, 0x02)  # start CMT1
+        self.mem.write_u8(0x87400, 29)        # DMAC0 triggered by CMT1 CMI1
+        self.mem.write_u8(0x88001, 0x02)      # start CMT1
 
     def test_cmt1_beep_is_mixed_without_the_ssi_stream(self) -> None:
         self.start_cmt_beep()
@@ -100,21 +104,62 @@ class AudioSinkTests(unittest.TestCase):
         self.assertEqual(len(pcm), 8 * 4)
         self.assertGreater(sum(abs(struct.unpack_from("<h", pcm, i)[0]) for i in range(0, len(pcm), 4)), 0)
 
-    def test_tone_state_ends_the_beep(self) -> None:
+    def test_dmac0_mode_switch_ends_the_beep(self) -> None:
         self.start_cmt_beep()
         self.sink.tick()
         self.assertEqual(len(self.sink.take()), 8 * 4)
-        self.mem.write_u8(0x4F13C, 0x0D)
+        self.mem.write_u16(0x82010, 0x1101)   # DMAC0 DMTMD = normal/drain mode
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"\0" * (8 * 4))
+        self.sink.tick(80)
+        self.sink.take()
+        self.sink.tick()
+        self.assertEqual(self.sink.take(), b"")
 
     def test_cmt1_start_without_dmac_trigger_does_not_beep(self) -> None:
-        self.mem.write_u8(0x4F13C, 0x0C)
+        self.mem.write_u32(0x82004, 0x88040)
+        self.mem.write_u16(0x82010, 0x5101)
+        self.mem.write_u8(0x8201C, 1)
         self.mem.write_u16(0x88008, 0x00C1)
         self.mem.write_u16(0x8800C, 0x00BC)
         self.mem.write_u8(0x88001, 0x02)
         self.sink.tick()
         self.assertEqual(self.sink.take(), b"")
+
+    def test_cmt1_dma_consumes_requests_until_normal_transfer_drains(self) -> None:
+        self.mem = MemoryBus(b"")
+        icu = Icu()
+        icu.install(self.mem)
+        steps = 0
+        timers = TimerUnit(icu, lambda: steps)
+        timers.install(self.mem)
+        self.sink = AudioSink(self.mem, timers=timers, icu=icu)
+        self.mem.write_u16(self.ring, 0x1234)
+        self.mem.write_u32(0x82000, self.ring)
+        self.mem.write_u8(0x87203, 1 << 5)
+        self.mem.write_u8(0x87305, 1)
+        self.start_cmt_beep()
+
+        for _ in range(2):
+            steps += 1024
+            timers.sync()
+            self.assertFalse(icu.is_pending(29))
+            self.assertEqual(self.mem.read_u8(0x8201C), 1)
+        self.assertEqual(self.mem.read_u16(0x88040), 0x1234)
+        self.sink.tick()
+        self.assertTrue(any(self.sink.take()))
+
+        self.mem.write_u32(0x82008, 1)
+        self.mem.write_u16(0x82010, 0x1101)
+        steps += 1024
+        timers.sync()
+        self.assertFalse(icu.is_pending(29))
+        self.assertEqual(self.mem.read_u8(0x8201C), 0)
+        self.assertEqual(self.mem.read_u32(0x82008), 0)
+
+        steps += 1024
+        timers.sync()
+        self.assertTrue(icu.is_pending(29))
 
 
 if __name__ == "__main__":

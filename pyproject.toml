@@ -6,6 +6,8 @@ requires-python = ">=3.10"
 dependencies = [
     "Pillow==12.3.0",
     "wsproto>=1.3.2",
+    "mcp>=1.12,<2",
+    "pymbelib>=0.2.1,<0.3",
 ]
 
 [project.scripts]
@@ -20,3 +22,35 @@ build-backend = "uv_build"
 module-root = ""
 module-name = ["tools._id52", "emu"]
 source-exclude = ["emu/web/node_modules"]
+
+[dependency-groups]
+dev = [
+    "pyright>=1.1.414",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+# PyPy 3.11 pp73 needs the macOS arm64 binary wheel.
+constraint-dependencies = [
+    "rpds-py==0.30.0; implementation_name == 'pypy' and python_version == '3.11' and sys_platform == 'darwin'",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 120
+exclude = ["build", "emu/web/node_modules", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E402"]
+"tools/**" = ["E402"]
+
+[tool.pyright]
+pythonVersion = "3.10"
+include = ["emu", "tools", "tests"]
+exclude = ["build", "emu/web/node_modules", ".venv"]
+extraPaths = ["tools"]
+typeCheckingMode = "standard"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将 DAT 拆为裸组件、RX/ARM ELF 和组件清单。"""
+"""提取裸组件和组件清单，ID-52 另生成 RX/ARM ELF。"""
 from __future__ import annotations
 
 import argparse
@@ -76,7 +76,7 @@ def build_elf(image: bytes, base: int, entry: int, machine: int, big_endian: boo
 
 def section_component1(image: bytes, ctx: dict, rx_mode: str) -> tuple[bytes, bytes, dict]:
     """主控：RX 大端数据、指令按字交换存放。产出 ELF 及其镜像、元信息。"""
-    base = 0xFFE00000
+    base = 0x100000000 - len(image)
     reset = struct.unpack_from(">I", image, len(image) - 4)[0]
     strings = {
         "release": image[0:9].split(b"\x00")[0].decode("ascii", "replace"),
@@ -187,34 +187,46 @@ def main(argv: list[str] | None = None) -> int:
 
     src = Path(args.dat)
     raw = codec.read_source(src)
-    images, report = codec.unpack(raw)
+    images, report = codec.unpack(raw, allow_id50=True)
+    is_id50 = report.get("model") == "ID-50"
     outdir = Path(args.outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    ctx = {"release": report["header_versions"][0]}
+    ctx = {"release": report["header_versions"][0], "model": report.get("model", "ID-52")}
 
     elf1, img1, meta1 = section_component1(images[0][1], ctx, args.rx_mode)
-    elf2, img2, meta2 = section_component2(images[1][1], ctx)
-    img3 = images[2][1]
-    img4 = images[3][1]
-
     files = {
         "component1.elf": elf1,
         "component1.bin": img1,
-        "component2.elf": elf2,
-        "component2.bin": img2,
-        "component3.bin": img3,
-        "component4.bin": img4,
     }
-    files["component3_boot.json"] = (json.dumps(parse_c55x(img3), indent=2) + "\n").encode()
-    files["component4_map.json"] = (json.dumps(component4_map(img4), indent=2,
-                                               ensure_ascii=False) + "\n").encode()
+    img3 = b""
+    img4 = b""
+    if is_id50:
+        img2 = images[1][1]
+        c55x = parse_c55x(img2)
+        files["component2.bin"] = img2
+        files["component2_boot.json"] = (json.dumps(c55x, indent=2) + "\n").encode()
+        meta_map = {0: meta1}
+    else:
+        elf2, img2, meta2 = section_component2(images[1][1], ctx)
+        img3 = images[2][1]
+        img4 = images[3][1]
+        c55x = parse_c55x(img3)
+        files.update({
+            "component2.elf": elf2,
+            "component2.bin": img2,
+            "component3.bin": img3,
+            "component4.bin": img4,
+            "component3_boot.json": (json.dumps(c55x, indent=2) + "\n").encode(),
+            "component4_map.json": (json.dumps(component4_map(img4), indent=2,
+                                               ensure_ascii=False) + "\n").encode(),
+        })
+        meta_map = {0: meta1, 1: meta2}
 
     manifest = dict(report)
     manifest["unpacked_by"] = "id52_unpack.py"
     manifest["rx_mode"] = args.rx_mode
     manifest["artifacts"] = {}
-    meta_map = {0: meta1, 1: meta2}
     for index, comp in enumerate(report["components"]):
         name = comp["file"]
         entries = {
@@ -236,17 +248,21 @@ def main(argv: list[str] | None = None) -> int:
     print(f"源文件   : {src}  ({len(raw)} 字节)")
     print(f"SHA-256  : {report['input_sha256']}")
     print(f"版本字段 : {report['header_versions']}")
+    if is_id50:
+        print("说明     : ID-50 组件签名、全局签名与 trailer 已保留在 manifest.json，未复核 RSA 签名")
     print()
     for comp in report["components"]:
         print(f"{comp['file']:<16} {comp['role']} ({', '.join(comp['versions'])}) 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"
               f"  feedback={comp['autokey_feedback']:>3}  sha256={comp['decoded_sha256'][:12]}…")
     print()
-    print(f"component1.elf   : base=0xffe00000 entry=0x{struct.unpack_from('>I', img1, len(img1) - 4)[0]:08x}"
-          f"  mode={args.rx_mode}")
-    print(f"component2.elf   : base=0x08000000 entry=0x{struct.unpack_from('<I', img2, 4)[0]:08x}"
-          f"  (Thumb, initial SP=0x{struct.unpack_from('<I', img2, 0)[0]:08x})")
-    print(f"component3 DSP   : {len(img3)} 字节, {len(parse_c55x(img3)['boot_images'])} 段 0x09AA 引导镜像")
-    print(f"component4 NOR   : {len(img4)} 字节, 4 个 bank 标记已解析")
+    print(f"component1.elf   : base={meta1['base']} entry={meta1['entry']}  mode={args.rx_mode}")
+    if is_id50:
+        print(f"component2 DSP   : {len(img2)} 字节, {len(c55x['boot_images'])} 段 0x09AA 引导镜像")
+    else:
+        print(f"component2.elf   : base=0x08000000 entry=0x{struct.unpack_from('<I', img2, 4)[0]:08x}"
+              f"  (Thumb, initial SP=0x{struct.unpack_from('<I', img2, 0)[0]:08x})")
+        print(f"component3 DSP   : {len(img3)} 字节, {len(c55x['boot_images'])} 段 0x09AA 引导镜像")
+        print(f"component4 NOR   : {len(img4)} 字节, 4 个 bank 标记已解析")
     print()
     print(f"已写出 {len(files)} 个文件到 {outdir}/")
     return 0

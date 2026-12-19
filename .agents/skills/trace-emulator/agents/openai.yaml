@@ -1,0 +1,4 @@
+interface:
+  display_name: "ID-52 模拟器实现追踪"
+  short_description: "跨源码、固件和运行状态定位模拟器行为差异，验证修复与机型兼容性"
+  default_prompt: "使用 $trace-emulator 追踪当前模拟器行为，定位首次分歧，并按任务要求验证结论或修复。"

@@ -8,8 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 from _id52 import dat as core
-from _id52 import unpack as unpacker
 from _id52 import preview as zh
+from _id52 import unpack as unpacker
 
 
 class Stock127Tests(unittest.TestCase):

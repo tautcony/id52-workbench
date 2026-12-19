@@ -4,14 +4,14 @@ The instruction fetch follows the same word-swapped model as the emulator
 (``fetch_u8(addr) == read_u8(addr ^ 3)``), so a :class:`MemoryBus` loaded with
 ``component1.bin`` decodes exactly the bytes the CPU executes.
 
-Only the encodings implemented by :class:`~.emu.cpu.RxCpu` are decoded;
+Only the encodings implemented by :class:`~.emu.core.cpu.RxCpu` are decoded;
 anything else yields a ``.byte`` pseudo-instruction so gaps stay visible.
 """
 
 from __future__ import annotations
 
-from emu.memory import MemoryBus
-from emu.rxops import EXT_ALU, mov_imm_destination
+from emu.core.memory import MemoryBus
+from emu.core.rxops import EXT_ALU, mov_imm_destination
 
 CC = ("EQ", "NE", "GEU", "LTU", "GTU", "LEU", "PZ", "N",
       "GE", "LT", "GT", "LE", "O", "NO", "", "")
@@ -460,7 +460,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.rom.exists():
         print(f"缺少固件镜像：{args.rom}")
         return 2
-    print("\n".join(disasm_range(MemoryBus(args.rom.read_bytes()), args.start, args.end)))
+    rom = args.rom.read_bytes()
+    if 0x100000 <= len(rom) < 0x200000:
+        rom = rom.rjust(0x200000, b"\xff")
+    print("\n".join(disasm_range(MemoryBus(rom), args.start, args.end)))
     return 0
 
 

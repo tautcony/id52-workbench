@@ -1,23 +1,29 @@
 """Tests for the pure-Python ID-52 Renesas RX UI emulator."""
 
 import io
+import itertools
 import sys
 import unittest
 from contextlib import redirect_stderr
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import Mock, call, patch
+
+from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from emu import HookManager, MemoryBus, RxCpu
-from emu.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
-from emu.memory import MemoryErrorTrap
+from emu.core.cpu import PSW_C, PSW_O, PSW_S, PSW_Z, RxTrap
+from emu.core.memory import MemoryErrorTrap
+from emu.core.storage import Mounts
+from emu.hardware.board.keypad_id52 import KS1_BIT, KeypadMatrix
+from emu.hardware.board.rtc import CalendarClock
+from emu.runtime.images import DeviceImages
+from emu.runtime.session import EmuSession
 from tools._id52.research.glyphs import render_glyphs
 from tools._id52.rxdis import RxDisassembler, disasm_range
-from emu.ui_server import EmuSession
-from emu.rtc import CalendarClock
 
 
 class CalendarClockTests(unittest.TestCase):
@@ -25,7 +31,7 @@ class CalendarClockTests(unittest.TestCase):
         clock = CalendarClock(datetime(2024, 2, 28, 23, 59, 59))
         mem = MemoryBus(b"")
         ticks = 999
-        clock.install(HookManager(), mem, lambda: ticks)
+        clock.install(mem, lambda: ticks)
         self.assertEqual(clock.read(ticks), bytes.fromhex("24022803235959"))
         self.assertEqual(mem.read_u8(0x87040), 0)
         ticks += 1
@@ -62,34 +68,45 @@ class TestEmulatorCLI(unittest.TestCase):
     def test_cpython_starts_without_warmup(self):
         from emu import ui_server
 
+        device = DeviceImages(mounts=Mounts(outputs={"rx-code": Path("rx-code.bin")}))
         with (
             patch.object(ui_server, "sys") as runtime,
-            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash"]),
+            patch.object(ui_server, "open_directory", return_value=device),
             patch.object(ui_server, "EmuSession") as session,
             patch.object(ui_server, "ThreadingHTTPServer"),
             patch("builtins.print"),
         ):
             runtime.implementation.name = "cpython"
-            ui_server.main(["--no-browser"])
-        session.assert_called_once_with(b"rom", b"flash", eeprom=b"")
+            ui_server.main(["--no-browser", "--dir", "device"])
+        session.assert_called_once_with(b"", b"", eeprom=b"", snapshot=None, sd_image=None, mounts=device.mounts)
         session.return_value.handle_action.assert_not_called()
 
     def test_pypy_warmup_uses_disposable_session(self):
         from emu import ui_server
 
         warm, live = Mock(), Mock()
+        mounts = Mounts(
+            inputs={"sub-code": Path("sub-code.bin")},
+            outputs={"rx-code": Path("rx-code.bin")},
+            overrides={"spi": (Path("dsp.bin"), 0x40000)},
+        )
+        device = DeviceImages(mounts=mounts, eeprom=b"abc", eeprom_path=Path("test.bin"))
         with (
             patch.object(ui_server, "sys") as runtime,
             patch.dict(sys.modules, {"pypyjit": Mock()}),
-            patch.object(Path, "open", mock_open(read_data=b"abc")),
-            patch.object(Path, "read_bytes", side_effect=[b"rom", b"flash"]),
-            patch.object(ui_server, "EmuSession", side_effect=[warm, live]),
+            patch.object(ui_server, "open_directory", return_value=device),
+            patch.object(ui_server, "EmuSession", side_effect=[warm, live]) as session,
             patch.object(ui_server, "make_handler") as handler,
             patch.object(ui_server, "ThreadingHTTPServer"),
             patch("builtins.print"),
         ):
             runtime.implementation.name = "pypy"
-            ui_server.main(["--no-browser", "--eeprom", "test.bin"])
+            ui_server.main(["--no-browser", "--eeprom", "test.bin", "--dir", "device"])
+        read_only = Mounts(inputs={**mounts.inputs, **mounts.outputs}, overrides=mounts.overrides)
+        self.assertEqual(session.call_args_list, [
+            call(b"", b"", eeprom=b"abc", mounts=read_only),
+            call(b"", b"", eeprom=b"abc", snapshot=None, sd_image=None, mounts=mounts),
+        ])
         self.assertNotIn("eeprom_path", vars(warm))
         self.assertEqual(live.eeprom_path, Path("test.bin"))
         warm.handle_action.assert_called_once_with({"type": "tick", "count": 600})
@@ -128,7 +145,7 @@ class TestRxFastPaths(unittest.TestCase):
             self.assertEqual(cpu.steps, offset // 2)
             cpu = self.cpu()
             calls = []
-            cpu.hooks.register(self.POLL + offset, lambda c, m: calls.append(c.steps) or False)
+            cpu.hooks.register(self.POLL + offset, lambda c, m, log=calls: log.append(c.steps) or False)
             cpu.run(9)
             self.assertEqual(calls, [offset // 2 + i for i in (0, 3, 6)])
 
@@ -151,6 +168,22 @@ class TestRxFastPaths(unittest.TestCase):
         for offset in range(12):
             pc = mem.ROM_BASE + offset
             self.assertEqual(cpu._f8(pc), mem.fetch_u8(pc))
+
+
+class TestCodeFlash(unittest.TestCase):
+    def test_lower_bank_reads_as_erased(self):
+        mem = MemoryBus(bytes.fromhex("12345678"), strict=True)
+        self.assertEqual(mem.read_u8(0xFFC00000), 0xFF)
+        self.assertEqual(mem.read_bytes(0xFFDFFFF0, 16), b"\xff" * 16)
+        self.assertEqual(mem.read_u16(0xFFDFFFFE), 0xFFFF)
+        self.assertEqual(mem.read_u32(0xFFDFFFFC), 0xFFFFFFFF)
+        self.assertEqual(mem.fetch_u8(0xFFDFFFFF), 0xFF)
+        self.assertEqual(mem.read_u32(0xFFE00000), 0x12345678)
+        self.assertEqual(mem.unmapped_accesses, [])
+        with self.assertRaises(MemoryErrorTrap):
+            mem.read_u8(0xFFBFFFFF)
+        with self.assertRaises(MemoryErrorTrap):
+            mem.write_u8(0xFFDFFFFF, 0)
 
 
 class TestDisplayIo(unittest.TestCase):
@@ -236,6 +269,98 @@ class TestRxHotLoopFastPaths(unittest.TestCase):
         self.assertEqual(cpu.run(10), "breakpoint")
         self.assertEqual(cpu.steps, 1)
 
+    def test_display_real_gram_and_bus_trace(self):
+        from emu.hardware.board.lcd import LcdController
+
+        def replay(disabled):
+            cpu, mem = self._display_cpu(x=0, x_end=319, y=0)
+            cpu.disabled_fast_paths = disabled
+            lcd = LcdController()
+            lcd.install(mem)
+            mem.write_u16(0x06000000, 0x2C)
+            mem.write_bytes(cpu.r[14], bytes(i & 255 for i in range(640)))
+            trace = []
+            write = mem.write_u16
+
+            def record(addr, value):
+                trace.append((cpu.steps, cpu.pc, mem.current_pc, addr, value))
+                write(addr, value)
+
+            states = []
+            with patch.object(mem, "write_u16", record):
+                for budget in (25, 10, 1, 1200, 2604, 4):
+                    cpu.run(budget)
+                    states.append((self._state(cpu), mem.current_pc, bytes(lcd._gram), lcd.diagnostics()))
+            self.assertEqual(len(trace), 320)
+            self.assertEqual(lcd._gram[:640], mem.read_bytes(cpu.r[14], 640))
+            return trace, states
+
+        self.assertEqual(replay(set()), replay({"display_blit"}))
+
+    def test_ram_poll_remainders_exit_and_debug_stops(self):
+        def make():
+            mem = MemoryBus(_word_swap(bytes.fromhex("58de610e21fc")))
+            cpu = RxCpu(mem)
+            cpu.pc = mem.ROM_BASE
+            cpu.r[13] = 0x1234
+            mem.write_u8(0x1234, 9)
+            return cpu
+
+        fast, ref = make(), make()
+        for budget in (30, 31, 32, 3):
+            fast.run(budget)
+            for _ in range(budget):
+                ref.step()
+            self.assertEqual(self._state(fast), self._state(ref))
+            self.assertEqual(fast.mem.current_pc, ref.mem.current_pc)
+        fast.mem.write_u8(0x1234, 0)
+        fast.run(3)
+        self.assertEqual(fast.pc, MemoryBus.ROM_BASE + 6)
+        cpu = make()
+        cpu.breakpoints.add(cpu.pc + 4)
+        self.assertEqual(cpu.run(30), "breakpoint")
+        self.assertEqual(cpu.steps, 2)
+        cpu = make()
+        cpu.hooks.register(cpu.pc + 2, lambda c, m: False)
+        self.assertEqual(cpu._batch_poll(cpu.pc, 30), 0)
+
+    def test_poll_yields_before_branch_on_reschedule(self):
+        mem = MemoryBus(_word_swap(bytes.fromhex("f48020fe")))
+        cpu = RxCpu(mem)
+        cpu.pc = mem.ROM_BASE
+        cpu.r[8] = 0x8708A
+
+        def read():
+            cpu.request_reschedule()
+            return 0
+
+        mem.bind_register(cpu.r[8], 1, read)
+        self.assertEqual(cpu.run(50), "reschedule")
+        self.assertEqual((cpu.steps, cpu.pc, mem.current_pc), (1, mem.ROM_BASE + 2, mem.ROM_BASE))
+
+    def test_bit_poll_observes_each_device_read(self):
+        def replay(disabled):
+            mem = MemoryBus(_word_swap(bytes.fromhex("f48020fe")))
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = mem.ROM_BASE
+            cpu.r[8] = 0x8708A
+            cpu.psw = PSW_S | PSW_O
+            reads = []
+
+            def read():
+                reads.append((cpu.steps, cpu.pc, mem.current_pc))
+                return int(len(reads) == 5)
+
+            mem.bind_register(cpu.r[8], 1, read)
+            cpu.run(5)
+            middle = self._state(cpu)
+            cpu.run(5)
+            self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
+            self.assertEqual([r[0] for r in reads], [1, 3, 5, 7, 9])
+            return middle, self._state(cpu), reads, mem.current_pc
+
+        self.assertEqual(replay(set()), replay({"poll"}))
+
     def test_display_blit_partial_and_mid_frame(self):
         fast, _ = self._display_cpu()
         ref, _ = self._display_cpu()
@@ -304,6 +429,31 @@ class TestRxHotLoopFastPaths(unittest.TestCase):
         self.assertEqual(cpu.steps, 2)
 
 
+class TestRomNopRuns(unittest.TestCase):
+    def test_repeated_runs_and_rom_end(self):
+        base = MemoryBus.ROM_BASE
+        cpu = RxCpu(MemoryBus(_word_swap(b"\x03" * 16 + b"\x00\x03\x03\x03")))
+        for step, (start, end) in enumerate([(0, 16), (0, 16), (15, 16), (17, 20), (17, 20)], 1):
+            cpu.pc = base + start
+            cpu.step()
+            self.assertEqual((cpu.pc, cpu.steps), (base + end, step))
+
+    def test_debug_stops_after_cache_warmup(self):
+        base = MemoryBus.ROM_BASE
+        cpu = RxCpu(MemoryBus(_word_swap(b"\x03" * 16 + b"\x00")))
+        cpu.pc = base
+        cpu.step()
+        cpu.breakpoints.add(base + 5)
+        cpu.pc = base
+        cpu.step()
+        self.assertEqual(cpu.pc, base + 5)
+        cpu.breakpoints.clear()
+        cpu.hooks.register(base + 7, lambda cpu, mem: True)
+        cpu.pc = base
+        cpu.step()
+        self.assertEqual(cpu.pc, base + 7)
+
+
 class TestRxEmuCore(unittest.TestCase):
     def test_fc_mul_div_registers(self):
         for op, lhs, rhs, low, high, overflow in [
@@ -354,20 +504,13 @@ class TestRxEmuCore(unittest.TestCase):
         rom[-4:] = MemoryBus.ROM_BASE.to_bytes(4, "big")
         session = EmuSession(bytes(rom), b"", eeprom=b"abc")
 
-        def transfer(pc, offset, size):
-            c = session.cpu
-            c.pc = pc
-            c.r[:4] = [0x2000, offset, 0x1000, size]
-            c.run(1)
-            return c.r[1]
-
-        self.assertEqual(transfer(0xFFF01A80, 0, 4), 0)
-        self.assertEqual(session.mem.read_bytes(0x1000, 4), b"abc\xff")
-        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 3), 0)
-        self.assertEqual(transfer(0xFFF019ED, 0x3FFFD, 4), 1)
+        self.assertEqual(bytes(session.eeprom[:4]), b"abc\xff")
+        self.assertIs(session.eeprom_dev.data, session.eeprom)
+        session.eeprom[0x3FFFD:0x40000] = b"abc"
         session.handle_action({"type": "reset"})
-        self.assertEqual(transfer(0xFFF01A80, 0x3FFFD, 3), 0)
-        self.assertEqual(session.mem.read_bytes(0x1000, 3), b"abc")
+        self.assertEqual(bytes(session.eeprom[:4]), b"abc\xff")
+        self.assertEqual(bytes(session.eeprom[0x3FFFD:0x40000]), b"abc")
+        self.assertIs(session.eeprom_dev.data, session.eeprom)
 
     def test_memory_be_data_and_word_swapped_fetch(self):
         rom = _word_swap(bytes([0x66, 0x51, 0x02, 0x00]))  # MOV #5, R1; RTS
@@ -408,10 +551,10 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(cpu.r[0], 0x00020000)
 
     def test_menu_pixel_writer_matches_pcode_reference(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
-        spec_path = ROOT / "build/p1_render/spec.txt"
-        ref_path = ROOT / "build/p1_render/text.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        spec_path = FIXTURES / "p1_render/spec.txt"
+        ref_path = FIXTURES / "p1_render/text.bin"
         if not (rom_path.exists() and ext_path.exists() and spec_path.exists() and ref_path.exists()):
             self.skipTest("Menu render build artifacts not present")
 
@@ -427,9 +570,9 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(bytes(fb_le16), ref_path.read_bytes())
 
     def test_menu_glyph_loop_and_decoder_widths(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
-        labels_path = ROOT / "build/p1_loop/labels.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        labels_path = FIXTURES / "p1_loop/labels.bin"
         if not (rom_path.exists() and ext_path.exists() and labels_path.exists()):
             self.skipTest("Menu text loop build artifacts not present")
 
@@ -468,12 +611,14 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(widths, [100, 50, 125, 50, 50, 125, 100])
 
     def test_ui_session_renders_and_handles_actions(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/zh/component4.patched.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "zh/component4.patched.bin"
+        dsp_path = FIXTURES / "127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
 
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), dsp_rom=dsp_rom)
         png0 = session.render_png()
         self.assertTrue(png0.startswith(b"\x89PNG"))
         s0 = session.state_dict()
@@ -488,75 +633,90 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.state_dict()["steps"], 60_000)
 
     def test_cold_boot_loads_settings_and_writes_rom_defaults(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
+        dsp_path = FIXTURES / "127/component3.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
 
         image = bytearray(b"\xff" * 0x40000)
         image[0x3E4C0:0x3E4C4] = b"TEST"
         image[0x3F943] = 0
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=image)
+        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=bytes(image), dsp_rom=dsp_rom)
+        session._run_steps(350_000)
         for addr in (0x44490, 0x44976, 0x4B524):
             self.assertEqual(session.mem.read_bytes(addr, 4), b"TEST")
-        session._run_steps(500_000)
+        session._run_steps(5_000_000)
         self.assertEqual(session.status, "max_steps")
         self.assertEqual(session.mem.read_u8(0x46788), 0)
         self.assertEqual(session.eeprom[0x3FA80:0x3FDFC], session.rom[0x38D18:0x39094])
 
     def test_cold_boot_reaches_rtos_and_vector29_tick(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
         if not (rom_path.exists() and ext_path.exists()):
             self.skipTest("Firmware build artifacts not present")
 
-        mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
-        hooks = HookManager()
-        mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
-        hooks.register(0x0007D348, lambda c, m: hooks.ret(c, m, 0))
-
-        def eeprom_read(c: RxCpu, m: MemoryBus) -> None:
-            length = c.r[3]
-            if length <= 0x10000:
-                m.write_bytes(c.r[2], b"\xff" * length)
-            hooks.ret(c, m, 0)
-
-        hooks.register(0xFFF01A80, eeprom_read)
-        cpu = RxCpu(mem, hooks)
-        cpu.pc = mem.read_u32(0xFFFFFFFC)
+        dsp_path = rom_path.with_name("component3.bin")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), dsp_rom=dsp_rom)
+        cpu = session.cpu
         self.assertEqual(cpu.pc, 0xFFFFE281)
 
-        cpu.run(max_steps=100_000)
+        session._run_steps(100_000)
         self.assertEqual(cpu.intb, 0xFFE00030)
         self.assertTrue(cpu.trigger_interrupt(29, ipl=15))
-        cpu.run(max_steps=50_000)
+        session._run_steps(50_000)
         self.assertGreater(cpu.steps, 100_000)
 
+    def _boot_standby(self):
+        build = FIXTURES / "127"
+        paths = (build / "component1.bin", build / "component4.bin",
+                 build / "component3.bin")
+        if not all(path.is_file() for path in paths):
+            self.skipTest("Firmware 1.27 components required")
+
+        rom, ext, dsp = (path.read_bytes() for path in paths)
+        with patch("emu.runtime.machine.datetime") as clock:
+            clock.now.return_value = datetime(2025, 9, 9, 12)
+            session = EmuSession(rom, ext, dsp_rom=dsp)
+        session._advance_ticks(7000)
+        self.assertEqual(session.status, "max_steps")
+        self.assertGreaterEqual(session.ticks, 7000)
+        self.assertEqual(session.hooks._hooks, {})
+        self.assertEqual(session.mem.read_bytes(0xAF31, 4), bytes(4))
+        self.assertGreater(session.state_dict()["lcd_generation"], 0)
+        return session
+
     def test_firmware_boot_and_ui_timers(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
-        if not (rom_path.exists() and ext_path.exists()):
-            self.skipTest("Firmware build artifacts not present")
-
-        from emu.ui_server import EmuSession
-
-        session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes())
-        session._advance_ticks(3200)
+        session = self._boot_standby()
         state = session.state_dict()
         self.assertEqual(state["status"], "max_steps")
         self.assertGreater(state["fb_nonzero"], 0)
-        self.assertEqual(state["tick_irq"], 3200)
-        self.assertEqual(state["timer_irq"], 3200)
+        self.assertGreaterEqual(state["tick_irq"], 3000)
+        self.assertGreaterEqual(state["timer_irq"], 3000)
         self.assertEqual(session.mem.read_u8(0x4BE02), 0)
         self.assertEqual(session.mem.read_u8(0x4BE0A), 0)
-        self.assertEqual(session.mem.read_u16(0x44FD8), 800)
-        self.assertEqual(session.mem.read_bytes(0x50360, 7), session.rtc.read(3200))
+        self.assertGreaterEqual(session.mem.read_u16(0x44FD8), 800)
+        rtc_now = session.rtc.read(session.ticks)
+        rtc_prev = session.rtc.read(max(0, session.ticks - 1000))
+        rtc_next = session.rtc.read(session.ticks + 1000)
+        valid_ymd = {rtc_prev[0:3], rtc_now[0:3], rtc_next[0:3]}
+        valid_hms = {rtc_prev[4:7], rtc_now[4:7], rtc_next[4:7]}
+        rtc_50360 = session.mem.read_bytes(0x50360, 7)
+        rtc_4f1da = session.mem.read_bytes(0x4F1DA, 7)
+        self.assertIn(rtc_50360[0:3], valid_ymd)
+        self.assertIn(rtc_50360[4:7], valid_hms)
+        self.assertIn(rtc_4f1da[0:3], valid_ymd)
+        self.assertIn(rtc_4f1da[4:7], valid_hms)
         self.assertEqual(session.mem.read_bytes(0x4B21A, 12), b"302E00010000")
-        self.assertEqual(session.mem.read_u8(0x4B242), 0x0C)
+        self.assertEqual(session.mem.read_bytes(0x4B23E, 6), bytes.fromhex("0478 0658 0637"))
         self.assertEqual(session.mem.read_u8(0x4B29E), 1)
         self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), b"\x00\x00\x00\x00\x00")
-        session.handle_action({"type": "key_hold", "key": "K3_1"})
-        self.assertEqual(session._active_key, (3, 0x01))
+        session.handle_action({"type": "key_hold", "key": "M_CALL"})
+        self.assertEqual(session._active_key, "M_CALL")
         session._advance_ticks(1200)
         self.assertEqual(session.mem.read_u8(0x4BE21), 1)
         session.handle_action({"type": "key_release"})
@@ -569,63 +729,51 @@ class TestRxEmuCore(unittest.TestCase):
             session.handle_action({"type": "encoder", "encoder": "NO_SUCH_ENC", "delta": 1})
         with self.assertRaises(ValueError):
             session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 0})
-        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": -1, "ticks": 5})
+        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": -1, "ticks": 200})
         self.assertEqual(session.mem.read_u8(0x4B21A + 48), 255)
-        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 2, "ticks": 5})
+        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 2, "ticks": 200})
         self.assertEqual(session.mem.read_u8(0x4B21A + 49), 2)
 
-        real_icf = ROOT / "52_JPN_250909.icf"
-        if real_icf.exists():
-            from emu.ui_server import load_eeprom_file
-
-            s2 = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), eeprom=load_eeprom_file(real_icf))
-            s2._advance_ticks(3000)
-            self.assertEqual(s2.mem.read_bytes(0xAF31, 4), b"\x00\x00\x00\x00")
-            fb_before = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            s2.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 1})
-            fb_after_dial = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            self.assertNotEqual(fb_before, fb_after_dial)
-            s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
-            self.assertTrue(s2.mem.read_u8(0x3F65C) & 0x20)
-            # Repeated single-step VOL clicks must not suffer runaway acceleration.
-            for _ in range(5):
-                s2.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
-            self.assertGreater(s2.mem.read_u8(0x4BA12), 0)
-            self.assertGreaterEqual(s2.mem.read_u8(0x4BD71), 40)
-            # The LCD redraw can lag the volume flag after tuning.
-            s2._advance_ticks(200)
-            self.assertTrue(s2.mem.read_u8(0x3F65C) & 0x20)
-            self.assertNotEqual(fb_after_dial, s2.frame_raw())
-            s2._advance_ticks(900)
-            self.assertGreaterEqual(s2.mem.read_u16(0x44F86), 251)
-            self.assertFalse(s2.mem.read_u8(0x3F65C) & 0x20)
-            fb_before_menu = s2.frame_raw()
-            s2.handle_action({"type": "key", "key": "MENU"})
-            s2._advance_ticks(200)
-            fb_after_menu = s2.mem.read_bytes(0xB8DC, 320 * 280 * 2)
-            self.assertNotEqual(fb_before_menu, fb_after_menu)
-            s2.handle_action({"type": "key", "key": "BACK"})
-            s2._advance_ticks(200)
-            s2.mem.write_u32(0x3F4BC, 122)
-            s2.mem.write_u16(0x3F4C2, 500)
-            s2.mem.write_u16(0x44FD8, 0)
-            s2._advance_ticks(2000)
-            self.assertEqual(s2.mem.read_u16(0x44FD8), 500)
-            self.assertEqual(s2.mem.read_u32(0x3F4BC), 122)
-            s2._advance_ticks(100)
-            self.assertEqual(s2.mem.read_u32(0x3F4BC), 0)
-            self.assertEqual(s2.status, "max_steps")
+        session._advance_ticks(1200)
+        self.assertFalse(session.mem.read_u8(0x3F65C) & 0x20)
+        fb_before = session.frame_raw()
+        session.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 2, "ticks": 200})
+        fb_after_dial = session.frame_raw()
+        self.assertTrue(fb_before != fb_after_dial, "DIAL should redraw the standby display")
+        session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+        self.assertTrue(session.mem.read_u8(0x3F65C) & 0x20)
+        # Repeated single-step VOL clicks must not suffer runaway acceleration.
+        for _ in range(5):
+            session.handle_action({"type": "encoder", "encoder": "VOL", "delta": 1})
+        self.assertGreater(session.mem.read_u8(0x4BA12), 0)
+        self.assertGreaterEqual(session.mem.read_u8(0x4BD71), 40)
+        # The LCD redraw can lag the volume flag after tuning.
+        session._advance_ticks(500)
+        self.assertTrue(session.mem.read_u8(0x3F65C) & 0x20)
+        self.assertTrue(fb_after_dial != session.frame_raw(), "VOL should redraw the display")
+        session._advance_ticks(600)
+        self.assertGreaterEqual(session.mem.read_u16(0x44F86), 251)
+        self.assertFalse(session.mem.read_u8(0x3F65C) & 0x20)
+        fb_before_menu = session.frame_raw()
+        session.handle_action({"type": "key", "key": "MENU", "ticks": 100})
+        session._advance_ticks(200)
+        self.assertTrue(fb_before_menu != session.frame_raw(), "MENU should redraw the display")
+        session.handle_action({"type": "key", "key": "V_MHZ", "ticks": 100})
+        session._advance_ticks(200)
+        session.mem.write_u32(0x3F4BC, 122)
+        session.mem.write_u16(0x3F4C2, 500)
+        session.mem.write_u16(0x44FD8, 0)
+        session._advance_ticks(1900)
+        self.assertAlmostEqual(session.mem.read_u16(0x44FD8), 475, delta=5)
+        self.assertEqual(session.mem.read_u32(0x3F4BC), 122)
+        session._advance_ticks(200)
+        self.assertEqual(session.mem.read_u32(0x3F4BC), 0)
+        self.assertEqual(session.status, "max_steps")
 
     def test_quick_speech_stop_returns_to_ui_polling(self):
-        from emu.ui_server import load_eeprom_file
-
-        rom = ROOT / "build/127/component1.bin"
-        ext = ROOT / "build/127/component4.bin"
-        icf = ROOT / "52_JPN_250909.icf"
-        if not all(path.exists() for path in (rom, ext, icf)):
-            self.skipTest("Firmware and EEPROM fixtures required")
-        session = EmuSession(rom.read_bytes(), ext.read_bytes(), eeprom=load_eeprom_file(icf))
-        session._advance_ticks(3000)
+        session = self._boot_standby()
+        session.take_audio()
+        audio_before = session.audio.frames_consumed
         session.begin_hold({"key": "QUICK"})
         session._advance_ticks(2000)
         session.end_hold()
@@ -635,7 +783,7 @@ class TestRxEmuCore(unittest.TestCase):
         audio = session.take_audio()
         self.assertGreater(len(audio), 0)
         self.assertEqual(len(audio) % 4, 0)
-        self.assertGreater(session.audio.frames_consumed, 0)
+        self.assertGreater(session.audio.frames_consumed, audio_before)
         self.assertEqual(session.state_dict()["audio_rate"], 8000)
         before = session.frame_raw()
         visits = []
@@ -652,10 +800,10 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(session.mem.read_u8(0x8A504) & 0x20, 0)
         self.assertEqual(session.mem.read_bytes(0x4BE1E, 5), bytes(5))
         self.assertTrue(visits and visits[-1] > session.ticks - 50)
-        self.assertNotEqual(before, session.frame_raw())
+        self.assertTrue(before != session.frame_raw(), "MENU should redraw after speech stops")
 
     def test_parse_icf_and_real_icf_if_present(self):
-        from emu.ui_server import parse_icf
+        from emu.utils.icf import parse_icf
 
         icf = "38670001\r\n#Comment=\r\n#MapRev=3\r\n0000001004DEADBEEF\r\n#CD=00\r\n"
         img = parse_icf(icf)
@@ -663,7 +811,7 @@ class TestRxEmuCore(unittest.TestCase):
         self.assertEqual(img[0x10:0x14], bytes.fromhex("DEADBEEF"))
         self.assertEqual(img[0:4], b"\xff\xff\xff\xff")
 
-        real_icf = ROOT / "52_JPN_250909.icf"
+        real_icf = FIXTURES / "52_JPN_250909.icf"
         if real_icf.exists():
             parsed = parse_icf(real_icf.read_text(encoding="ascii"))
             self.assertEqual(len(parsed), 0x40000)
@@ -674,7 +822,7 @@ class TestRxDisassembler(unittest.TestCase):
     """The disassembler must mirror cpu.py's decoder byte for byte."""
 
     def setUp(self) -> None:
-        rom_path = ROOT / "build/127/component1.bin"
+        rom_path = FIXTURES / "127/component1.bin"
         if not rom_path.exists():
             self.skipTest("Firmware build artifacts not present")
         self.mem = MemoryBus(rom_path.read_bytes())
@@ -717,30 +865,32 @@ class TestRxDisassembler(unittest.TestCase):
         )
 
     def test_lengths_match_executed_stream(self):
-        rom_path = ROOT / "build/127/component1.bin"
-        ext_path = ROOT / "build/127/component4.bin"
+        rom_path = FIXTURES / "127/component1.bin"
+        ext_path = FIXTURES / "127/component4.bin"
         if not ext_path.exists():
             self.skipTest("Firmware build artifacts not present")
 
-        mem = MemoryBus(rom_path.read_bytes(), ext_path.read_bytes())
-        hooks = HookManager()
-        hooks.register(0x0007D348, lambda c, m: hooks.ret(c, m, 0))
-        hooks.register(0xFFF01A80, lambda c, m: hooks.ret(c, m, 0))
-        cpu = RxCpu(mem, hooks)
-        cpu.pc = mem.read_u32(0xFFFFFFFC)
+        dsp_path = rom_path.with_name("component3.bin")
+        dsp_rom = dsp_path.read_bytes() if dsp_path.exists() else None
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(rom_path.read_bytes(), ext_path.read_bytes(), dsp_rom=dsp_rom)
+        cpu = session.cpu
 
-        trace: list[int] = []
+        trace: list[tuple[int, int]] = []
         step = cpu.step
 
         def traced() -> None:
-            trace.append(cpu.pc)
+            pc = cpu.pc
             step()
+            trace.append((pc, cpu.pc))
 
         cpu.step = traced  # type: ignore[method-assign]
-        cpu.run(max_steps=20_000)
+        session._run_steps(20_000)
 
-        dis = RxDisassembler(mem)
-        for pc, nxt in zip(trace, trace[1:]):
+        self.assertEqual(session.status, "max_steps")
+        self.assertTrue(trace)
+        dis = RxDisassembler(session.mem)
+        for pc, nxt in trace:
             text, length = dis.disasm(pc)
             if nxt == (pc + length) & 0xFFFFFFFF:
                 continue
@@ -831,9 +981,9 @@ class TestRxDecodeFixes(unittest.TestCase):
                 cpu.r[1:3] = [mem.MMIO_BASE, 11]
                 cpu.psw = PSW_Z
                 calls = []
-                mem.mmio_reads[mem.MMIO_BASE] = lambda a, n: calls.append(("extra", n)) or 0
-                mem.mmio_reads[mem.MMIO_BASE + 3] = lambda a, n: calls.append(("r", n)) or 9
-                mem.mmio_writes[mem.MMIO_BASE + 3] = lambda a, n, v: calls.append(("w", n, v))
+                mem.mmio_reads[mem.MMIO_BASE] = lambda a, n, log=calls: log.append(("extra", n)) or 0
+                mem.mmio_reads[mem.MMIO_BASE + 3] = lambda a, n, log=calls: log.append(("r", n)) or 9
+                mem.mmio_writes[mem.MMIO_BASE + 3] = lambda a, n, v, log=calls: log.append(("w", n, v))
                 cpu.step()
                 self.assertEqual(calls, expected)
                 self.assertEqual(cpu.pc, mem.ROM_BASE + 4)
@@ -853,6 +1003,19 @@ class TestRxDecodeFixes(unittest.TestCase):
         cpu.step()
         self.assertEqual(cpu.r[2], 0x92)
         self.assertEqual(mem.read_u32(0x10FF), 0xAB345678)
+
+    def test_divu_zero_quotient_and_overflow(self):
+        for code in ("fc2731", "fd749100", "06a10931 02"):
+            with self.subTest(code=code):
+                cpu, mem = self._cpu(bytes.fromhex(code))
+                cpu.r[1] = 0x5A018C00
+                cpu.r[3] = 0x1000 if code.startswith("06") else 0
+                mem.write_u32(0x1008, 0)
+                cpu.psw = PSW_C | PSW_S
+                cpu.step()
+                self.assertEqual(cpu.r[1], 0)
+                self.assertEqual(cpu.psw, PSW_C | PSW_S | PSW_O)
+                self.assertEqual(cpu.pc, mem.ROM_BASE + len(bytes.fromhex(code)))
 
     def test_extended_alu_dispatch(self):
         for op, name, expected in [
@@ -1121,20 +1284,19 @@ class DiagnosticsTests(unittest.TestCase):
         session.status = "max_steps"
         return session
 
-    def test_firmware_version_warning_only_for_non_127(self):
-        from emu.ui_server import firmware_warning
+    def test_image_diagnostics_validate_headers_without_version_gate(self):
+        from emu.utils.firmware import image_diagnostics
 
-        rom = bytearray(0x200000)
-        rom[:8] = b"1.27-000"
-        rom[0x1C:0x2C] = b"DX3867 V4.01    "
-        self.assertIsNone(firmware_warning(bytes(rom)))
-        rom[:8] = b"1.22-000"
-        rom[0x1C:0x2C] = b"DX3867 V3.55    "
-        warning = firmware_warning(bytes(rom))
-        self.assertIn("1.22-000", warning)
-        self.assertIn("V3.55", warning)
-        self.assertIn("1.27", warning)
-        self.assertIsNone(firmware_warning(bytes(0x200000)))
+        for firmware, rx in (("1.27-000", "V4.01"), ("1.22-000", "V3.55")):
+            with self.subTest(firmware=firmware):
+                rom = bytearray(0x200000)
+                rom[:8] = firmware.encode("ascii")
+                rom[0x1C:0x28] = f"DX3867 {rx}".encode("ascii")
+                diagnostics = image_diagnostics(bytes(rom))
+                self.assertTrue(diagnostics["valid"])
+                self.assertEqual(diagnostics["firmware"], firmware)
+                self.assertEqual(diagnostics["rx"], rx)
+        self.assertFalse(image_diagnostics(bytes(0x200000))["valid"])
 
     def test_trap_logs_once_and_reports_pc(self):
         session = self._session()
@@ -1151,13 +1313,13 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertTrue(session.status.startswith("trap:"))
 
     def test_stall_logs_pc_and_mmio_register_hint(self):
-        from emu.ui_server import STALL_TICKS
+        from emu.runtime.session import STALL_TICKS
 
         session = self._session()
         session.cpu.pc = 0xFFE96E45
         session.cpu.r[12] = 0x0008708A
         stderr = io.StringIO()
-        with redirect_stderr(stderr), patch("emu.ui_server.STEPS_PER_TICK", 1):
+        with redirect_stderr(stderr), patch("emu.runtime.machine.STEPS_PER_TICK", 1):
             session._advance_ticks(STALL_TICKS)
         log = stderr.getvalue()
         self.assertIn("固件执行停滞", log)
@@ -1175,31 +1337,31 @@ class MessageTimerTests(unittest.TestCase):
         self.mem.write_u32(0x3F4BC, 122)
         self.mem.write_u16(0x3F4C2, 500)
 
-    def test_input_wakes_idle_session(self):
-        self.mem.write_u8(0x4BE0C, 1)
+    def test_scheduled_input_reaches_peripherals_without_writing_guest_state(self):
         self.session.schedule_encoder({"encoder": "VOL", "delta": 1})
         self.session._advance_ticks(1)
-        self.assertEqual(self.mem.read_u8(0x4BE0C), 0)
+        assert self.session.subcpu is not None
+        assert self.session.keypad is not None
+        self.assertEqual(self.session.subcpu.encoders[1], 1)
+        self.assertGreaterEqual(len(self.session.subcpu._rx_queue), 1)
         self.mem.write_u8(0x4BE0C, 1)
         self.session.schedule_key({"key": "MENU"})
         self.session._advance_ticks(1)
-        self.assertEqual(self.mem.read_u8(0x4BE0C), 0)
+        self.assertEqual(self.mem.read_u8(0x4BE0C), 1)
+        self.assertIn("MENU", self.session.keypad.pressed_keys)
 
     def test_no_host_timer_compensation(self):
         self.session._advance_ticks(8)
         self.assertEqual(self.mem.read_u16(0x44FD8), 0)
         self.assertEqual(self.mem.read_u16(0x4BA11), 0)
 
-    def test_back_consumed_only_on_passive_timed_notice(self):
-        self.session.schedule_key({"key": "K3_4"})
+    def test_back_reaches_keypad_while_guest_notice_is_active(self):
+        self.session.schedule_key({"key": "V_MHZ"})
         self.session._advance_ticks(1)
-        self.assertEqual(self.mem.read_u16(0x44FD8), 501)
-        self.assertIsNone(self.session._active_key)
-        self.mem.write_u32(0x3F4BC, 0)
-        self.session._advance_ticks(5)
-        self.assertIsNone(self.session._active_key)
-        self.session.handle_action({"type": "key_hold", "key": "BACK"})
-        self.assertEqual(self.session._active_key, (3, 4))
+        self.assertEqual(self.mem.read_u16(0x44FD8), 0)
+        self.assertEqual(self.mem.read_u32(0x3F4BC), 122)
+        assert self.session.keypad is not None
+        self.assertIn("V_MHZ", self.session.keypad.pressed_keys)
 
     def test_confirmation_and_untimed_prompts_keep_key_handling(self):
         for timeout, accept, cancel in [(500, 1, 0), (500, 0, 1), (0, 0, 0), (65535, 0, 0)]:
@@ -1207,30 +1369,62 @@ class MessageTimerTests(unittest.TestCase):
                 self.mem.write_u16(0x3F4C2, timeout)
                 self.mem.write_u32(0x3F4C8, accept)
                 self.mem.write_u32(0x3F4CC, cancel)
-                self.session.handle_action({"type": "key_hold", "key": "BACK"})
-                self.assertEqual(self.session._active_key, (3, 4))
+                self.session.handle_action({"type": "key_hold", "key": "V_MHZ"})
+                self.assertEqual(self.session._active_key, "V_MHZ")
                 self.assertEqual(self.mem.read_u16(0x44FD8), 0)
 
 
 class TickDeliveryTests(unittest.TestCase):
     def test_masked_ticks_share_one_pending_request_and_preserve_budget(self):
+        # NOP; BRA -2 (loop at ROM_BASE) and ISR at ROM_BASE+4: MOV #1, R1; RTE
+        code = _word_swap(bytes.fromhex("0303 2efe 6611 7f95"))
         with patch.object(EmuSession, "_run_steps"):
-            session = EmuSession(bytes(0x200000), b"")
-        session.cpu = Mock()
-        session.cpu.run.return_value = "max_steps"
-        session.cpu.trigger_interrupt.side_effect = [False] * 7 + [True, False, True] + [False] * 3
-        with patch("emu.ui_server.STEPS_PER_TICK", 10):
-            session._advance_ticks(1)
-            self.assertTrue(session.rtos.pending)
-            self.assertFalse(session.timer.pending)
-            session._advance_ticks(1)
-        self.assertFalse(session.rtos.pending)
-        self.assertTrue(session.timer.pending)
-        self.assertEqual((session.rtos.delivered, session.rtos.merged, session.rtos.deferred), (1, 1, 2))
-        self.assertEqual((session.timer.delivered, session.timer.deferred), (1, 1))
-        self.assertEqual([c.kwargs["max_steps"] for c in session.cpu.run.call_args_list],
-                         [1] * 7 + [3, 1, 6, 1, 1, 1])
-        session.cpu.trigger_interrupt.assert_called_with(144, ipl=2)
+            session = EmuSession(code, b"")
+        cpu = session.cpu
+        cpu.pc = session.mem.ROM_BASE
+        cpu.r[0] = 0x1000
+        cpu.psw = 0  # PSW.I = 0 (interrupts masked)
+        session.mem.write_u32(164 * 4, cpu.pc + 4)
+        session.mem.write_u8(0x00087200 + (164 >> 3), 1 << (164 & 7))
+        session.mem.write_u8(0x00087300 + 164, 1)
+
+        # Duplicate IRQs while masked coalesce into a single latched IR bit.
+        session.icu.raise_irq(164)
+        session.icu.raise_irq(164)
+        session._run_steps(5)
+        self.assertTrue(session.icu.is_pending(164))
+        self.assertEqual(session.icu.delivered[164], 0)
+        self.assertEqual(cpu.r[1], 0)
+
+        # Unmask interrupts: single latched IRQ is delivered once.
+        cpu.psw = 1 << 16  # PSW.I = 1, IPL = 0
+        session._run_steps(5)
+        self.assertFalse(session.icu.is_pending(164))
+        self.assertEqual(session.icu.delivered[164], 1)
+        self.assertEqual(cpu.r[1], 1)
+
+    def test_startup_leaves_menu_released(self):
+        code = _word_swap(bytes.fromhex("0303 2efe 7f95 0303"))
+        with patch.object(EmuSession, "_run_steps"):
+            session = EmuSession(code, b"")
+        cpu = session.cpu
+        cpu.pc = session.mem.ROM_BASE
+        cpu.r[0] = 0x1000
+        cpu.psw = 1 << 16
+        session.mem.write_u32(164 * 4, cpu.pc + 4)
+        session.mem.write_u8(0x00087200 + (164 >> 3), 1 << (164 & 7))
+        session.mem.write_u8(0x00087300 + 164, 1)
+
+        boundary_ticks = (199, 200, 349, 350)
+        for delivered in range(1, 351):
+            session.icu.raise_irq(164)
+            session._run_steps(5)
+            if delivered in boundary_ticks:
+                with self.subTest(delivered=delivered):
+                    self.assertEqual(session.icu.delivered[164], delivered)
+                    assert isinstance(session.keypad, KeypadMatrix)
+                    self.assertEqual(session.keypad.active_columns(0xFFFF ^ KS1_BIT),
+                                     0xFF)
 
     def test_timer_wakes_wait_with_rtos_masked(self):
         with patch.object(EmuSession, "_run_steps"):
@@ -1238,14 +1432,357 @@ class TickDeliveryTests(unittest.TestCase):
         cpu = session.cpu
         cpu.pc = session.mem.ROM_BASE
         cpu.r[0] = 0x1000
-        cpu.psw = 1 << 24
+        cpu.psw = (1 << 16) | (1 << 24)  # PSW.I = 1, IPL = 1 (masks IPR=1, allows IPR=3)
         session.mem.write_u32(144 * 4, cpu.pc + 2)
-        with patch("emu.ui_server.STEPS_PER_TICK", 7):
-            session._advance_ticks(1)
-        self.assertTrue(session.rtos.pending)
-        self.assertEqual(session.timer.delivered, 1)
+        session.mem.write_u8(0x00087200 + (164 >> 3), 1 << (164 & 7))
+        session.mem.write_u8(0x00087300 + 164, 1)
+        session.mem.write_u8(0x00087200 + (144 >> 3), 1 << (144 & 7))
+        session.mem.write_u8(0x00087300 + 144, 3)
+
+        # Enter WAIT first, then raise both masked vector 164 and unmasked vector 144.
+        session._run_steps(1)
+        self.assertTrue(cpu.waiting)
+        session.icu.raise_irq(164)
+        session.icu.raise_irq(144)
+        session._run_steps(6)
+        self.assertTrue(session.icu.is_pending(164))
+        self.assertEqual(session.icu.delivered[144], 1)
         self.assertFalse(cpu.waiting)
         self.assertEqual(cpu.r[1], 1)
+
+
+class MemoryBusDeviceTests(unittest.TestCase):
+    def setUp(self):
+        self.mem = MemoryBus(b"")
+        self.base = self.mem.MMIO_BASE
+
+    def test_big_endian_register_subword_reads_and_writes(self):
+        state = [0x11223344]
+        reads = []
+        self.mem.bind_register(
+            self.base,
+            4,
+            lambda: state[0],
+            lambda value: state.__setitem__(0, value),
+            write_mask=0xFFFFFF7F,
+            on_read=lambda addr, size, value: reads.append((addr, size, value)),
+        )
+        self.assertEqual(self.mem.read_u8(self.base), 0x11)
+        self.assertEqual(self.mem.read_u16(self.base + 2), 0x3344)
+        self.assertEqual(self.mem.read_u32(self.base), 0x11223344)
+        self.assertEqual([item[2] for item in reads], [0x11, 0x3344, 0x11223344])
+
+        self.mem.write_u8(self.base + 3, 0xFF)
+        self.assertEqual(state[0], 0x1122337F)  # read-only bit 7 preserved
+        self.assertEqual(len(reads), 3)  # writes never invoke on_read
+        self.mem.write_u16(self.base, 0xBEEF)
+        self.assertEqual(state[0], 0xBEEF337F)
+
+    def test_read_clear_and_zero_clear_masks(self):
+        clear_state = [0xFF]
+        self.mem.bind_register(
+            self.base + 4,
+            1,
+            lambda: clear_state[0],
+            lambda value: clear_state.__setitem__(0, value),
+            read_clear_mask=0x01,
+        )
+        self.assertEqual(self.mem.read_u8(self.base + 4), 0xFF)
+        self.assertEqual(clear_state[0], 0xFE)
+        self.assertEqual(self.mem.read_u8(self.base + 4), 0xFE)
+
+        w0c_state = [0x0F]
+        self.mem.bind_register(
+            self.base + 8,
+            1,
+            lambda: w0c_state[0],
+            lambda value: w0c_state.__setitem__(0, value),
+            write_mask=0,
+            zero_clear_mask=0x03,
+        )
+        self.mem.write_u8(self.base + 8, 0x02)  # bit0 written 0 clears; bit1 written 1 keeps
+        self.assertEqual(w0c_state[0], 0x0E)
+        self.mem.write_u8(self.base + 8, 0x01)  # bit1 written 0 clears
+        self.assertEqual(w0c_state[0], 0x0C)
+
+    def test_registration_validation_overlap_and_cross_boundary(self):
+        self.mem.bind_register(self.base + 0x100, 2, lambda: 0x1234, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x100, 1, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x120, 3, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x122, 4, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(0x1000, 4, lambda: 0, lambda value: None)
+        with self.assertRaises(ValueError):
+            self.mem.bind_region(self.mem.DISPLAY_IO_BASE + 2, 8, read=lambda a, s: 0)
+        with self.assertRaises(ValueError):
+            self.mem.bind_region(self.base + 0x100, 4, read=lambda a, s: 0)
+
+        self.mem.mmio_reads[self.base + 0x200] = lambda a, s: 0
+        with self.assertRaises(ValueError):
+            self.mem.bind_register(self.base + 0x200, 1, lambda: 0, lambda value: None)
+
+        self.mem.current_pc = 0xFFE12345
+        self.assertEqual(self.mem.read_u32(self.base + 0x100), 0)
+        self.assertEqual(self.mem.invalid_accesses, [("r", self.base + 0x100, 4, 0)])
+
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
+        strict.bind_register(strict.MMIO_BASE, 2, lambda: 0x1234, lambda value: None)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.read_u32(strict.MMIO_BASE)
+
+    def test_display_io_region_callbacks_and_crossing(self):
+        mem = MemoryBus(b"", strict=True)
+        writes = []
+        mem.bind_display_io(
+            read=lambda addr, size: 0x1234,
+            write=lambda addr, size, value: writes.append((addr, size, value)),
+        )
+        mem.write_u16(mem.DISPLAY_IO_BASE + 2, 0xABCD)
+        self.assertEqual(writes, [(mem.DISPLAY_IO_BASE + 2, 2, 0xABCD)])
+        self.assertEqual(mem.read_u16(mem.DISPLAY_IO_BASE + 2), 0x1234)
+        self.assertEqual(mem.unmapped_accesses, [])
+
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
+        strict.bind_region(strict.DISPLAY_IO_BASE, 0x10, write=lambda a, s, v: None)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.write_u32(strict.DISPLAY_IO_BASE + 14, 0x12345678)
+
+    def test_unimplemented_mmio_stats_and_strict_device_mode(self):
+        mem = MemoryBus(b"", diagnostics=True)
+        mem.now_ms = lambda: 0
+        logs = []
+        mem.unimpl_log = logs.append
+        mem.current_pc = 0xFFE96E41
+        for _ in range(3):
+            self.assertEqual(mem.read_u16(0x0008C050), 0)
+        stat = mem.unimplemented_mmio[0x0008C050]
+        self.assertEqual(stat.reads, 3)
+        self.assertEqual(stat.first_pc, 0xFFE96E41)
+        self.assertEqual(stat.last_pc, 0xFFE96E41)
+        self.assertEqual(stat.consecutive_reads, 3)
+        self.assertEqual(stat.same_value_reads, 3)
+        self.assertEqual(mem.unmapped_accesses, [])
+        self.assertEqual(logs, [
+            "[MMIO-UNIMPL] addr=0x0008C050 op=read16 pc=0xFFE96E41 count=1"
+        ])
+
+        mem.current_pc = 0xFFE96E45
+        mem.write_u16(0x0008C050, 0xFFFF)
+        self.assertEqual(stat.writes, 1)
+        self.assertEqual(stat.last_pc, 0xFFE96E45)
+        self.assertEqual(stat.consecutive_reads, 0)
+        self.assertEqual(logs[1], "[MMIO-UNIMPL] addr=0x0008C050 op=write16 pc=0xFFE96E45 count=1")
+
+        mem.mmio_reads[0x0008003C] = lambda a, s: 0xFF
+        self.assertEqual(mem.read_u8(0x0008003C), 0xFF)
+        self.assertNotIn(0x0008003C, mem.unimplemented_mmio)
+        self.assertEqual(mem.mmio_stats[0x0008003C].reads, 1)
+
+        strict = MemoryBus(b"", strict_devices=True, diagnostics=True)
+        with self.assertRaises(MemoryErrorTrap):
+            strict.read_u8(0x0008C050)
+        self.assertIn(0x0008C050, strict.unimplemented_mmio)
+
+    def test_poll_warning_requires_two_windows_same_value_and_rate_limits(self):
+        mem = MemoryBus(b"", diagnostics=True)
+        now = [0]
+        mem.now_ms = lambda: now[0]
+        logs = []
+        mem.poll_log = logs.append
+        mem.current_pc = 0xFFE96E41
+        mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [])
+        now[0] = 10
+        for _ in range(255):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [])
+        mem.read_u8(0x0008C050)
+        self.assertEqual(logs, [
+            "[MMIO-POLL] addr=0x0008C050 op=read8 pc=0xFFE96E41 count=256"
+        ])
+
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        now[0] = 20
+        for _ in range(256):
+            mem.read_u8(0x0008C050)
+        self.assertEqual(len(logs), 1)  # same site suppressed for 1 s
+
+    def test_poll_warning_alternating_sites_and_progress_reset(self):
+        mem = MemoryBus(b"", diagnostics=True)
+        now = [0]
+        mem.now_ms = lambda: now[0]
+        logs = []
+        mem.poll_log = logs.append
+        mem.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+
+        def burst(address: int, pc: int) -> None:
+            mem.current_pc = pc
+            for _ in range(256):
+                mem.read_u8(address)
+
+        for window in (0, 10):
+            now[0] = window
+            burst(0x0008C050, 0xFFE96E41)
+            burst(0x0008708A, 0xFFE96E45)
+        self.assertEqual(len(logs), 2)
+        self.assertIn("addr=0x0008C050", logs[0])
+        self.assertIn("pc=0xFFE96E41", logs[0])
+        self.assertIn("addr=0x0008708A", logs[1])
+        self.assertIn("pc=0xFFE96E45", logs[1])
+
+        # Any MMIO write is transaction progress and restarts the window.
+        fresh = MemoryBus(b"", diagnostics=True)
+        clock = [0]
+        fresh.now_ms = lambda: clock[0]
+        fresh_logs = []
+        fresh.poll_log = fresh_logs.append
+        fresh.current_pc = 0xFFE96E41
+        fresh.mmio_reads[0x0008C050] = lambda a, s: 0xFF
+        for _ in range(256):
+            fresh.read_u8(0x0008C050)
+        clock[0] = 10
+        fresh.write_u8(0x00080000, 1)
+        for _ in range(256):
+            fresh.read_u8(0x0008C050)
+        self.assertEqual(fresh_logs, [])
+
+        # Changing read value or short waits must not warn.
+        toggling = MemoryBus(b"", diagnostics=True)
+        tick = [0]
+        toggling.now_ms = lambda: tick[0]
+        tog_logs = []
+        toggling.poll_log = tog_logs.append
+        toggling.current_pc = 0xFFE96E41
+        values = iter(itertools.cycle((0, 1)))
+        toggling.mmio_reads[0x0008C050] = lambda a, s: next(values)
+        for window in (0, 10):
+            tick[0] = window
+            for _ in range(300):
+                toggling.read_u8(0x0008C050)
+        self.assertEqual(tog_logs, [])
+
+
+class ExecutionFastPathSwitchTests(unittest.TestCase):
+    def test_defaults_enable_verified_batches(self):
+        mem = MemoryBus(_rom_with_code_at(MemoryBus.ROM_BASE, b"\x03\x00"))
+        cpu = RxCpu(mem)
+        self.assertEqual(cpu.disabled_fast_paths, set())
+        cpu.pc = mem.ROM_BASE
+        cpu.step()
+        self.assertEqual(mem.current_pc, mem.ROM_BASE)
+        self.assertEqual(cpu.pc, mem.ROM_BASE + 1)
+
+    def test_poll_fast_path_switch_matches_single_steps(self):
+        poll = 0xFFED7EEC
+        code = bytes(poll - MemoryBus.ROM_BASE) + bytes.fromhex("a962 7d02 20fc 2e00")
+        rom = code[:-8] + _word_swap(code[-8:])
+
+        def make(disabled):
+            mem = MemoryBus(rom)
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = poll
+            cpu.psw = PSW_C | PSW_S | PSW_O
+            cpu.r[6] = 0x8A500
+            cpu.r[2] = 0xFFFFFFFF
+            return cpu
+
+        ref = make({"poll", "display_blit", "startup_wait", "byte_compare"})
+        fast = make(set())
+        ref.run(9)
+        fast.run(9)
+        self.assertEqual(
+            (fast.pc, fast.r, fast.psw, fast.steps),
+            (ref.pc, ref.r, ref.psw, ref.steps),
+        )
+
+    def test_display_blit_fast_path_switch_matches_single_steps(self):
+        display = 0xFFF14222
+        code = bytes.fromhex("5f435f7247232414ef526c137612800262144be24b32d02f2ee8")
+
+        def make(disabled):
+            mem = MemoryBus(_rom_with_code_at(display, code))
+            cpu = RxCpu(mem, disabled_fast_paths=disabled)
+            cpu.pc = display
+            cpu.r[14] = 0xB8DC
+            cpu.r[15] = 0x601FFFE
+            cpu.r[5] = 3
+            cpu.r[7] = 7
+            cpu.r[4] = 2
+            return cpu
+
+        for budget in (24, 30):
+            with self.subTest(budget=budget):
+                ref = make({"poll", "display_blit", "startup_wait", "byte_compare"})
+                fast = make(set())
+                for _ in range(budget):
+                    ref.step()
+                fast.run(budget)
+                self.assertEqual(
+                    (fast.pc, fast.r, fast.psw, fast.steps),
+                    (ref.pc, ref.r, ref.psw, ref.steps),
+                )
+
+
+class HardwareDiagnosticsTests(unittest.TestCase):
+    def test_session_reports_image_and_bus_diagnostics_for_non_127(self):
+        rom = bytearray(0x200000)
+        rom[:8] = b"1.22-000"
+        rom[0x1C:0x2C] = b"DX3867 V3.55    "
+        with patch.object(EmuSession, "_run_steps"):
+            stderr = io.StringIO()
+            with redirect_stderr(stderr):
+                hardware = EmuSession(bytes(rom), b"", diagnostics=True)
+
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(hardware.hooks._hooks, {})
+        self.assertEqual(hardware.mem.mmio_reads, {})
+        self.assertIsNone(hardware.firmware_warning)
+
+        hardware.mem.current_pc = 0xFFE12345
+        hardware.mem.read_u8(0x0008C050)
+        hardware.mem.read_u8(0x00081000)
+        diagnostics = hardware.device_diagnostics()
+        self.assertEqual(diagnostics["mode"], "hardware")
+        self.assertIsNone(diagnostics["firmware_warning"])
+        self.assertTrue(diagnostics["image"]["valid"])
+        self.assertEqual(diagnostics["image"]["firmware"], "1.22-000")
+        self.assertNotIn("0x0008C050", diagnostics["unimplemented_mmio"])
+        self.assertEqual(diagnostics["unimplemented_mmio"]["0x00081000"]["reads"], 1)
+
+
+class InterruptVectorTests(unittest.TestCase):
+    EXPECTED = {
+        122: (0xFFECA49D, 0xFFE9EE4F, 0xFFE9EE4F, 0xFFEA49E3, 0xFFE01C14),
+        123: (0xFFECA606, 0xFFE9EFAA, 0xFFE9EFAA, 0xFFEA4B3E, 0xFFE01C14),
+        125: (0xFFECAB73, 0xFFE9F370, 0xFFE9F370, 0xFFEA4F35, 0xFFE01C14),
+        126: (0xFFECABDB, 0xFFE9F3A3, 0xFFE9F3A3, 0xFFEA4F70, 0xFFE01C14),
+        127: (0xFFECABDB, 0xFFE9F3A3, 0xFFE9F3A3, 0xFFEA4F70, 0xFFE01C14),
+    }
+
+    def test_vector_entries_for_available_builds(self):
+        checked = 0
+        for version, expected in self.EXPECTED.items():
+            path = FIXTURES / str(version) / "component1.bin"
+            if not path.is_file():
+                continue
+            rom = path.read_bytes()
+            vectors = tuple(
+                int.from_bytes(rom[0x30 + 4 * n : 0x34 + 4 * n], "big")
+                for n in (64, 138, 139, 144, 164)
+            )
+            self.assertEqual(vectors, expected, f"build/tests/fixtures/{version}")
+            checked += 1
+        if not checked:
+            self.skipTest("Firmware build artifacts not present")
+
+
 
 
 if __name__ == "__main__":

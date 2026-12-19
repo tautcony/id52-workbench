@@ -1,6 +1,8 @@
 """Command routing for the firmware tools and RX emulator."""
 
+import hashlib
 import io
+import random
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
@@ -8,10 +10,77 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from emu import ui_server
+from emu.core.storage import PARTS
+from tests.runtime_fixture import write_runtime
 from tools._id52 import cli as firmware
+from tools._id52.progress import Progress
 
 
 class CommandTests(unittest.TestCase):
+    def test_build_progress_for_terminal_and_log(self):
+        for tty in (True, False):
+            stream = io.StringIO()
+            with self.subTest(tty=tty), redirect_stderr(stream), patch.object(stream, "isatty", return_value=tty):
+                progress = Progress(True, 1)
+                progress.stage("测试")
+                for done in range(101):
+                    progress.count("压缩", done, 100)
+                progress.finish("完成")
+                output = stream.getvalue()
+                self.assertIn("[1/1]", output)
+                self.assertIn("100%  100/100", output)
+                self.assertEqual("\r" in output, tty)
+                if not tty:
+                    self.assertEqual(output.count("压缩"), 5)
+
+    def test_build_failure_and_quiet_mode(self):
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
+            for flag in ([], ["--no-progress"]):
+                stream = io.StringIO()
+                with redirect_stderr(stream), self.assertRaises(SystemExit):
+                    firmware.main(["build", "--dat", str(Path(tmp) / "missing.dat"), "--no-pack", *flag])
+                self.assertEqual("[1/6]" in stream.getvalue(), not flag)
+                self.assertIn("missing.dat", stream.getvalue())
+                self.assertNotIn("构建完成", stream.getvalue())
+
+    def test_compression_progress_tracks_input_without_changing_bytes(self):
+        data = bytes(range(256)) * 600
+        counts = []
+        encoded = firmware.dat.lzss_compress(data, progress=lambda done, total: counts.append((done, total)))
+        self.assertEqual(encoded, firmware.dat.lzss_compress(data))
+        self.assertEqual(counts[0], (0, len(data)))
+        self.assertEqual(counts[-1], (len(data), len(data)))
+        self.assertGreater(len(counts), 2)
+        self.assertEqual(counts, sorted(counts))
+
+    def test_lzss_matches_previous_output_across_index_resets(self):
+        rng = random.Random(52)
+        window = rng.randbytes(4078)
+        data = window * 2 + bytes(range(255)) * 500 + b"abcde" * 15000 + bytes(65536) + rng.randbytes(200)
+        encoded = firmware.dat.lzss_compress(data)
+        self.assertEqual(hashlib.sha256(encoded).hexdigest(),
+                         "922adb827e65c4bd256faa8b9a1eab6c797da58d2d6712c72386fed535eb2ed5")
+        self.assertEqual(firmware.dat.lzss_decompress(encoded, len(data)), data)
+
+    def test_lzss_initial_window_overlap_and_bad_streams(self):
+        decode = firmware.dat.lzss_decompress
+        self.assertEqual(decode(bytes.fromhex("00 ee ff"), 18), bytes(18))
+        self.assertEqual(decode(bytes.fromhex("03 41 42 ee ff"), 20), b"AB" * 10)
+        for raw, length in (("", 1), ("01", 1), ("00 ee", 3), ("00 ee ff", 17), ("01 41 42", 1)):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode(bytes.fromhex(raw), length)
+
+    def test_pack_validates_reused_blocks_on_final_readback(self):
+        codec = firmware.dat
+        versions = ["1.00"] * 7
+        images = [b"abcdefgh" * 10] * 4
+        original = codec.pack(images, versions)
+        size = codec.parse_header(original)["sizes"][0][0]
+        stored = original[codec.HEADER_SIZE:codec.HEADER_SIZE + size]
+        images[0] = b"12345678" * 10
+        with self.assertRaisesRegex(ValueError, "component1"):
+            codec.pack(images, versions, [stored, None, None, None])
+
     def test_top_level_help_groups_commands_without_changing_routing(self):
         output = io.StringIO()
         with redirect_stdout(output):
@@ -39,7 +108,7 @@ class CommandTests(unittest.TestCase):
 
     def test_preview_opens_comparison_without_running_verification(self):
         with (
-            TemporaryDirectory() as tmp,
+            TemporaryDirectory(prefix="id52-test-") as tmp,
             patch.object(firmware.preview, "__file__", str(Path(tmp) / "tools/_id52/preview.py")),
             patch.object(firmware.preview.subprocess, "Popen") as process,
             patch.object(firmware.preview.webbrowser, "open") as show,
@@ -66,7 +135,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("render-glyphs", output.getvalue())
 
     def test_icf_conversion_and_storage_modes(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             root = Path(tmp)
             raw, clone, restored = root / "a.bin", root / "a.icf", root / "b.bin"
             image = b"abc" + b"\xff" * (0x40000 - 4) + b"x"
@@ -76,10 +145,23 @@ class CommandTests(unittest.TestCase):
             firmware.main(["icf", str(clone), str(restored)])
             self.assertEqual(restored.read_bytes(), image)
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-                ui_server.main(["--eeprom", str(clone)])
+                ui_server.main([])
 
-            rom = root / "rom"
-            rom.write_bytes(bytes(0x1ffffc) + bytes.fromhex("ffe00000"))
+            fw_dir = root / "fw"
+            write_runtime(fw_dir)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--eeprom", str(clone), "--dir", str(fw_dir)])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main(["--icf", str(clone)])
+            with (
+                patch.object(ui_server, "ThreadingHTTPServer"),
+                patch.object(ui_server, "make_handler") as handler,
+                patch.object(ui_server, "sys") as runtime,
+                redirect_stdout(io.StringIO()),
+            ):
+                runtime.implementation.name = "cpython"
+                ui_server.main(["--icf", str(clone), "--dir", str(fw_dir)])
+                self.assertEqual(len(handler.call_args.args[0].dsp_rom), PARTS["spi"].size)
             for flag, path in [("--icf", clone), ("--eeprom", raw)]:
                 with (
                     patch.object(ui_server, "ThreadingHTTPServer"),
@@ -88,18 +170,45 @@ class CommandTests(unittest.TestCase):
                     redirect_stdout(io.StringIO()),
                 ):
                     runtime.implementation.name = "cpython"
-                    ui_server.main([flag, str(path), "--rom", str(rom), "--ext", str(rom)])
+                    ui_server.main([flag, str(path), "--dir", str(fw_dir)])
                     session = handler.call_args.args[0]
-                    session.mem.write_bytes(0x1000, b"Z")
-                    session.cpu.pc = 0xFFF019ED
-                    session.cpu.r[:4] = [0x2000, 1, 0x1000, 1]
-                    session.cpu.run(1)
+                    # Write b"Z" to EEPROM physical address 0x00001 via real PORT1 I2C bit-bang.
+                    from emu.hardware.board.eeprom import SCL_PIN, SDA_PIN
+                    from emu.hardware.onchip.gpio import GPIO_BASE, PORT1
+                    def _scl(lvl, s=session):
+                        podr = s.mem.read_u8(GPIO_BASE + 0x20 + PORT1)
+                        podr = (podr | (1 << SCL_PIN)) if lvl else (podr & ~(1 << SCL_PIN))
+                        s.mem.write_u8(GPIO_BASE + 0x20 + PORT1, podr)
+                        s.mem.write_u8(GPIO_BASE + 0x00 + PORT1, s.mem.read_u8(GPIO_BASE + 0x00 + PORT1) | (1 << SCL_PIN))
+                    def _sda(low, s=session):
+                        if low:
+                            s.mem.write_u8(GPIO_BASE + 0x20 + PORT1, s.mem.read_u8(GPIO_BASE + 0x20 + PORT1) & ~(1 << SDA_PIN))
+                            s.mem.write_u8(GPIO_BASE + 0x00 + PORT1, s.mem.read_u8(GPIO_BASE + 0x00 + PORT1) | (1 << SDA_PIN))
+                        else:
+                            s.mem.write_u8(GPIO_BASE + 0x00 + PORT1, s.mem.read_u8(GPIO_BASE + 0x00 + PORT1) & ~(1 << SDA_PIN))
+                    def _tx(b):
+                        for i in range(7, -1, -1):
+                            _sda(((b >> i) & 1) == 0)
+                            _scl(1)
+                            _scl(0)
+                        _sda(False)
+                        _scl(1)
+                        _scl(0)
+                    _sda(False)
+                    _scl(1)
+                    _sda(True)
+                    _scl(0)  # START
+                    for byte in (0xA0, 0x00, 0x01, ord("Z")):
+                        _tx(byte)
+                    _sda(True)
+                    _scl(1)
+                    _sda(False)  # STOP
                     self.assertEqual(session.eeprom[:3], b"aZc")
             self.assertEqual(clone.read_bytes(), original)
             self.assertEqual(raw.read_bytes(), b"aZc" + image[3:])
 
     def test_disasm_reads_rom(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             rom = Path(tmp) / "rom.bin"
             rom.write_bytes(bytes.fromhex("00000002"))
             output = io.StringIO()
@@ -109,7 +218,7 @@ class CommandTests(unittest.TestCase):
             self.assertIn("RTS", output.getvalue())
 
     def test_emu_backend_uses_existing_spec_without_preparation(self):
-        with TemporaryDirectory() as tmp:
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
             flash = Path(tmp) / "flash.bin"
             flash.write_bytes(b"flash")
             with patch("tools._id52.research.glyphs.render_frame", return_value=2) as render:

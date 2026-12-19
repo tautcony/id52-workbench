@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from emu.icf import encode_icf, parse_icf
+from emu.utils.icf import encode_icf, parse_icf
 
 
 def main(argv: list[str] | None = None) -> int:

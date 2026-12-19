@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
+
 from . import dat as core
 from .dat import GLYPH_RECORD, RESOURCE_BASE
 
@@ -141,17 +143,10 @@ def _pack_rows(rows: list[list[int]], width: int, bits: int) -> bytes:
     return bytes(packed)
 
 
-def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
-              fill: float = 0.96, contrast: tuple[float, float] = (0.08, 0.84),
-              pixel_format: str = "gray4") -> dict:
-    """按固件格式栅格化字形，高位优先，零值表示墨色。
+@lru_cache(maxsize=16)
+def _face_metrics(font_path, width, height, oversample, fill):
+    from PIL import ImageFont
 
-    用代表性汉字并集框统一字面尺寸、基线与 1:1 比例，避免高宽比拉伸或裁剪高窄字。
-    """
-    from PIL import Image, ImageDraw, ImageFont
-
-    if pixel_format not in ("gray2", "gray4"):
-        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
     ref_chars = "国永储显"
     stroke_k = 0.008
 
@@ -179,6 +174,21 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     cx = (ux0 + ux1) / 2
     cy = (uy0 + uy1) / 2
 
+    return font, chosen, sw, box_w, box_h, cx, cy
+
+
+def rasterize(char: str, font_path: str, width: int, height: int, oversample: int = 8,
+              fill: float = 0.96, contrast: tuple[float, float] = (0.08, 0.84),
+              pixel_format: str = "gray4") -> dict:
+    """按固件格式栅格化字形，高位优先，零值表示墨色。
+
+    用代表性汉字并集框统一字面尺寸、基线与 1:1 比例，避免高宽比拉伸或裁剪高窄字。
+    """
+    from PIL import Image, ImageDraw
+
+    if pixel_format not in ("gray2", "gray4"):
+        raise ValueError(f"不支持的字形像素格式: {pixel_format}")
+    font, chosen, sw, box_w, box_h, cx, cy = _face_metrics(font_path, width, height, oversample, fill)
     pad = 64
     cw_px = int(box_w + 2 * pad)
     ch_px = int(box_h + 2 * pad)
@@ -190,7 +200,7 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     canvas = Image.new("L", (cw_px, ch_px), 0)
     ImageDraw.Draw(canvas).text((ox, oy), char, font=font, fill=255, anchor="la", stroke_width=sw)
     image = canvas.crop((crop_left, crop_top, crop_left + box_w, crop_top + box_h)).resize(
-        (width, height), Image.LANCZOS)
+        (width, height), Image.Resampling.LANCZOS)
 
     bits = 2 if pixel_format == "gray2" else 4
     levels = (1 << bits) - 1
@@ -198,7 +208,9 @@ def rasterize(char: str, font_path: str, width: int, height: int, oversample: in
     values = []
     for y in range(height):
         for x in range(width):
-            alpha = min(1.0, max(0.0, (image.getpixel((x, y)) / 255 - low) / span))
+            px = image.getpixel((x, y))
+            assert isinstance(px, int | float)
+            alpha = min(1.0, max(0.0, (px / 255 - low) / span))
             values.append(levels - min(levels, max(0, round(alpha * levels))))
     rows = [values[y * width:(y + 1) * width] for y in range(height)]
     packed = _pack_rows(rows, width, bits)
@@ -251,8 +263,9 @@ def free_slots(font: dict, c4: bytes, limit: int | None = 64) -> list[int]:
 
 
 def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
-           existing_mapping: dict[str, int] | None = None) -> tuple[bytes, dict]:
-    """把字符写入各字体的空槽与空闲像素区。返回 (patched c4, 记录)。"""
+           existing_mapping: dict[str, int] | None = None, *,
+           redraw_hanzi: bool = False, progress=None) -> tuple[bytes, dict]:
+    """所有点阵重新栅格化。全量构建允许替换同一汉字的原有码位，原型默认只用空槽。"""
     patched = bytearray(c4)
     candidates = [set(free_slots(font, c4, limit=None)) for font in fonts]
     shared = sorted(set.intersection(*candidates))
@@ -266,10 +279,18 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
         raise ValueError("已有码位不在所有目标字体的空槽交集中: " +
                          ", ".join(f"0x{code:04x}" for code in unavailable))
     available = [code for code in shared if (code & 0xff) >= 0x20 and code not in reserved]
-    new_chars = [char for char in chars if char not in previous]
+    native = {}
+    if redraw_hanzi:
+        for char in chars:
+            code = core.encode_sjis(char)
+            if (char not in previous and is_hanzi(char) and code is not None
+                    and all(zh_descriptor_pointer(font, c4, code) for font in fonts)):
+                native[char] = code
+    new_chars = [char for char in chars if char not in previous and char not in native]
     if len(available) < len(new_chars):
         raise ValueError(f"共用空槽不足：需新增 {len(new_chars)} 字，可用 {len(available)} 个")
     mapping = {char: previous[char] for char in chars if char in previous}
+    mapping.update(native)
     mapping.update(zip(new_chars, available))
 
     if patched[GLYPH_ALLOC:GLYPH_ALLOC + 4096] != b"\xff" * 4096:
@@ -283,7 +304,7 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
         pixel_format = font["pixel_format"]
         bits = 2 if pixel_format == "gray2" else 4
         levels = (1 << bits) - 1
-        for char in chars:
+        for index, char in enumerate(chars, 1):
             raster = rasterize(char, font_path, width, height, pixel_format=pixel_format)
             rows = raster["rows"]
             non_empty = [idx for idx, row in enumerate(rows) if any(v < levels for v in row)]
@@ -303,6 +324,8 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
                 raise ValueError(f"{char} font {font['index']}: 点阵长度不符")
             if start < GLYPH_ALLOC or start + len(bitmap) > allocation_end:
                 raise ValueError(f"{char} font {font['index']}: 点阵超出 Bank 1 分配区")
+            if patched[cursor:start + len(bitmap)] != b"\xff" * (start + len(bitmap) - cursor):
+                raise ValueError(f"{char} font {font['index']}: 点阵分配区已被占用")
             patched[start:start + len(bitmap)] = bitmap
             desc = GLYPH_RECORD.pack(
                 width, glyph_top, font["line_height"] - glyph_top - glyph_height, glyph_height,
@@ -314,7 +337,7 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
                     offset = group_start + (slot - lo) * GLYPH_RECORD.size
                     if offset < 0 or offset + GLYPH_RECORD.size > GLYPH_ALLOC:
                         raise ValueError(f"{char} font {font['index']}: 描述符超出字库目录")
-                    if bytes(patched[offset:offset + GLYPH_RECORD.size]) != b"\0" * GLYPH_RECORD.size:
+                    if char not in native and any(patched[offset:offset + GLYPH_RECORD.size]):
                         raise ValueError(f"{char} font {font['index']}: 空描述符槽已被占用")
                     patched[offset:offset + GLYPH_RECORD.size] = desc
                     descriptor_offset = offset
@@ -331,8 +354,12 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
                 records[char][font["index"]]["pixel_format"] = pixel_format
             total += len(bitmap)
             cursor = start + len(bitmap)
+            if progress:
+                progress(f"字体 {font['index']} 字形", index, len(chars))
     result = {"mapping": {c: f"0x{v:04x}" for c, v in mapping.items()},
               "bytes_added": total, "alloc_base": GLYPH_ALLOC, "records": records}
+    if redraw_hanzi:
+        result["redrawn_native"] = sorted(native)
     if any(font["pixel_format"] == "gray2" for font in fonts):
         result.update({"alloc_end": cursor, "slot_intersection_count": len(shared)})
     return bytes(patched), result
