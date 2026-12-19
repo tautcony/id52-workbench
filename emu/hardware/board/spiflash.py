@@ -39,8 +39,8 @@ _FSR_TEND = 0x0040  # Transmit End
 _FSR_TDFE = 0x0020  # Transmit FIFO Data Empty
 _FSR_RDF = 0x0002   # Receive FIFO Data Full
 
-# Standard 2Mbit/4Mbit JEDEC SPI NOR Flash ID (e.g., W25Q40 / W25Q20)
-_JEDEC_ID = (0xEF, 0x40, 0x13)
+# Eon/cFeon EN25Q40B (4 Mbit / 512 KiB) JEDEC SPI NOR Flash ID
+_JEDEC_ID = (0x1C, 0x30, 0x13)
 
 # SPI NOR Flash opcodes
 _CMD_WRDI = 0x04

@@ -253,3 +253,99 @@ class BoardTopologyTests(unittest.TestCase):
             self.assertGreater(s.lcd.generation, mid_lcd)
             for addr in (0x9A21, 0x9A22, 0x9A23, 0x9A24, 0x156DD, 0xD187):
                 self.assertEqual(s.mem.read_u8(addr), 0, f"中断后 RAM 0x{addr:X} 未归零")
+
+    def test_sbycr_gates_deep_standby_and_mono_display_visibility(self):
+        s = board("ID-50")
+        self.assertEqual(s.mem.read_u16(0x0008000C), 0)
+        self.assertFalse(s.system.dpsby)
+
+        # DPSBYCR.DPSBY alone (SBYCR.SSBY == 0) must not enter deep standby.
+        s.mem.write_u8(0x0008C280, 0xC0)
+        self.assertFalse(s.system.dpsby)
+
+        # Both SBYCR.SSBY and DPSBYCR.DPSBY must be set to enter deep standby.
+        s.mem.write_u16(0x0008000C, 0x8000)
+        self.assertEqual(s.mem.read_u16(0x0008000C), 0x8000)
+        self.assertTrue(s.system.dpsby)
+
+        # Snapshot preserves sbycr and legacy snapshots without sbycr still load.
+        snap = s.save_snapshot()
+        s.mem.write_u16(0x0008000C, 0x0000)
+        s.load_snapshot(snap)
+        self.assertEqual(s.system.sbycr, 0x8000)
+
+        # Waking from deep standby retains DPSBYCR but resets SBYCR to 0.
+        s._enter_deep_standby()
+        s._wake_from_deep_standby()
+        self.assertEqual(s.system.sbycr, 0x0000)
+        self.assertEqual(s.system.dpsbycr, 0xC0)
+        self.assertFalse(s.system.dpsby)
+
+        # Subsequent regular WAIT with SBYCR=0 must stay out of deep standby.
+        s.cpu.waiting = True
+        s._run_steps(10)
+        self.assertFalse(s._deep_standby)
+        self.assertTrue(s.cpu.waiting)
+
+        # Reflective/transflective LCDs (ID-50 mono and ID-52 color) stay visible
+        # with backlight off while display_on and sleep_out; DISPOFF blanks them.
+        for model in ("ID-50", "ID-52"):
+            with self.subTest(model=model):
+                sess = board(model)
+                sess.gpio.pdr[PORTG] |= 1 << 7
+                sess.gpio.podr[PORTG] &= ~(1 << 7)
+                sess.lcd.display_on = True
+                sess.lcd.sleep_out = True
+                self.assertFalse(sess.backlight_on())
+                self.assertTrue(sess.display_visible())
+                sess.lcd.display_on = False
+                self.assertFalse(sess.display_visible())
+
+    def test_id50_j105_low_battery_sleep_and_wake(self):
+        source = Path(__file__).resolve().parents[1] / "50J105.dat"
+        if not source.exists():
+            self.skipTest("缺少 50J105.dat")
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as tmp:
+            root = Path(tmp) / "radio"
+            create_directory(source, root)
+            s = create_runtime_session(root, 0)
+            s._advance_ticks(6500)
+
+            # Low lithium voltage without external DC enters deep software standby.
+            s.handle_action(dict(type="power", external_connected=False, battery_type="lithium", battery_mv=5000))
+            for _ in range(15):
+                s._advance_ticks(1000)
+                if s._deep_standby:
+                    break
+            self.assertTrue(s._deep_standby)
+            self.assertEqual(s.system.sbycr, 0x8000)
+            self.assertEqual(s.system.dpsbycr, 0xC0)
+            self.assertFalse(s.display_visible())
+
+            # Restoring supply and holding PWR wakes cleanly with SBYCR reset to 0.
+            s.handle_action(dict(type="power", external_connected=True, external_mv=12000))
+            s.begin_hold({"key": "PWR"})
+            s._advance_ticks(1200)
+            s.end_hold()
+            s._advance_ticks(3500)
+            self.assertFalse(s._deep_standby)
+            self.assertEqual(s.system.sbycr, 0x0000)
+            self.assertTrue(s.backlight_on())
+            self.assertTrue(s.display_visible())
+
+            # Powering off with external DC must not falsely re-enter deep standby,
+            # and holding PWR boots back up cleanly.
+            s.begin_hold({"key": "PWR"})
+            s._advance_ticks(1200)
+            s.end_hold()
+            s._advance_ticks(3000)
+            self.assertFalse(s._deep_standby)
+            self.assertEqual(s.system.sbycr, 0x0000)
+
+            s.begin_hold({"key": "PWR"})
+            s._advance_ticks(1200)
+            s.end_hold()
+            s._advance_ticks(3500)
+            self.assertFalse(s._deep_standby)
+            self.assertTrue(s.backlight_on())
+            self.assertTrue(s.display_visible())

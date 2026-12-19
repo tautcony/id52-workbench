@@ -48,18 +48,18 @@ const screenBrightness = computed(() => {
           <i class="led-lamp" aria-hidden="true" />
           <span>TX / BUSY</span>
         </span>
+        <span
+          v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
+          class="power-off-hint"
+        >
+          已关机 · 请长按「电源 PWR」开机
+        </span>
       </div>
       <div class="screen-wrap">
         <canvas
           ref="canvasRef" class="screen" width="320" height="280"
           :style="{ filter: `brightness(${screenBrightness})` }"
         />
-        <div
-          v-if="state && state.ticks > 0 && state.status === 'waiting' && state.panel_powered === false"
-          class="power-off-hint"
-        >
-          已关机 · 请长按「电源 PWR」开机
-        </div>
         <span v-if="state && state.ticks > 0 && state.backlight_on === false" class="backlight-badge">
           背光关闭
         </span>
@@ -146,7 +146,8 @@ const screenBrightness = computed(() => {
 .bezel-top {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: space-between;
+  gap: 8px;
   padding: 3px 6px 4px;
 }
 .screen-wrap {
@@ -172,14 +173,14 @@ const screenBrightness = computed(() => {
   pointer-events: none;
 }
 .power-off-hint {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  font-size: 13px;
+  font-size: 11px;
   font-weight: 600;
-  color: rgba(226, 232, 240, .82);
-  pointer-events: none;
+  line-height: 1.2;
+  color: rgba(226, 232, 240, .78);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
 }
 .screen {
   width: 100%;
@@ -348,6 +349,7 @@ const screenBrightness = computed(() => {
 .led-indicator {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 5px;
   font-size: 10px;
   font-weight: 700;

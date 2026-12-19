@@ -47,13 +47,22 @@ export interface EmulatorState {
 
 export type PostAction = (payload: Record<string, unknown>) => Promise<EmulatorState>
 export type Notify = (message: string, type?: 'error' | 'info') => void
+export interface AdcUnitSpec {
+  unit: number
+  channels: number[]
+}
 interface Timer { running: boolean; counter: number; compare: number }
 interface Devices {
   cpu: { registers: number[]; psw: number; intb: number; waiting: boolean }
   irq: { vector: number; enabled: boolean; pending: boolean; priority: number; delivered: number }[]
   timers: { tmr01: string; tpu: Timer[]; cmt: Timer[] }
-  adc: { channels: number[][]; conversions: number }
-  gpio: { input: number; output: number; direction: number; mask: number; drive: number }[]
+  adc: {
+    channels: number[][]
+    conversions: number
+    unit_conversions?: number[]
+    units?: AdcUnitSpec[]
+  }
+  gpio: { input: number; output: number; direction: number; mask: number; drive: number; pmr?: number }[]
   subcpu: { tx: number; rx: number; connected: boolean; pressed: string[]; keys: string[]; encoders: number[]; payload: string }
   power_adc: { unit: number; dc: number; sense: number; battery: number } | null
   rtc: string

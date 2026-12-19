@@ -10,7 +10,7 @@ from zipfile import BadZipFile
 
 from emu.core.storage import PARTS, Mounts
 from emu.runtime.images import EEPROM, IMAGES, MANIFEST, SD, read_eeprom, validate_sd
-from emu.runtime.models import resolve_model
+from emu.runtime.models import ID52_PLUS_MODEL, resolve_model
 from emu.utils.icf import EEPROM_SIZE, parse_icf
 
 from . import dat
@@ -27,17 +27,23 @@ def create_directory(
     if sd:
         validate_sd(sd)
     images, report = dat.unpack(dat.read_source(source), allow_id50=True)
-    profile = resolve_model(report.get("model", "ID-52"))
+    model_name = report.get("model", "ID-52")
+    if model_name == "ID-52" and images and len(images[0][1]) == ID52_PLUS_MODEL.component_sizes["rx-code"]:
+        model_name = ID52_PLUS_MODEL.name
+    profile = resolve_model(model_name)
     seeds = {}
     for key, (name, data) in zip(profile.components, images, strict=True):
         expected = profile.component_sizes[key]
-        if key == "rx-code" and len(data) < expected:
-            # Plus 与 ID-50 的 RX 代码较短（0x1F8000），按末端对齐（复位向量在 FFFFFFFC），前部补 0xFF。
-            data = data.rjust(expected, b"\xff")
         if len(data) != expected:
             raise ValueError(f"{name} 长度不符合 {profile.name} 组件布局")
-        if key == "spi" and len(data) < PARTS[key].size:
-            data = data.ljust(PARTS[key].size, b"\xff")
+        part = PARTS[key]
+        if key == "rx-code":
+            # RX code is placed at the top of the high 2 MiB window (reset vector at FFFFFFFC).
+            window = part.size - part.offset
+            if len(data) < window:
+                data = data.rjust(window, b"\xff")
+        if key == "spi" and len(data) < part.size:
+            data = data.ljust(part.size, b"\xff")
         seeds[key] = data
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=target.parent, prefix=".id52-") as tmp:
@@ -59,7 +65,12 @@ def create_directory(
             "dat_sha256": report["input_sha256"],
             "versions": report["header_versions"],
             "components": [
-                {"source": name, "target": IMAGES[key], "offset": PARTS[key].offset, "size": len(data)}
+                {
+                    "source": name,
+                    "target": IMAGES[key],
+                    "offset": profile.payload_offset(key, PARTS[key], len(data)),
+                    "size": len(data),
+                }
                 for key, (name, data) in zip(profile.components, images, strict=True)
             ],
             "eeprom_source": "icf" if icf else "bin" if eeprom else "blank",
