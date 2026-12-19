@@ -9,17 +9,14 @@ import zipfile
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from emu.core import nor
 from emu.core.storage import PARTS
 from emu.hardware.board import eeprom as eeprom_mod
 from emu.hardware.board import rtc as rtc_mod
 from emu.hardware.board.eeprom import EEPROM_SIZE
-from emu.hardware.board.lcd import FB_SIZE
-
-if TYPE_CHECKING:
-    from emu.runtime.session import EmuSession
+from emu.runtime.session import EmuSession
 
 SNAPSHOT_FORMAT = "id52-snapshot"
 SNAPSHOT_VERSION = 1

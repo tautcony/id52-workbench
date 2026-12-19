@@ -82,23 +82,3 @@ class KeypadDevice:
 
     def _sync_outputs(self) -> None:
         pass
-
-
-# Re-export the ID-52 implementation at the historical import location.
-from emu.hardware.board.keypad_id52 import (  # noqa: E402
-    KS0_BIT,
-    KS1_BIT,
-    KS2_BIT,
-    KS3_BIT,
-    MATRIX_KEYS,
-    PIN_CK,
-    PIN_DATA,
-    PIN_LIOSTB,
-    PIN_PWR_SW,
-    PIN_SQL,
-    SIDE_KEYS,
-    SUBTXD_BIT,
-    SUBRXD_BIT,
-    SUB_YOBI2_BIT,
-    KeypadMatrix,
-)

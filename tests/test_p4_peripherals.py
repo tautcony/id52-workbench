@@ -395,6 +395,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
             raw = session.mem.read_u16(0x403DC)
             self.assertEqual((raw * 0x7DAF0 // 0x8BDD0 + 5) // 10, mv // 100)
             self.assertEqual(session.mem.read_u8(0x403DE), 0)
+            assert session.subcpu is not None
             self.assertEqual(session.subcpu.external_mv, 13800)
 
     def test_power_action_drives_firmware_and_dc_backlight(self) -> None:
@@ -426,6 +427,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         session.mem.write_u8(0x3D678, 2)  # Auto
         session.mem.write_u8(0x3D677, 0)  # 5 seconds
         session.mem.write_u8(0x3D712, 0)  # Dim Screen off
+        assert session.keypad is not None
         session.keypad.press("SQL")
         session._advance_ticks(200)
         session.keypad.release("SQL")
@@ -475,6 +477,7 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
         # Long-press PWR -> backlight turns off (screen goes black)
+        assert session.keypad is not None
         session.keypad.press("PWR")
         session._advance_ticks(1500)
         session.keypad.release("PWR")

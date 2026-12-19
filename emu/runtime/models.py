@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Any, Callable
+from typing import Any
 
 from emu.core.storage import Part
 from emu.hardware.board.dsp_id50 import DspProtocol, seed_id50_flash

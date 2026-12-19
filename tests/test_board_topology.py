@@ -1,8 +1,8 @@
 import io
 import json
 import tempfile
-import zipfile
 import unittest
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -30,6 +30,7 @@ class BoardTopologyTests(unittest.TestCase):
                 s.mem.write_u8(SCI2_BASE + 2, 0x70)
                 for byte in b"@GVI\r\n":
                     s.mem.write_u8(SCI2_BASE + 3, byte)
+                assert s.gps is not None
                 s.gps.tick()
                 self.assertTrue(s.icu.is_pending(SCI2_RXI))
                 snap = s.save_snapshot()
@@ -70,6 +71,7 @@ class BoardTopologyTests(unittest.TestCase):
     def test_id50_ptt_and_encoder_snapshot(self):
         s = board("ID-50")
         self.assertEqual(s.gpio.read_port(PORTB) & 0x2F, 0x2F)
+        assert s.keypad is not None
         s.keypad.press("PTT")
         self.assertEqual(s.gpio.read_pin(PORTB, 5), 0)
         s.schedule_encoder({"encoder": "DIAL", "delta": 1})
@@ -98,6 +100,7 @@ class BoardTopologyTests(unittest.TestCase):
                 s.handle_action(dict(type="power", battery_mv=7800, external_connected=False))
                 snap = s.save_snapshot()
                 s.handle_action(dict(type="power", source="dry"))
+                assert s.power is not None
                 self.assertEqual(s.power.samples()[1], 0)
                 s.load_snapshot(snap)
                 for reset in (False, True):
@@ -128,6 +131,7 @@ class BoardTopologyTests(unittest.TestCase):
                     data["gpio"]["default_pull"] = pulls.hex()
                     data["adc"]["channels"][1][:8] = [0xC00] * 8
                 snapshot.apply_snapshot(s, data, blobs)
+                assert s.power is not None
                 if model == "ID-52":
                     self.assertEqual(s.power.power_state(), legacy)
                 else:
@@ -146,6 +150,7 @@ class BoardTopologyTests(unittest.TestCase):
                 s.ticks = 1250
                 snap = s.save_snapshot()
                 s.handle_action(dict(type="rtc", time="2001-01-01T00:00:00"))
+                assert s.gps is not None
                 self.assertEqual(s.gps._current_utc(), epoch + timedelta(milliseconds=1250))
                 s.utc_epoch = epoch + timedelta(days=1)
                 s.load_snapshot(snap)
@@ -190,6 +195,7 @@ class BoardTopologyTests(unittest.TestCase):
             s.handle_action(dict(type="power", source="external", mv=13800))
             s._advance_ticks(3700)
             self.assertEqual(s.mem.read_u8(0xEA26), 182)
+            assert s.gps is not None
             local = s.gps._current_utc().replace(tzinfo=None) + timedelta(hours=9)
             self.assertLess(abs((local - s.rtc.now()).total_seconds()), 3)
             counts = [0, 0]

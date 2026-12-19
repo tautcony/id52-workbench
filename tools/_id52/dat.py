@@ -551,7 +551,7 @@ def cmd_verify(args) -> int:
     if header["model"] == "ID-50":
         images, report = unpack(raw, allow_id50=True)
         rebuilt = bytearray(raw[:header["header_size"]])
-        for (name, data), comp, extra_size in zip(images, report["components"], header["extras"], strict=True):
+        for (name, data), comp, _ in zip(images, report["components"], header["extras"], strict=True):
             compressed = lzss_compress(data)
             block = autokey_encode(compressed, comp["autokey_feedback"], header["counter"])
             struct.pack_into(">II", rebuilt, 4 + len(header["versions"]) * FIELD_SIZE + (int(name[9]) - 1) * 8,
