@@ -8,7 +8,7 @@
 
 两款机型共用相同的 **512 项语音词表逻辑划分**（`288 + 68 + 156`，每项 8 字节大端 `{uint32 ptr, uint16 byte_len, uint16 reserved=0}`），但**底层存储位置、压缩编码格式与解码主体完全不同**：
 
-1. **ID-50 使用 D-STAR AMBE-2400（DSP 硬件解码）**：无外部并行 NOR，全部 262 段词条以 **6 字节（48 bit）DVSI AMBE-2400** 帧（D-STAR 2400 bps 去 FEC 净荷，20 ms / 160 样本 @ 8 kHz）存放在片内 ROM（`0xFFFA9438..0xFFFB41F6`，43.4 KiB），播放时由主控经 SCI1 `0x12` 命令逐帧下发给 TI TMS320C5517 DSP 解码。模拟器已通过内置纯 Python 解码器 `emu/utils/pyambe2400`（`emu/hardware/board/ambe.py`）接入 `DspProtocol → AudioSink` 实现实时发声。
+1. **ID-50 使用 D-STAR AMBE-2400（DSP 硬件解码）**：无外部并行 NOR，全部 262 段词条以 **6 字节（48 bit）DVSI AMBE-2400** 帧（D-STAR 2400 bps 去 FEC 净荷，20 ms / 160 样本 @ 8 kHz）存放在片内 ROM（`0xFFFA9438..0xFFFB41F6`，43.4 KiB），播放时由主控经 SCI1 `0x12` 命令逐帧下发给 TI TMS320C5517 DSP 解码。模拟器已通过内置纯 Python 解码器 `emu/utils/pymbelib`（`emu/hardware/board/ambe.py`）接入 `DspProtocol → AudioSink` 实现实时发声。
 2. **ID-52 使用 4-bit IMA ADPCM（主控软件解码，并非 D-STAR/AMBE）**：具备 32 MiB 外部并行 NOR，全部 252 段词条（含 1 段 16 字节占位）以无容器头的裸 **4-bit IMA ADPCM（DVI ADPCM，8 kHz 单声道，4 bit/样本）** 存放在 `component4` Bank 2（`0x05F00000..0x05F8A5AE`，553.4 KiB）。播放时由 RX71M 主控在软件中完成解码（`0xFFE8F8A5 → 0xFFE8F8D8 → 0xFFE8F928`），先写入外部 PSRAM（`0x07000000`），再搬运至 4 KiB 环形缓冲 `0x0007E000` 经 `DMAC4 → SSI → IC25 (TLV320AIC3105)` 输出 8 kHz 16-bit PCM，全程不经过 DSP。
 3. **ID-52 语音首尾底噪成因已定位**：全量扫描 Bank 2 的 251 段有效词条证实，原厂录音素材本身在首尾留有未归零的交流底噪（开头中位数 20 ms / 90 分位 60 ms，结尾中位数 40 ms / 90 分位 90 ms、最长 410 ms，电平约 -41 ~ -60 dBFS），叠加 4-bit IMA ADPCM 步长衰减量化粒噪，并与词间固件填入的纯 `0x0000` 静音形成强烈反差，听感上类似实机静噪/功放开关时的模拟底噪。
 4. **语音汉化可行性对比**：
@@ -153,7 +153,7 @@ ID-52 的语音词条**不是** AMBE / D-STAR 帧，而是无容器头的裸 **4
 | 词表结构 | 连续单表 512 项（`0xFFE35F9C`），8 字节/项 | 紧邻三表共 512 项（`0xFFE23CD4`/`45D4`/`47F4`），8 字节/项 |
 | 原位扩写余量 | 紧邻 **295.5 KiB** 空 Flash（约原库 6.8 倍） | Bank 2 内剩余 **~86.6 KiB**（且 Bank 3 另有 128 KiB 未用） |
 | 中文素材编码门槛 | 需 AMBE-3000 硬件棒（最佳）或软件编码器（`mbelib-neo`） | **极低**：标准 8 kHz WAV 直接按 IMA ADPCM 编码即可 |
-| 模拟器内汉化验证 | **完全可行**（修补 `rx-code.bin`，`pyambe2400` 实时解码） | **完全可行**（修补 `component1` 索引表 + `component4` Bank 2） |
+| 模拟器内汉化验证 | **完全可行**（修补 `rx-code.bin`，`pymbelib` 实时解码） | **完全可行**（修补 `component1` 索引表 + `component4` Bank 2） |
 | 官方 SD 卡实机刷写 | **不可行**（组件与全局均有 RSA-2048/SHA-256 签名） | **可行**（原版 1.27 无 RSA 签名，`id52 pack` 可直接重封装） |
 
 ### 3.2 语言语法与词槽适配度（两机通用）
