@@ -32,6 +32,7 @@
 
 ### 2. 汉化与界面逆向证据
 - [menu-catalog.md](evidence/menu-catalog.md) — 全量界面文案三层结构、清单统计、词表与字形注入
+- [font-baseline.md](evidence/font-baseline.md) — 9 套原厂字体空间占用、字符集构成、点阵地址与视觉样张基线
 - [bank1-update-check.md](evidence/bank1-update-check.md) — Bank 1 更新选择与回滚模拟
 - [display-coordinates.md](evidence/display-coordinates.md) — 无图标设置行坐标证据与官方截图字形匹配
 - [display-items.md](evidence/display-items.md) — `SET > Display` 首屏词条偏移依据
