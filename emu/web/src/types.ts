@@ -115,4 +115,16 @@ interface Devices {
     civ_tx_count: number
     civ_rx_count: number
   } | null
+  rf?: {
+    supported: boolean
+    tuned_hz: number[]
+    signals: RfSignal[]
+  }
+}
+
+export interface RfSignal {
+  frequency_hz: number
+  bandwidth_hz: number
+  strength: number
+  enabled: boolean
 }

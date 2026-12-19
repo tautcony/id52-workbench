@@ -28,6 +28,7 @@ class S12AdController:
             [val] * NUM_CHANNELS,
             [val] * NUM_CHANNELS,
         ]
+        self.overrides: dict[tuple[int, int], int] = {}
         self.conversions: int = 0
         self.unit_conversions: list[int] = [0, 0]
 
@@ -62,7 +63,7 @@ class S12AdController:
             raise ValueError(f"ADC unit must be 0 or 1, got {unit}")
         if not (0 <= ch < NUM_CHANNELS):
             raise ValueError(f"ADC channel must be 0..{NUM_CHANNELS - 1}, got {ch}")
-        return self._channels[unit][ch]
+        return self.overrides.get((unit, ch), self._channels[unit][ch])
 
     def reset(self) -> None:
         """Clear config registers while preserving configured channel voltages."""
@@ -78,7 +79,7 @@ class S12AdController:
         if ADDR_BASE_OFFSET <= offset < ADDR_END_OFFSET:
             rel = offset - ADDR_BASE_OFFSET
             ch = rel >> 1
-            val = self._channels[unit][ch]
+            val = self.get_channel(unit, ch)
             return (val >> 8) & 0xFF if (rel & 1) == 0 else val & 0xFF
         return self._regs[unit][offset]
 

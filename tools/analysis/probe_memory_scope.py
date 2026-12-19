@@ -11,6 +11,14 @@ def main():
     rom, _, dsp, flash = [d for _, d in parts]
     s = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(), diagnostics=False)
     s._advance_ticks(6500)
+    s.handle_action({"type": "rf", "signals": [
+        {"frequency_hz": 145970000, "bandwidth_hz": 20000, "strength": 30},
+        {"frequency_hz": 146010000, "bandwidth_hz": 4000, "strength": 55},
+        {"frequency_hz": 146035000, "bandwidth_hz": 10000, "strength": 100},
+        {"frequency_hz": 440000000, "bandwidth_hz": 12500, "strength": 100},
+    ]})
+    captures = OUT / "rf"
+    captures.mkdir(exist_ok=True)
     boot = s.save_snapshot()
     assert s.mem.read_u32(0x9694) == STATE + 2 * STRIDE
 
@@ -19,7 +27,7 @@ def main():
         s._advance_ticks(wait)
 
     def sample(name):
-        (OUT / f"{name}.png").write_bytes(s.render_png())
+        (captures / f"{name}.png").write_bytes(s.render_png())
         print(name, s.ticks, s.mem.read_bytes(0x3D738, 6).hex(), flush=True)
 
     hits = []

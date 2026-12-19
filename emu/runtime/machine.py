@@ -27,6 +27,7 @@ from emu.hardware.board.power import POWER_PRESETS
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.board.subcpu import SubCpuDevice
+from emu.hardware.board.rf import RadioEnvironment
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import PORT3, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
@@ -148,6 +149,7 @@ class EmuMachine:
         self._stall_lo = 0
         self._stall_hi = 0
         self._stall_ticks = 0
+        self.rf = RadioEnvironment()
         self._reset(boot_steps=boot_steps)
 
     @property
@@ -223,6 +225,7 @@ class EmuMachine:
         self.gpio.install(self.mem)
         self.adc = S12AdController()
         self.adc.install(self.mem)
+        self.rf.connect(self)
         self.model.install_inputs(self.gpio, self.adc)
         if self.model.has_parallel_nor:
             self.gpio.watch_pin(PORTG, 4, lambda _port, _pin, _old, level: setattr(self.mem, "nor_page", level))
@@ -708,7 +711,7 @@ class EmuMachine:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
-            elif kind in ("power", "gpio", "rtc", "adc", "gps", "bluetooth"):
+            elif kind in ("power", "gpio", "rtc", "rf", "adc", "gps", "bluetooth"):
                 monitor.configure(self, payload)
                 self.seq += 1
             elif kind == "tick":
