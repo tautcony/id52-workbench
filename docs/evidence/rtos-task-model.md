@@ -4,14 +4,11 @@
 （SHA-256 `75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad`）的静态
 解码与模拟器实测，解码器为 `tools/_id52/rxdis.py`，语义与 `cpu.py` 严格同源。
 
-复现命令：
+反汇编复现命令（其余 `build/*.py` 为本地临时探测脚本，未入库）：
 
 ```bash
-uv run --locked python build/dis.py 0xFFE00A84 0xFFE00B25   # 任务表初始化
-uv run --locked python build/dis.py 0xFFE0084B 0xFFE009E6   # 调度扫描
-uv run --locked python build/state-probe.py                 # 谁写 0x9460 表
-uv run --locked python build/who-runs.py 6000000            # 实际切到哪些任务
-uv run --locked python build/long-boot.py 30000000          # 长时冷启动
+uv run --locked id52 disasm 0xFFE00A84 0xFFE00B25   # 任务表初始化
+uv run --locked id52 disasm 0xFFE0084B 0xFFE009E6   # 调度扫描
 ```
 
 ## 一、数据结构布局

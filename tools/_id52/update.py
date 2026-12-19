@@ -113,8 +113,9 @@ def validate_font0_resources(resource_path: Path, stock_c4: bytes, c1: bytes,
     prototype_mapping = json.loads(prototype_mapping_path.read_text(encoding="utf-8")).get("mapping")
     if not isinstance(prototype_mapping, dict):
         raise ValueError(f"prototype glyph map missing: {prototype_mapping_path}")
-    normalize = lambda mapping: {char: (int(value, 0) if isinstance(value, str) else int(value))
-                                 for char, value in mapping.items()}
+    def normalize(m):
+        return {char: (int(value, 0) if isinstance(value, str) else int(value))
+                for char, value in m.items()}
     if normalize(mapping) != normalize(prototype_mapping):
         raise ValueError("font0 mapping must exactly match the prototype code map")
     for char, value in mapping.items():

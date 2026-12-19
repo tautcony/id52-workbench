@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+from tools.analysis.paths import FIXTURES
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from _id52 import dat as core
@@ -12,14 +14,14 @@ from _id52.research import pcode as p1_render
 
 
 class P1RenderInputTests(unittest.TestCase):
-    @unittest.skipUnless((ROOT / "build/zh/component1.patched.bin").exists()
-                         and (ROOT / "build/zh/component4.patched.bin").exists()
-                         and (ROOT / "build/zh/patch.json").exists(),
+    @unittest.skipUnless((FIXTURES / "zh/component1.patched.bin").exists()
+                         and (FIXTURES / "zh/component4.patched.bin").exists()
+                         and (FIXTURES / "zh/patch.json").exists(),
                          "P1 patched firmware fixtures are required")
     def test_specs_come_from_patched_slots_and_real_descriptors(self):
-        p1 = ROOT / "build/p1_render"
-        slots = json.loads((ROOT / "build/zh/patch.json").read_text())["entries"]
-        c1 = (ROOT / "build/zh/component1.patched.bin").read_bytes()
+        p1 = FIXTURES / "p1_render"
+        slots = json.loads((FIXTURES / "zh/patch.json").read_text())["entries"]
+        c1 = (FIXTURES / "zh/component1.patched.bin").read_bytes()
         self.assertTrue(slots)
         self.assertFalse(any("synthetic" in item for item in slots))
         actual = slots
@@ -30,7 +32,7 @@ class P1RenderInputTests(unittest.TestCase):
         self.assertTrue(specs)
         self.assertEqual(p1_render.prepare.__defaults__, (zh.DEFAULT_MENU_FONT,))
         self.assertEqual((zh.TITLE_FONT, zh.ROW_FONT), (0, 0))
-        c4 = (ROOT / "build/zh/component4.patched.bin").read_bytes()
+        c4 = (FIXTURES / "zh/component4.patched.bin").read_bytes()
         fonts = core.read_fonts(c1, c4)
         entries = [item for item in slots if item["key"] != "set.display.item"]
         entries.sort(key=lambda item: (item["key"] != "title", item["slot_offset"]))
@@ -59,9 +61,11 @@ class P1RenderInputTests(unittest.TestCase):
             while index < len(raw):
                 code, used = zh.decode_next(raw, index)
                 self.assertIsNotNone(code)
+                assert code is not None
                 self.assertGreater(used, 0)
                 glyph = core.glyph_of(font, c4, code)
                 self.assertIsNotNone(glyph)
+                assert glyph is not None
                 advance = glyph["advance"]
                 if not glyph["empty"]:
                     width = max(0, min(advance, budget - (cursor - origin_x)))
@@ -82,8 +86,10 @@ class P1RenderInputTests(unittest.TestCase):
         title_raw = c1[entries[0]["slot_offset"]:
                        entries[0]["slot_offset"] + entries[0]["slot_size"]].split(b"\0", 1)[0]
         first_title_code, _ = zh.decode_next(title_raw, 0)
+        assert first_title_code is not None
         first_title_glyph = core.glyph_of(fonts[zh.TITLE_FONT], c4, first_title_code)
         self.assertIsNotNone(first_title_glyph)
+        assert first_title_glyph is not None
         self.assertEqual(next(spec[4] for spec in actual_specs
                               if spec[0] == first_title_glyph["offset"]),
                          zh.TITLE_Y + first_title_glyph["top"])
@@ -123,19 +129,19 @@ class P1RenderInputTests(unittest.TestCase):
         self.assertEqual(option_default("measure_main", "--row-font"), 0)
         self.assertEqual(option_default("render_main", "--row-font"), 0)
 
-    @unittest.skipUnless((ROOT / "build/zh/component1.patched.bin").exists()
-                         and (ROOT / "build/zh/component4.patched.bin").exists()
-                         and (ROOT / "build/p1_render/text.bin").exists(),
+    @unittest.skipUnless((FIXTURES / "zh/component1.patched.bin").exists()
+                         and (FIXTURES / "zh/component4.patched.bin").exists()
+                         and (FIXTURES / "p1_render/text.bin").exists(),
                          "P1 rendered firmware fixture is required")
     def test_full_frame_pixel_match_and_one_pixel_negative(self):
-        c1 = (ROOT / "build/zh/component1.patched.bin").read_bytes()
-        c4 = (ROOT / "build/zh/component4.patched.bin").read_bytes()
-        frame = bytearray((ROOT / "build/p1_render/text.bin").read_bytes())
-        self.assertGreater(p1_render.verify_frame(frame, c1, c4), 0)
+        c1 = (FIXTURES / "zh/component1.patched.bin").read_bytes()
+        c4 = (FIXTURES / "zh/component4.patched.bin").read_bytes()
+        frame = bytearray((FIXTURES / "p1_render/text.bin").read_bytes())
+        self.assertGreater(p1_render.verify_frame(frame, c1, c4, glyph_dir=FIXTURES / "p1_render"), 0)
         ink_byte = next(i for i in range(0, len(frame), 2) if frame[i:i + 2] != b"\0\0")
         frame[ink_byte] ^= 1
         with self.assertRaisesRegex(AssertionError, "frame mismatch"):
-            p1_render.verify_frame(bytes(frame), c1, c4)
+            p1_render.verify_frame(bytes(frame), c1, c4, glyph_dir=FIXTURES / "p1_render")
 
 
 if __name__ == "__main__":

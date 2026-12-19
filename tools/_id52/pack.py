@@ -9,6 +9,7 @@ import struct
 from pathlib import Path
 
 from . import dat as codec
+from .progress import Progress
 
 EM_RX = 173
 EM_ARM = 40
@@ -97,7 +98,7 @@ def image_from_elf(path: Path, index: int, expected_size: int, base_addr: int | 
 def diff_ranges(old: bytes, new: bytes, limit: int = 6) -> list[str]:
     if len(old) != len(new):
         return [f"长度 {len(old)} -> {len(new)}"]
-    spans, start, prev = [], None, None
+    spans, start, prev = [], None, 0
     for i, (a, b) in enumerate(zip(old, new)):
         if a != b:
             if start is None:
@@ -126,14 +127,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--prefer", choices=("auto", "elf", "bin"), default="auto",
                     help="同一组件同时存在 .elf 与 .bin 时用哪个；auto=内容一致才通过，"
                          "不一致则报错要求明确选择")
+    ap.add_argument("--progress", action="store_true", help="显示装包进度")
     args = ap.parse_args(argv)
+    progress = Progress(args.progress)
+    progress.line("  解包基准 DAT，比较组件差异")
 
     base_raw = codec.read_source(Path(args.base))
     base_images, base_report = codec.unpack(base_raw)
     src = Path(args.src)
 
     images, details, preserved = [], [], []
-    for index, (name, old_image) in enumerate(base_images):
+    for index, (_name, old_image) in enumerate(base_images):
         elf_path = src / f"component{index + 1}.elf"
         bin_path = src / f"component{index + 1}.bin"
         expected = len(old_image)
@@ -171,22 +175,15 @@ def main(argv: list[str] | None = None) -> int:
                                   + base_report["components"][index]["stored_size"]]
                          if unchanged else None)
 
-    out = codec.pack(images, base_report["header_versions"], preserved=preserved)
-
-    check_images, check_report = codec.unpack(out)
-    ok = True
-    for i, image in enumerate(images):
-        got = hashlib.sha256(check_images[i][1]).hexdigest()
-        want = hashlib.sha256(image).hexdigest()
-        if got != want:
-            ok = False
-            print(f"✗ component{i + 1} 回读不一致")
-    header_ok = (check_report["header_versions"] == base_report["header_versions"]
-                 and out[-2:] == bytes.fromhex(base_report["trailer_hex"])
-                 and out[-2:] == codec.TRAILER)
-    if not header_ok:
-        ok = False
-        print("✗ 头部字段或 trailer 不一致")
+    reused = [str(d["index"]) for d in details if d["unchanged"]]
+    if reused:
+        progress.line("  复用未修改的组件 " + "、".join(reused))
+    if base_report.get("signature_hex"):
+        raise ValueError("基准 DAT 带全局 RSA 签名，暂不支持重封装")
+    if base_report["trailer_hex"] != codec.TRAILER.hex():
+        raise ValueError("基准 DAT 的 trailer 非标准，不能装包")
+    out = codec.pack(images, base_report["header_versions"], preserved=preserved,
+                     progress=progress.count if args.progress else None, on_verify=progress.line)
 
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -204,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     print()
     print(f"输出 : {out_path}  ({len(out)} 字节, {len(out) - len(base_raw):+d})")
     print(f"SHA-256 : {hashlib.sha256(out).hexdigest()}")
-    print(f"回读 : {'通过（四组件内容与输入完全一致，头部与 trailer 合规）' if ok else '失败'}")
+    print("回读 : 通过（四组件内容与输入完全一致，头部与 trailer 合规）")
     if all(d["unchanged"] for d in details) and out == base_raw:
         print("结论 : 未做任何改动，输出与官方原包逐字节相同")
-    return 0 if ok else 1
+    return 0
