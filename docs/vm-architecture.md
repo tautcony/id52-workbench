@@ -16,7 +16,7 @@
 
 ### 1. 会话装配与硬件接线（`EmuSession._reset`）
 
-[EmuSession](../emu/runtime/session.py) 在初始化或复位时，按“总线 → 片内外设 → 外部总线/从设备 → CPU”的顺序完成板级接线：
+[EmuMachine](../emu/runtime/machine.py) 在初始化或复位时，按“总线 → 片内外设 → 外部总线/从设备 → CPU”的顺序完成板级接线：
 
 ```text
 MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
@@ -127,7 +127,8 @@ MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
 
 | 模块 | 实现文件 | 职责与内部逻辑 |
 |---|---|---|
-| **EmuSession** | [session.py](../emu/runtime/session.py) | 线程安全会话封装：管理冷启动接线、按键/编码器异步事件队列、虚拟时间推进、停滞检测（`_check_stall`）。 |
+| **EmuSession** | [session.py](../emu/runtime/session.py) | 继承 EmuMachine，提供快照保存和恢复入口。[快照模块](../emu/runtime/snapshot.py) 直接读写 EmuMachine 的状态。 |
+| **EmuMachine** | [machine.py](../emu/runtime/machine.py) | 管理冷启动接线、按键/编码器异步事件队列、虚拟时间推进、停滞检测（`_check_stall`）。 |
 | **FrameCommitter / WebSocket** | [stream.py](../emu/server/stream.py) | `FrameCommitter` 以客户机时间 `15 ticks` 稳定窗口（最长等待 `150 ticks`）防撕裂提交帧，通过 WebSocket 二进制帧（`0x01` 原始画面、`0x04` zlib 压缩整帧、`0x02` PCM 音频、`0x03` Flush）实时推流至前端。`FrameEncoder` 对标准 320×280 RGB565 帧做整帧压缩，实测待机/菜单/音量帧从 179,200 字节降至 6,740 / 27,240 / 8,382 字节（约 3.8%–15.2%）；不可压缩或非标准帧回退 `0x01`，前端解压后仍走原有整帧绘制路径。不支持 `DecompressionStream` 的客户端可用 `?frames=raw` 退回原始帧。 |
 | **ICF 编解码** | [icf.py](../emu/utils/icf.py) | 在 `.icf` 配置文件与 256 KiB EEPROM 线性镜像间双向转换，空缺字节以 `0xFF` 填充并在导出时重算 `#CD` 校验字段。 |
 

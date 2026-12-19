@@ -17,7 +17,7 @@ from unittest.mock import Mock, patch
 
 from wsproto import events
 
-from emu.hardware.board.keypad import KeypadMatrix
+from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
 from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream

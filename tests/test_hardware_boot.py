@@ -57,7 +57,7 @@ def _run_version_probe(spec):
 
     expected_digest = STANDBY_SHA256_BY_VERSION[version]
     rom, dsp, flash = (path.read_bytes() for path in components)
-    with patch("emu.runtime.session.datetime") as clock:
+    with patch("emu.runtime.machine.datetime") as clock:
         clock.now.return_value = datetime(2025, 9, 9, 12)
         session = EmuSession(rom, flash, dsp_rom=dsp, legacy_hle=False, diagnostics=True)
 

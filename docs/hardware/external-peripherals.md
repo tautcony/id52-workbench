@@ -25,7 +25,7 @@
 | GPS | GPS 板 IC2 GSU-141A | GPS 板 IC2 GSU-141A | 共用 SCI2、`GpsSerial`、定位配置和快照 |
 | microSD | 4 位 SD 总线 | 4 位 SD 总线 | 共用 SDHI，卡镜像可选 |
 
-板型配置见 [models.py](../../emu/runtime/models.py)，实际挂载见 [session.py](../../emu/runtime/session.py)。ID-50 旧快照多出的 2 MiB PSRAM 仅在全零时可丢弃。旧快照若没有 GPS 状态，建议从复位启动，让固件重新发送初始化命令。
+板型配置见 [models.py](../../emu/runtime/models.py)，实际挂载见 [machine.py](../../emu/runtime/machine.py)。ID-50 旧快照多出的 2 MiB PSRAM 仅在全零时可丢弃。旧快照若没有 GPS 状态，建议从复位启动，让固件重新发送初始化命令。
 
 ## 手册依据与读图方法
 
@@ -147,7 +147,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。`CS#` 拉低时主控写入 `TDR` 的字节进入请求解析器，请求/响应长度按 `0xFFEC473E` 的长度表实现：
   - `0x01→0x02`（载荷 2）、`0x03→0x04`（42）、`0x05→0x06`（2）、`0x07→0x08`（7）、`0x14→0x19`（2）、`0x16→0x09`（3）、`0x40→0x41`（6）、`0x52→0x60`（14）、`0x53→0x73`（1）、`0x54→0x75`（42）、`0x70→0x71`（1）。
   - `0x00` 为版本请求，复位时已排队版本应答，不再重复应答；`0x30`/`0x31` 等无主控消费状态位的帧按无应答处理。
-  - `0x12` 为 6 字节压缩语音声码器帧（DVSI AMBE-2400，不回复 `0x0C`）：收到首帧时置播报中并主动排队 `0x02` 状态帧（载荷 `00 40`，对应主控 `0x156DD.bit6`）。`emu/hardware/board/ambe.py` 使用内置纯 Python 解码器 `emu/utils/pymbelib`，每帧解码为 160 点 8 kHz PCM 写入 `AudioSink.push_dsp_samples()` 并按每帧 20 ms 累加播报时长。播报到期后 `tick()` 清除播报状态并排队 `0x02`（载荷 `00 00`）拉高 `PORT3.4`，主控观察到 `0 → 1 → 0` 后推进下一词。播报期间收到的 `0x01` 请求回复的 `0x02` 亦保持 `0x40` 状态位。其余响应载荷当前按固定长度零填充。
+  - `0x12` 为 6 字节压缩语音声码器帧（DVSI AMBE-2400，不回复 `0x0C`）：收到首帧时置播报中并主动排队 `0x02` 状态帧（载荷 `00 40`，对应主控 `0x156DD.bit6`）。`emu/hardware/board/ambe.py` 使用PyPI 上的纯 Python 解码器 [`pymbelib`](https://pypi.org/project/pymbelib/)，每帧解码为 160 点 8 kHz PCM 写入 `AudioSink.push_dsp_samples()` 并按每帧 20 ms 累加播报时长。播报到期后 `tick()` 清除播报状态并排队 `0x02`（载荷 `00 00`）拉高 `PORT3.4`，主控观察到 `0 → 1 → 0` 后推进下一词。播报期间收到的 `0x01` 请求回复的 `0x02` 亦保持 `0x40` 状态位。其余响应载荷当前按固定长度零填充。
 
 ### 2.3 ID-52 按键矩阵、侧键与 S12AD0/1（`emu/hardware/board/keypad.py`, `emu/hardware/onchip/adc.py`）
 - **侧键**（均采用 `TAFG1-12WQR` 开关）：`PORT3.PIDR`（`0x8C043`）bit5 = `S14 [SQL]`（`SQL` / `MONI`）、bit1 = `S13 [PWR]`（`PWR_SW` / `POWER`，低有效）。`S15 [PTT]`（`INTPTT`）经 [Sub-CPU](side-keys.md) `payload[51].bit0` 低有效上报。
