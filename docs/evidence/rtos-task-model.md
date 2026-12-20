@@ -256,5 +256,5 @@ u8[0x4B243] = 0x00   ->  返回值 0
 > 其它 4 处修正见 [RX 解码器对照校验](rx-decode-audit.md)。
 
 新增工具：`tools/_id52/rxdis.py`（RX MDE=0 指令解码，与 `cpu.py` 同一套编码）。
-`tests/test_emu_rx.py::TestRxDisassembler` 用 3 段已知地址的指令文本 + 20 000 步真实执行流
+`tests/core/test_cpu_core.py::TestRxDisassembler` 用 3 段已知地址的指令文本 + 20 000 步真实执行流
 的长度一致性做回归。

@@ -93,10 +93,10 @@ PY
 - **`TimerUnit`（`emu/hardware/onchip/timers.py`）**：基于 `cpu.steps` 与 `PCLKB = 60 MHz` 推进 `CMT`/`TPU`/`CMTW0`，保护 `TPU.TGRA = TCNT + 1` 防回绕，并通过 `next_event_steps()` 为调度循环提供精确唤醒期限。
 - **`GpioController`（`emu/hardware/onchip/gpio.py`）**：由 `PDR`/`PODR`/`ODR`/`default_pull` 与外部设备驱动 `ext_mask`/`ext_drive` 合成 `PIDR` 线电平，并通过 `watch(port, pin, cb)` 驱动全部 Bit-Bang 外设。
 
-关联测试：`tests/test_p1_peripherals.py`、`tests/test_emu_rx.py`：
+关联测试：`tests/peripherals/test_p1_onchip.py`、`tests/core/test_cpu_core.py`：
 
 ```sh
-uv run --locked python -m unittest tests/test_p1_peripherals.py -v
+uv run --locked python -m unittest tests/peripherals/test_p1_onchip.py -v
 ```
 
 ## TMR0/1 与电源采样

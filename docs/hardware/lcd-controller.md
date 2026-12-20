@@ -41,7 +41,7 @@
 - **`LcdController`（`emu/hardware/board/lcd.py`）**：挂载于 `MemoryBus.bind_display_io()`，强制校验 16-bit 写宽；内部维护命令状态机（`CASET` `0x2A`、`RASET` `0x2B`、`RAMWR` `0x2C`、`RAMWRC` `0x3C`、`SWRESET` 等）、当前写入坐标指针及 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）。每次 GRAM 写入递增 `generation`，确保 `frame_bytes()`、`render_png()` 与 WebSocket 推流读取同一代快照。
 
 ```sh
-uv run --locked python -m unittest tests/test_p2_lcd.py -v
+uv run --locked python -m unittest tests/peripherals/test_p2_lcd.py -v
 ```
 
 ## 5. 待机背光与供电（1.27）

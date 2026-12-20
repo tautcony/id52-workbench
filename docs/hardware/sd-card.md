@@ -116,7 +116,7 @@ tick 1469，固件写参数 `0x1AA`、命令 `0x408`。完成组由探针置 `0x
   - [sd_image.py](../../tools/analysis/sd_image.py) 提供 `--fs {auto,fat16,fat32,unformatted}`（默认 `auto`、`--size-mb 128`），在构造与 CLI 层拦截不可用的格式/容量组合。
 - **落盘与网页文件访问**：
   - `SdCard.write_sector()` 在固件 `CMD24`/`CMD25` 写扇区时即时写回 `--sd` 镜像文件；[fatfs.py](../../emu/utils/fatfs.py) 与 [StoragePanel.vue](../../emu/web/src/components/StoragePanel.vue) 提供独立的“SD 卡文件”标签页，支持 FAT16/FAT32 目录浏览、下载、8.3 短文件名上传与删除（操作后即时同步写回镜像文件）。
-  - 已在 [test_sdhi.py](../../tests/test_sdhi.py) 覆盖无卡超时、初始化与 DMAC2 扇区读写、格式/容量校验、HTTP 文件接口落盘与快照往返。
+  - 已在 [test_sdhi.py](../../tests/peripherals/test_sdhi.py) 覆盖无卡超时、初始化与 DMAC2 扇区读写、格式/容量校验、HTTP 文件接口落盘与快照往返。
 
 ```sh
 # 生成 128 MiB 镜像（支持直接挂载及设备内 Format）
@@ -142,7 +142,7 @@ cp build/tests/fixtures/eeprom.bin build/probes/127/sd-status/opening.bin
 - 解锁序列为 `0x05000AAA ← AA`、`0x05000554 ← 55`。擦除用 `80`、再次解锁、扇区地址写 `30`，依次擦除 `0x05FE0000` 和 `0x05FC0000`。缓冲编程用 `25`、`1F`、32 个连续半字、`29`。末 16 字节变为 `ICOM INC 2020.07`。使用写出的尾区，无卡重新创建会话，在 tick 3700 显示自定义图片。标记仅供诊断，图片绘制由固件执行。
 - `--dir` 自动选择的 component4（或 `--ext`）提供并行 NOR 基础数据，原文件不改动。前四个 bank 的布局见解包生成的 `component4_map.json`。Bank 0 存界面图与频率字形，Bank 1 存图像、数字掩码与菜单字库，Bank 2 是索引资源，Bank 3 用途待确认。原包的 `0xFC0000..0xFFFFFF` 全为 FF。
 - `--nor` 只保存最后 256 KiB，首次擦写时创建。省略时若传入 `--eeprom`，默认在该文件名后追加 `.nor.bin`，否则仅会话内保留。网页“存储 → 存储拓扑”导出完整 32 MiB 芯片。快照保存尾区和未完成的命令，恢复快照本身不会改写磁盘。旧快照缺少该区时使用基础镜像内容。
-- 上述历史复现命令使用旧解包目录。新[运行目录](storage.md)使用整片 parallel.bin，图片区在第 0 页内。未验证整片擦除、其他 bank 的升级流程、忙状态时序或实机断电行为。回归测试见 [test_picture_nor.py](../../tests/test_picture_nor.py)。
+- 上述历史复现命令使用旧解包目录。新[运行目录](storage.md)使用整片 parallel.bin，图片区在第 0 页内。未验证整片擦除、其他 bank 的升级流程、忙状态时序或实机断电行为。回归测试见 [test_picture_nor.py](../../tests/core/test_picture_nor.py)。
 
 ## 模型边界
 
@@ -158,8 +158,8 @@ cp build/tests/fixtures/eeprom.bin build/probes/127/sd-status/opening.bin
 ## 验证范围
 
 1. 无卡提示、检测分支及 CMD8 回显由上述 P0/P1 记录覆盖。
-2. SDHI 初始化、DMAC2 读写、格式容量和文件接口见 [test_sdhi.py](../../tests/test_sdhi.py)，快照往返见 [test_snapshot.py](../../tests/test_snapshot.py)。实际固件挂载与格式化记录见 P2。
-3. Opening Picture 的 NOR 擦写和无卡重启见上方记录及 [test_picture_nor.py](../../tests/test_picture_nor.py)。
+2. SDHI 初始化、DMAC2 读写、格式容量和文件接口见 [test_sdhi.py](../../tests/peripherals/test_sdhi.py)，快照往返见 [test_snapshot.py](../../tests/runtime/test_snapshot.py)。实际固件挂载与格式化记录见 P2。
+3. Opening Picture 的 NOR 擦写和无卡重启见上方记录及 [test_picture_nor.py](../../tests/core/test_picture_nor.py)。
 4. 设置保存后重新加载、传输中热拔插、真机时序及录音吞吐仍需单独验证。
 
 ```sh
