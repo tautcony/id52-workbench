@@ -14,6 +14,7 @@ MENU = 0x196000
 OPTIONS = MENU + 0x80
 TICKS = MENU + 0x100
 LOGOS = 0x198000
+LOGOS_NOR_TABLE = 0x197800  # 64 B descriptor table when pixel data lives in component4 NOR
 MODEL = 0x4504A
 THEME = 0xFFA7C3
 STATE = 0x5F300
@@ -63,7 +64,7 @@ class Code:
             self.image[pc + 1] = pack("b", self.labels[label] - pc)[0]
 
 
-def install(code):
+def install(code, *, logos_table=LOGOS):
     # Reserve the first 16 bytes of the heap. Clear them with the timer init.
     code.hook(0xA4BDB)
     code.emit(mov(14, STATE), "e3e6 e7e601 e7e602 e7e603", mov(14, 0x4BA45))
@@ -174,7 +175,7 @@ def install(code):
     code.label("model")
     code.emit("6c2e", mov(15, 0xFFE24CD4), "4bef ecfe", mov(5, 0xFFE03241), "fec5ee")
     # R4 = &logos[theme][model], R5 holds the LCG state.
-    code.emit(mov(4, THEME), "5844 6c54 6c3e 4be4", mov(15, BASE + LOGOS), "4bf4")
+    code.emit(mov(4, THEME), "5844 6c54 6c3e 4be4", mov(15, BASE + logos_table), "4bf4")
     code.emit(mov(5, SEED), "5855 6040")
     for size, load, store in [(320, "5c42", "d301"), (280, "5d4201", "9009")]:
         code.emit("74156d4ec641 72553930 ef51 6901 7621ff7f", mov(14, size), load, "432e ef1f fc23ef 4fef 43f1", store)
@@ -215,17 +216,11 @@ def install_logos(image, rom, flash):
             pack_into(">HHI", image, LOGOS + (4 * theme + slot) * 8, w, h, pointers[addr])
 
 
-def patch(original, *, plus=None):
-    if sha256(original).hexdigest() != ROM_HASH:
-        raise ValueError("Expected factory 52E127 component1")
-    image = bytearray(original)
-    if image[TABLE:0x1A8000].strip(b"\xff"):
-        raise ValueError("Injection area occupied")
-    install_logos(image, *(plus or load_plus()))
-    image[0x51FF0:0x51FF4] = pack(">I", STATE + 16)
+def _apply_common(image, *, logos_table=LOGOS):
+    """Relocate settings table, append Screen Saver item, and emit RX hooks."""
     # Index 311 clones Dim Timer, using the setting pointer as the record base.
-    image[TABLE : TABLE + 311 * 68] = original[0x2AF58:0x301F4]
-    row = bytearray(original[0x2E07C:0x2E0C0])
+    image[TABLE : TABLE + 311 * 68] = image[0x2AF58:0x301F4]
+    row = bytearray(image[0x2E07C:0x2E0C0])
     for offset, value in [
         (0, SETTING),
         (16, 6 << 24),
@@ -235,7 +230,7 @@ def patch(original, *, plus=None):
     ]:
         pack_into(">I", row, offset, value)
     image[TABLE + 311 * 68 : TABLE + 312 * 68] = row
-    image[MENU : MENU + 75] = original[0x26DC:0x26EE] + pack(">BH", 2, 311) + original[0x26EE:0x2724]
+    image[MENU : MENU + 75] = image[0x26DC:0x26EE] + pack(">BH", 2, 311) + image[0x26EE:0x2724]
     image[MENU + 80 : MENU + 93] = b"Screen Saver\0"
     pack_into(">B3xI", image, 0x200D4, 25, BASE + MENU)
     minutes = (0, 1, 2, 5, 15, 30, 60)
@@ -258,8 +253,81 @@ def patch(original, *, plus=None):
         if rx[pc - 2] != 0xFB or rx[pc - 1] & 15 != 2:
             raise ValueError(f"Unexpected descriptor reference at {pc:#x}")
         pack_into("<I", rx, pc, BASE + TABLE)
-    install(Code(rx, 0x197000))
+    install(Code(rx, 0x197000), logos_table=logos_table)
     return dat.word_swap(rx)
+
+
+def build_logos_nor(rom, flash):
+    """Extract deduplicated PLUS Screen Saver RGB565 logos for component4 NOR storage."""
+    assets = unpack_from(">I4xI4xI4xI4x", rom, 0x54330 - 0x8000)
+    blob = bytearray()
+    rel_ptrs = {}
+    entries = []
+    for theme in range(2):
+        table = 0x44944 - 0x8000 + theme * 0xC04 + 1228
+        for asset in assets:
+            (index,) = unpack_from(">I", rom, table + 4 * asset)
+            w, h, addr = unpack_from(">HHI", flash, 0xD673C0 + (index - 42) * 8)
+            if addr not in rel_ptrs:
+                start = addr - 0x5000000
+                pixels = flash[start : start + 2 * w * h]
+                if not (0 < w < 320 and 0 < h < 280 and len(pixels) == 2 * w * h):
+                    raise ValueError("Invalid PLUS logo")
+                rel_ptrs[addr] = len(blob)
+                blob.extend(pixels)
+            entries.append((w, h, rel_ptrs[addr]))
+    return bytes(blob), entries
+
+
+def install_bundle(ctx, *, plus=None):
+    """Install Screen Saver via App Hub: 32 KiB comp1 (code+table) + 53 KiB comp4 NOR logos."""
+    from tools.apps import app_hub as hub
+
+    ctx.reserve_comp1(TABLE, 0x198000, "screensaver")
+    ctx.reserve_ram(STATE, STATE + 16, "screensaver")
+
+    rom, flash = plus or load_plus()
+    pixel_blob, entries = build_logos_nor(rom, flash)
+    nor_blob = hub.pack_nor_resource(1, 1, pixel_blob, flags=hub.NOR_FLAG_RGB565_DIRECT)
+    nor_va, nor_size = ctx.alloc_nor(nor_blob, "screensaver")
+    pixel_base = nor_va + hub.NOR_RES_HDR_SIZE
+    for idx, (w, h, rel_off) in enumerate(entries):
+        pack_into(">HHI", ctx.comp1, LOGOS_NOR_TABLE + idx * 8, w, h, pixel_base + rel_off)
+
+    ctx.comp1[:] = _apply_common(ctx.comp1, logos_table=LOGOS_NOR_TABLE)
+    ctx.settings_table_relocated = True
+    ctx.next_setting_idx = 312
+    ctx.register_app(
+        hub.AppDescriptor(
+            app_id=1,
+            flags=hub.FLAG_DUAL_THEME | hub.FLAG_USES_EEPROM,
+            app_ver=0x00020000,
+            slug="screensaver",
+            code_start=BASE + TABLE,
+            code_size=0x8000,
+            nor_res_addr=nor_va,
+            nor_res_size=nor_size,
+            ram_state_addr=STATE,
+            ram_state_size=16,
+            eeprom_slot=0,
+            fn_on_render=BASE + 0x197400,
+        )
+    )
+    print(
+        f"Screen Saver (App Hub + NOR): comp1={0x8000} B @ {BASE + TABLE:#010x} "
+        f"(freed 64 KiB comp1), comp4 NOR={nor_size} B @ {nor_va:#010x}, RAM=16 B @ {STATE:#x}"
+    )
+
+
+def patch(original, *, plus=None):
+    if sha256(original).hexdigest() != ROM_HASH:
+        raise ValueError("Expected factory 52E127 component1")
+    image = bytearray(original)
+    if image[TABLE:0x1A8000].strip(b"\xff"):
+        raise ValueError("Injection area occupied")
+    install_logos(image, *(plus or load_plus()))
+    image[0x51FF0:0x51FF4] = pack(">I", STATE + 16)
+    return _apply_common(image, logos_table=LOGOS)
 
 
 def build_dat(path, transform):

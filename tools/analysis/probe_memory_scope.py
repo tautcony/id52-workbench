@@ -2,7 +2,7 @@
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
-from tools.analysis.memory_scope import OUT, SCOPE, SLOTS, STATE, STRIDE
+from tools.apps.memory_scope import OUT, SCOPE, SLOTS, STATE, STRIDE
 from tools.analysis.paths import DEFAULT_EEPROM
 
 

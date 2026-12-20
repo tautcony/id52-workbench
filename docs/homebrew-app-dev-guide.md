@@ -8,14 +8,14 @@
 
 ### 1.1 物理存储与当前实测占用（ID-52E v1.27）
 
-基于 `52E127.dat`（`component1.bin` VA 基址 `0xFFE00000`，2 MiB；`component4.bin` 外部 16 MiB 并行 NOR Flash，总线直映 `0x05000000..0x05FFFFFF`），在合入 **Screen Saver + Memory Scope + 双主题 2048** 后的精确账本如下：
+基于 `52E127.dat`（`component1.bin` VA 基址 `0xFFE00000`，2 MiB；`component4.bin` 外部 16 MiB 并行 NOR Flash，总线直映 `0x05000000..0x05FFFFFF`），在通过 `tools/apps/app_hub.py` 统一合入 **简体中文汉化 (`zh_cn`) + Screen Saver（Logo 迁入 NOR）+ Memory Scope + 双主题 2048（图集迁入 NOR）** 四合一固件后的实测账本如下：
 
-| 存储介质 | 物理范围（偏移 / VA） | 原厂可用空闲 | 当前实测占用 | 当前剩余可用 | 长期规划角色 |
+| 存储介质 | 物理范围（偏移 / VA） | 原厂可用空闲 | 当前四合一实测占用 | 当前剩余可用 | 长期规划角色 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`component1.bin` 尾部**（片内 Code Flash） | `0x18FDCC..0x1FD800`<br>(`0xFFF8FDCC..0xFFFFD800`) | 449,076 B<br>(438.55 KiB) | `0x190000..0x1A8000` Screen Saver (96 KiB)<br>`0x1A8000..0x1A9000` Memory Scope (4 KiB)<br>`0x1AA000..0x1F6000` 双主题 2048 (304 KiB：代码 **1,638 B** + 图集 **304,320 B**) | **30,720 B**<br>**(30.00 KiB)**<br>`0x1F6000..0x1FD800` | **仅放可执行代码 + 底座 Hub + 小型常量表**（大资源必须迁往 `component4`） |
-| **`component4.bin` Bank 1 尾部**（外部 NOR） | `0xD3808C..0xEFFFF0`<br>(`0x05D3808C..0x05EFFFF0`) | 1,867,620 B<br>(1.78 MiB) | 中文汉化字库 271,826 B（559 字形） | **1,595,794 B**<br>**(1.52 MiB)** | **多应用图形、图标、音视频、字库主仓库** |
-| **`component4.bin` 其余空洞**（外部 NOR） | `0x003CD8..0x01FFF0` (112.77 KiB)<br>`0xF8A5AE..0xF9FFF0` (86.56 KiB)<br>`0xFA0000..0xFBFFF0` (127.98 KiB)<br>`0xFC0000..0xFFFFF0` (255.98 KiB) | 597,306 B<br>(583.31 KiB) | 未使用（`0xFFFFF0..0x1000000` 为 `"ICOM INC 2020.07"` 标记，禁写） | **583.31 KiB** | 扩展资源池（合计外部 NOR 可用 **~2.10 MiB**） |
-| **片内 Heap RAM**（RX71M SRAM） | `0x5F300..0x7D300`<br>（堆起点指针位于 ROM `0x51FF0`） | 122,880 B<br>(120.00 KiB) | `0x5F300..0x5F30F` Screen Saver (16 B)<br>`0x5F310..0x5F4FF` Memory Scope (496 B)<br>`0x5F500..0x5F523` 2048 Game (36 B) | **122,332 B**<br>**(119.46 KiB)**<br>`0x5F524..0x7D300` | Hub 控制块 + 各应用极小常驻状态 + **前台互斥共享工作区** |
+| **`component1.bin` 尾部**（片内 Code Flash） | `0x190000..0x1FC000`<br>(`0xFFF90000..0xFFFFC000`) | 442,368 B<br>(432.00 KiB) | `0x190000..0x197FFF` Screen Saver 代码+设置表 (32 KiB)<br>`0x198000..0x198200` `zh_cn` 重定位字符串 (498 B / 64 KiB 数据池)<br>`0x1A8000..0x1A8FFF` Memory Scope (4 KiB)<br>`0x1AA000..0x1ABFFF` App Hub 元数据表 + 共享数据 (8 KiB)<br>`0x1AC000..0x1AC7FF` 2048 代码槽 (实占 **1,638 B** / 2 KiB 对齐) | **Data Pool 63.50 KiB**<br>**Code Pool 318.00 KiB**<br>(合计 **381.50 KiB**) | **仅放可执行代码 + 底座 Hub + 重定位常量/字符串**（大图形资源一律放 `component4`） |
+| **`component4.bin` Bank 1 尾部**（外部 NOR） | `0xD3808C..0xEFFFF0`<br>(`0x05D3808C..0x05EFFFF0`) | 1,867,620 B<br>(1.78 MiB) | `0xD3808C..0xD7A65E` `zh_cn` 字库 (271,826 B，559 汉字)<br>`0xDC0000..0xDCDFFF` Screen Saver Logos (53,708 B，含 32 B Header)<br>`0xDCE000..0xE18FFF` 双主题 2048 图集 (304,352 B，含 32 B Header) | **NOR Pool 923.98 KiB**<br>(`0xE19000..0xEFFFF0`)<br>+ 字库预留余量 272 KiB | **多应用图形、图标、音视频、字库主仓库**（`0xFFF1023D` 零拷贝直绘） |
+| **`component4.bin` 其余空洞**（外部 NOR） | `0x003CD8..0x01FFF0` (112.77 KiB)<br>`0xF8A5AE..0xF9FFF0` (86.56 KiB)<br>`0xFA0000..0xFBFFF0` (127.98 KiB)<br>`0xFC0000..0xFFFFF0` (255.98 KiB) | 597,306 B<br>(583.31 KiB) | 未使用（`0xFFFFF0..0x1000000` 为 `"ICOM INC 2020.07"` 标记，禁写） | **583.31 KiB** | 扩展资源池（合计外部 NOR 剩余 **~1.50 MiB**） |
+| **片内 Heap RAM**（RX71M SRAM） | `0x5F300..0x7D300`<br>（堆起点指针 `0x51FF0 -> 0x67D40`） | 122,880 B<br>(120.00 KiB) | `0x5F300..0x5F30F` Screen Saver (16 B)<br>`0x5F310..0x5F4FF` Memory Scope (496 B)<br>`0x5F500..0x5F53F` Zone 1 Hub 控制块 (64 B)<br>`0x5F540..0x5F563` Zone 2 2048 状态 (36 B / 2 KiB 池)<br>`0x5FD40..0x67D3F` Zone 3 前台共享草稿区 (32 KiB) | **Zone 2 剩 2,012 B**<br>**Zone 3 32 KiB 复用**<br>原厂堆留 **~85.7 KiB** | Hub 控制块 + 各应用极小常驻状态 + **前台互斥共享工作区** |
 | **外部 PSRAM (IC28)** | `0x07000000..0x071FFFFF` | 2 MiB | 固件音频/缓冲共用 | 按需实测 | 仅用于超大帧缓冲/录放缓冲（使用前需验证未撞段） |
 | **EEPROM 设置槽** | `0x3D71C..0x3D723` | 8 B | `0x3D71C` Screen Saver (1 B) | **7 B** | 1 字节开关类配置；多应用大数据需扩展专用保留页 |
 
@@ -44,10 +44,11 @@
 严格禁止再向 `component1.bin` 塞入大体积 RGB565 图集。建议按下表划定长期分区：
 
 ```text
-0x190000 .. 0x1A7FFF  ( 96 KiB) : 遗留系统补丁 - Screen Saver（保持兼容）
-0x1A8000 .. 0x1A8FFF  (  4 KiB) : 遗留系统补丁 - Memory Scope（保持兼容）
-0x1AA000 .. 0x1ABFFF  (  8 KiB) : App Hub 底座（统一 Hook、分发器、App Table Header）
-0x1AC000 .. 0x1FBFFF  (320 KiB) : 多应用代码池（按 256 B 对齐线性追加 App_1, App_2, ...）
+0x190000 .. 0x197FFF  ( 32 KiB) : Screen Saver 核心区（重定位设置表 + Display 菜单 + RX 代码 + 64 B NOR Logo 指针表）
+0x198000 .. 0x1A7FFF  ( 64 KiB) : Relocatable Data / String Pool（屏保 Logo 迁入 NOR 后释放，存放汉化重定位串等）
+0x1A8000 .. 0x1A8FFF  (  4 KiB) : Memory Scope 代码与标签区
+0x1AA000 .. 0x1ABFFF  (  8 KiB) : App Hub 底座（AppTableHeader @ 0x1AA000 + 共享数据 @ 0x1AA800 + Hub 代码预留）
+0x1AC000 .. 0x1FBFFF  (320 KiB) : 多应用代码池（按 256 B 对齐线性追加 App_3, App_4, ...）
 0x1FC000 .. 0x1FD7FF  (  6 KiB) : 紧急热修 / 预留跳转桩区
 ```
 
@@ -104,7 +105,7 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 
 ### 3.1 运行时解耦：App Hub 底座（原厂固件只 Hook 一次）
 
-底座补丁（`tools/analysis/app_hub.py`）独占所有原厂 Hook 点，外部应用**严禁直接修改任何原厂指令**：
+底座补丁（`tools/apps/app_hub.py`）独占所有原厂 Hook 点，外部应用**严禁直接修改任何原厂指令**：
 
 | 原厂 Hook 点 | 底座 Hub 的唯一职责 | 应用插件需要做什么 |
 | :--- | :--- | :--- |
@@ -206,23 +207,26 @@ struct EepromAppSlot {           // 16 bytes（或 32 bytes）
 
 ## 5. 怎么去更新（补丁叠加、版本升级与跨固件迁移）
 
-### 5.1 推荐主流程：声明式底包重放（Rebuild-from-Base）
+### 5.1 推荐主流程：统一 App Hub 底包重放（Rebuild-from-Base）
 
-**强烈建议将「纯净原厂 `52E127.dat` + 声明式清单重放」作为唯一正式发布流程**，而不是在已经打过补丁的 `.dat` 上反复打二进制差分：
+**强烈建议将「纯净原厂 `52E127.dat` + `tools/apps/app_hub.py` 模块清单重放」作为唯一正式发布流程**，而不是在已经打过补丁的 `.dat` 上反复打二进制差分。统一安装入口已接入 `python3 tools/id52.py bundle`，内置依赖排序、防重叠记账、CRC32 生成、Bank 1 版本号自动递增（`3.31 -> 3.31.01`），并自带原生菜单状态页 `app_info`（`SET -> Others -> Information -> App Hub`）：
 
-```json
-// bundle.json（示例）
-{
-  "base_firmware": "data/firmware/127/52E127.dat",
-  "fw_profile": "id52e_127",
-  "enable_cn_font": true,
-  "apps": [
-    { "id": 1, "module": "tools.analysis.screensaver", "enabled": true },
-    { "id": 2, "module": "tools.analysis.memory_scope", "enabled": true },
-    { "id": 3, "module": "tools.analysis.game_2048", "enabled": true, "res_target": "component4" },
-    { "id": 4, "module": "tools.analysis.game_snake", "enabled": true, "res_target": "component4" }
-  ]
-}
+```bash
+# 查看全部可选模块与依赖关系
+python3 tools/id52.py bundle --list
+
+# 一键构建 5 合 1 完整固件（汉化 + 屏保 NOR + 频谱 + 双主题 2048 + 原生模块信息页）
+python3 tools/id52.py bundle --all --out build/probes/127/bundle/id52-bundle.dat
+
+# 按需添加或跳过模块（自动补齐或级联跳过依赖）
+python3 tools/id52.py bundle --with zh_cn,game_2048,app_info --out /tmp/custom.dat
+python3 tools/id52.py bundle --skip screensaver --out /tmp/zh-info-only.dat
+
+# 盘点与校验任意 .dat 中的所有模块、地址、NOR CRC32 与剩余空间
+python3 tools/id52.py bundle --inspect build/probes/127/bundle/id52-bundle.dat
+
+# 端到端模拟器回归验证（全量 + 跳过模块）
+PYTHONPATH=. python3 tools/analysis/probe_bundle.py
 ```
 
 **日常增/删/改操作方式**：
@@ -248,7 +252,7 @@ struct EepromAppSlot {           // 16 bytes（或 32 bytes）
 
 ## 6. 新增一个原生应用的标准实施路径（6 步法）
 
-参考实现：`tools/analysis/game_2048.py`（补丁构建）与 `tools/analysis/probe_2048.py`（端到端模拟器验证）。
+参考实现：`tools/apps/game_2048.py`（补丁构建）与 `tools/analysis/probe_2048.py`（端到端模拟器验证）。
 
 ### Step 1：分配空间并做空闲区断言
 在应用清单/脚本顶部显式声明代码段、NOR 资源段、常驻 RAM 大小与 EEPROM 槽位；注入前**必须断言目标区域全为 `0xFF`**，并由构建器统一推进 `0x51FF0` 堆起点。
@@ -267,7 +271,7 @@ out[j], out[j + 1] = v >> 8, v & 0xFF
 
 ### Step 3：接入入口（主菜单第二页 / `APPS` 抽屉 / `SET -> Display`）
 - **主菜单第二页**：在 `0x01FD38` 增量追加 `(1, 30)` 占位，更新 `0xFFE7898F`（总数）、`0xFFE9F741`（`RIGHT` 上限）、`0xFFE9F74F`（`LEFT` 回绕目标），并在 `0xFFE789FB`（图标 ID）与 `0xFFF2E162`（图标渲染）分发。
-- **系统设置项**：参考 `tools/analysis/screensaver.py` 挂入 `SET -> Display`。
+- **系统设置项**：参考 `tools/apps/screensaver.py` 挂入 `SET -> Display`。
 
 ### Step 4：编写 RX71M 代码与反汇编门禁
 - **≤ 3 KiB 轻量逻辑**：可用 Python `RxCode` 汇编器直接生成，零外部构建依赖。

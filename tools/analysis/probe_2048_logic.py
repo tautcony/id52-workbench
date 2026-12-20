@@ -10,7 +10,7 @@ from random import Random
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from tools._id52 import dat
-from tools.analysis import game_2048 as game
+from tools.apps import game_2048 as game
 
 
 def reference(board: list[int], direction: int) -> tuple[list[int], int]:

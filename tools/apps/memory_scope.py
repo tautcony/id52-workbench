@@ -3,9 +3,9 @@
 from struct import pack, pack_into
 
 from tools._id52 import dat
-from tools.analysis import screensaver as ss
+from tools.apps import screensaver as ss
 from tools.analysis.paths import PROBES
-from tools.analysis.screensaver import BASE, Code, branch, mov
+from tools.apps.screensaver import BASE, Code, branch, mov
 
 STATE = 0x5F310
 STRIDE = 0xF8
@@ -217,12 +217,7 @@ def install(rx, plus):
     c.emit(branch(c.pc, 0x197006))
 
 
-def patch(rom):
-    plus, flash = ss.load_plus()
-    image = bytearray(ss.patch(rom, plus=(plus, flash)))
-    if image[FREQ : FREQ + 0x1000].strip(b"\xff"):
-        raise ValueError("Occupied scope code area")
-    pack_into(">I", image, 0x51FF0, STATE + 2 * STRIDE)
+def _apply_scope(image, plus):
     # Scope Mode (VFO/CALL) in the relocated settings descriptor.
     text = FREQ + 0xD00
     for offset, src in [(44, 0x626E0), (56, 0x626F6)]:
@@ -234,6 +229,41 @@ def patch(rom):
     rx = bytearray(dat.word_swap(image))
     install(rx, dat.word_swap(bytes(0x8000) + plus))
     return dat.word_swap(rx)
+
+
+def install_bundle(ctx, *, plus=None):
+    """Install Memory Scope via App Hub (requires Screen Saver relocated settings table)."""
+    from tools.apps import app_hub as hub
+
+    if not ctx.has_app(1):
+        raise ValueError("mem_scope requires screensaver (app_id=1) to be installed first")
+    ctx.reserve_comp1(FREQ, FREQ + 0x1000, "mem_scope")
+    ctx.reserve_ram(STATE, STATE + 2 * STRIDE, "mem_scope")
+
+    plus_rom = plus[0] if plus is not None else ss.load_plus()[0]
+    ctx.comp1[:] = _apply_scope(ctx.comp1, plus_rom)
+    ctx.register_app(
+        hub.AppDescriptor(
+            app_id=2,
+            flags=0,
+            app_ver=0x00010000,
+            slug="mem_scope",
+            code_start=BASE + FREQ,
+            code_size=0x1000,
+            ram_state_addr=STATE,
+            ram_state_size=2 * STRIDE,
+        )
+    )
+    print(f"Memory Scope (App Hub): comp1=4096 B @ {BASE + FREQ:#010x}, RAM={2 * STRIDE} B @ {STATE:#x}")
+
+
+def patch(rom):
+    plus, flash = ss.load_plus()
+    image = bytearray(ss.patch(rom, plus=(plus, flash)))
+    if image[FREQ : FREQ + 0x1000].strip(b"\xff"):
+        raise ValueError("Occupied scope code area")
+    pack_into(">I", image, 0x51FF0, STATE + 2 * STRIDE)
+    return _apply_scope(image, plus)
 
 
 if __name__ == "__main__":

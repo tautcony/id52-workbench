@@ -6,7 +6,7 @@ from struct import unpack_from
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
 from tools.analysis.paths import DEFAULT_EEPROM, PROBES
-from tools.analysis.screensaver import ACTIVE, BASE, IDLE, LOGOS, MODEL, SEED, SETTING, SHIFT, THEME
+from tools.apps.screensaver import ACTIVE, BASE, IDLE, LOGOS, MODEL, SEED, SETTING, SHIFT, THEME
 
 OUT = PROBES / "127/screensaver"
 
