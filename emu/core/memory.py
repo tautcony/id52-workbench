@@ -786,10 +786,21 @@ class MemoryBus:
     def read_u32(self, addr: int) -> int:
         addr &= 0xFFFFFFFF
         if addr <= self.RAM_LOW_SIZE - 4:
-            return _U32_UNPACK_FROM(self.ram_low, addr)[0]
+            ram = self.ram_low
+            return (
+                (ram[addr] << 24)
+                | (ram[addr + 1] << 16)
+                | (ram[addr + 2] << 8)
+                | ram[addr + 3]
+            )
         buf, off = self._resolve(addr, 4, write=False)
         if buf is not None:
-            return _U32_UNPACK_FROM(buf, off)[0]
+            return (
+                (buf[off] << 24)
+                | (buf[off + 1] << 16)
+                | (buf[off + 2] << 8)
+                | buf[off + 3]
+            )
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             return self._read_mmio(addr, 4)
         if self.DISPLAY_IO_BASE <= addr and addr + 4 <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE:
@@ -871,11 +882,18 @@ class MemoryBus:
         addr &= 0xFFFFFFFF
         val &= 0xFFFFFFFF
         if addr <= self.RAM_LOW_SIZE - 4:
-            _U32_PACK_INTO(self.ram_low, addr, val)
+            ram = self.ram_low
+            ram[addr] = val >> 24
+            ram[addr + 1] = (val >> 16) & 0xFF
+            ram[addr + 2] = (val >> 8) & 0xFF
+            ram[addr + 3] = val & 0xFF
             return
         buf, off = self._resolve(addr, 4, write=True)
         if buf is not None:
-            _U32_PACK_INTO(buf, off, val)
+            buf[off] = val >> 24
+            buf[off + 1] = (val >> 16) & 0xFF
+            buf[off + 2] = (val >> 8) & 0xFF
+            buf[off + 3] = val & 0xFF
             return
         if self.MMIO_BASE <= addr < self.MMIO_BASE + self.MMIO_SIZE:
             self._write_mmio(addr, 4, val)

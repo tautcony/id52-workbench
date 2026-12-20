@@ -65,6 +65,7 @@ _DISPLAY_OFFSETS = (0, 2, 4, 6, 8, 10, 12, 16, 18, 20, 22, 24)
 
 FAST_PATH_NAMES = ("startup_wait", "display_blit", "byte_compare", "poll")
 DEFAULT_DISABLED_FAST_PATHS: frozenset[str] = frozenset()
+_IS_BATCH_OP = tuple(op in (0x47, 0x58, 0x5C, 0x5F, 0xF4) for op in range(256))
 
 
 class RxCpu:
@@ -267,12 +268,32 @@ class RxCpu:
         return mem.fetch_u8(pc)
 
     def _f_le16(self, pc: int) -> int:
+        mem = self.mem
+        off = pc - mem.ROM_BASE
+        if 0 <= off and off + 2 <= mem.code_len:
+            code = mem.code
+            return code[off] | (code[off + 1] << 8)
         return self._f8(pc) | (self._f8(pc + 1) << 8)
 
     def _f_le24(self, pc: int) -> int:
+        mem = self.mem
+        off = pc - mem.ROM_BASE
+        if 0 <= off and off + 3 <= mem.code_len:
+            code = mem.code
+            return code[off] | (code[off + 1] << 8) | (code[off + 2] << 16)
         return self._f8(pc) | (self._f8(pc + 1) << 8) | (self._f8(pc + 2) << 16)
 
     def _f_le32(self, pc: int) -> int:
+        mem = self.mem
+        off = pc - mem.ROM_BASE
+        if 0 <= off and off + 4 <= mem.code_len:
+            code = mem.code
+            return (
+                code[off]
+                | (code[off + 1] << 8)
+                | (code[off + 2] << 16)
+                | (code[off + 3] << 24)
+            )
         return (
             self._f8(pc)
             | (self._f8(pc + 1) << 8)
@@ -362,6 +383,8 @@ class RxCpu:
     def _loop_is_clear(self, pc: int, offsets: tuple[int, ...]) -> bool:
         breakpoints = self.breakpoints
         hooks = self.hooks._hooks
+        if not breakpoints and not hooks:
+            return True
         for offset in offsets:
             addr = pc + offset
             if addr in breakpoints or addr in hooks:
@@ -544,13 +567,629 @@ class RxCpu:
         breakpoints = self.breakpoints
         disabled = self.disabled_fast_paths
         batch_pcs = self._batch_pcs
+
+        if "step" in self.__dict__:
+            while remaining > 0:
+                if self.waiting:
+                    return "waiting"
+                pc = self.pc & 0xFFFFFFFF
+                if breakpoints and pc in breakpoints:
+                    mem.current_pc = pc
+                    return "breakpoint"
+                if pc in batch_pcs:
+                    mem.current_pc = pc
+                    skipped = 0
+                    if pc in self._display_pcs and remaining >= 12 and "display_blit" not in disabled:
+                        skipped = self._batch_display_blit(pc, remaining)
+                    elif pc in self._poll_pcs and remaining >= 2 and "poll" not in disabled:
+                        skipped = self._batch_poll(pc, remaining)
+                    elif pc in self._wait_loop_pcs and remaining >= 3 and "startup_wait" not in disabled:
+                        skipped = self._batch_startup_wait(pc, remaining)
+                    elif pc in self._compare_loop_pcs and remaining >= 7 and "byte_compare" not in disabled:
+                        skipped = self._batch_byte_compare(pc, remaining)
+                    if self.reschedule_requested:
+                        self.reschedule_requested = False
+                        return "reschedule"
+                    if skipped:
+                        remaining -= skipped
+                        continue
+                remaining -= 1
+                if hook_map and pc in hook_map:
+                    mem.current_pc = pc
+                    if self.hooks.dispatch(pc, self, mem):
+                        mem.access_origin = "cpu"
+                        self.steps += 1
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                self.step()
+                if self.reschedule_requested:
+                    self.reschedule_requested = False
+                    return "reschedule"
+            return "max_steps"
+
+        if self.waiting:
+            return "waiting"
+
+        r = self.r
+        pc = self.pc & 0xFFFFFFFF
+        psw = self.psw
+        steps = self.steps
+        last_pc = mem.current_pc
+        code = mem.code
+        rom_base = mem.ROM_BASE
+        code_len = mem.code_len
+        code_limit = code_len - 6
+        ram_low = mem.ram_low
+        ram_low_size = mem.RAM_LOW_SIZE
+        ram_low_u32_limit = ram_low_size - 4
+        is_batch_op = _IS_BATCH_OP
+
         while remaining > 0:
-            if self.waiting:
-                return "waiting"
-            pc = self.pc & 0xFFFFFFFF
             if breakpoints and pc in breakpoints:
+                self.pc = pc
+                self.psw = psw
+                self.steps = steps
                 mem.current_pc = pc
                 return "breakpoint"
+
+            off = pc - rom_base
+            if 0 <= off <= code_limit:
+                op = code[off]
+                if is_batch_op[op] and pc in batch_pcs:
+                    self.pc = pc
+                    self.psw = psw
+                    self.steps = steps
+                    mem.current_pc = pc
+                    skipped = 0
+                    if pc in self._display_pcs and remaining >= 12 and "display_blit" not in disabled:
+                        skipped = self._batch_display_blit(pc, remaining)
+                    elif pc in self._poll_pcs and remaining >= 2 and "poll" not in disabled:
+                        skipped = self._batch_poll(pc, remaining)
+                    elif pc in self._wait_loop_pcs and remaining >= 3 and "startup_wait" not in disabled:
+                        skipped = self._batch_startup_wait(pc, remaining)
+                    elif pc in self._compare_loop_pcs and remaining >= 7 and "byte_compare" not in disabled:
+                        skipped = self._batch_byte_compare(pc, remaining)
+                    if self.reschedule_requested:
+                        self.reschedule_requested = False
+                        return "reschedule"
+                    if skipped:
+                        remaining -= skipped
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        last_pc = mem.current_pc
+                        continue
+
+                if hook_map and pc in hook_map:
+                    self.pc = pc
+                    self.psw = psw
+                    self.steps = steps
+                    mem.current_pc = pc
+                    if self.hooks.dispatch(pc, self, mem):
+                        mem.access_origin = "cpu"
+                        remaining -= 1
+                        self.steps += 1
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        if self.waiting:
+                            return "waiting"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        last_pc = mem.current_pc
+                        continue
+
+                remaining -= 1
+                steps += 1
+                last_pc = pc
+
+                # Binary-split hot-opcode fast path (zero method calls on hot ops).
+                if op >= 0x60:
+                    if op == 0xFB:  # MOV.L #imm32, Rd (li=0 form)
+                        b1 = code[off + 1]
+                        if (b1 & 0x0F) == 0x02:
+                            r[b1 >> 4] = (
+                                code[off + 2]
+                                | (code[off + 3] << 8)
+                                | (code[off + 4] << 16)
+                                | (code[off + 5] << 24)
+                            )
+                            pc = (pc + 6) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x61:  # CMP #uimm4, Rd
+                        b1 = code[off + 1]
+                        a = r[b1 & 0xF] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xEF:  # MOV.L Rs, Rd
+                        b1 = code[off + 1]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xC3:  # MOV.B Rs, [Rd]
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        val = r[b1 & 0xF] & 0xFF
+                        if ea < ram_low_size:
+                            ram_low[ea] = val
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u8(ea, val)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x75:  # immediate ALU group (li=1)
+                        b1 = code[off + 1]
+                        sub = b1 >> 4
+                        rd = b1 & 0xF
+                        if sub == 5:  # CMP #uimm8, Rd
+                            a = r[rd] & 0xFFFFFFFF
+                            b = code[off + 2]
+                            res_s = a - b
+                            res = res_s & 0xFFFFFFFF
+                            psw &= ~0xF
+                            if res_s >= 0:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            if res & 0x80000000:
+                                psw |= PSW_S
+                            if ((a ^ b) & (a ^ res)) & 0x80000000:
+                                psw |= PSW_O
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 4:  # MOV.L #uimm8, Rd
+                            r[rd] = code[off + 2]
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 1:  # MUL #imm8, Rd
+                            imm = code[off + 2]
+                            if imm & 0x80:
+                                imm -= 0x100
+                            r[rd] = (r[rd] * imm) & 0xFFFFFFFF
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 0:  # CMP #imm8, Rd
+                            a = r[rd] & 0xFFFFFFFF
+                            b = code[off + 2]
+                            if b & 0x80:
+                                b = (b - 0x100) & 0xFFFFFFFF
+                            res_s = a - b
+                            res = res_s & 0xFFFFFFFF
+                            psw &= ~0xF
+                            if res_s >= 0:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            if res & 0x80000000:
+                                psw |= PSW_S
+                            if ((a ^ b) & (a ^ res)) & 0x80000000:
+                                psw |= PSW_O
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x66:  # MOV.L #uimm4, Rd
+                        b1 = code[off + 1]
+                        r[b1 & 0xF] = b1 >> 4
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x62:  # ADD #uimm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x7C:  # BTST #imm4, Rd
+                        b1 = code[off + 1]
+                        is_set = (r[b1 & 0xF] >> (b1 >> 4)) & 1
+                        psw = (psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x7A:  # BCLR #imm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        r[rd] = (r[rd] & ~(1 << (b1 >> 4))) & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x78:  # BSET #imm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        r[rd] = (r[rd] | (1 << (b1 >> 4))) & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x64:  # AND #uimm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        res = r[rd] & (b1 >> 4)
+                        r[rd] = res
+                        psw &= ~(PSW_Z | PSW_S)
+                        if res == 0:
+                            psw |= PSW_Z
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x60:  # SUB #uimm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x6E:  # PUSHM r_lo-r_hi
+                        b1 = code[off + 1]
+                        hi = b1 >> 4
+                        lo = b1 & 0xF
+                        if not self.pushm_trace:
+                            sp = r[0] & 0xFFFFFFFF
+                            nbytes = (lo - hi + 1) * 4
+                            if nbytes > 0 and sp >= nbytes and sp <= ram_low_size:
+                                for reg in range(lo, hi - 1, -1):
+                                    sp -= 4
+                                    v = r[reg] & 0xFFFFFFFF
+                                    ram_low[sp] = v >> 24
+                                    ram_low[sp + 1] = (v >> 16) & 0xFF
+                                    ram_low[sp + 2] = (v >> 8) & 0xFF
+                                    ram_low[sp + 3] = v & 0xFF
+                                r[0] = sp
+                                pc = (pc + 2) & 0xFFFFFFFF
+                                continue
+                    elif op == 0x68:  # SHLR #imm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        cnt = b1 >> 4
+                        val = r[rd] & 0xFFFFFFFF
+                        res = val >> cnt
+                        psw &= ~(PSW_C | PSW_Z | PSW_S)
+                        if cnt and ((val >> (cnt - 1)) & 1):
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        elif res & 0x80000000:
+                            psw |= PSW_S
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xEC:  # MOV.L [Rs], Rd
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            r[b1 & 0xF] = (
+                                (ram_low[ea] << 24)
+                                | (ram_low[ea + 1] << 16)
+                                | (ram_low[ea + 2] << 8)
+                                | ram_low[ea + 3]
+                            )
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u32(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x7D:  # BTST #imm5_hi, Rd
+                        b1 = code[off + 1]
+                        is_set = (r[b1 & 0xF] >> (0x10 | (b1 >> 4))) & 1
+                        psw = (psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xA9:  # MOV.L dsp5[Rn], Rm
+                        b1 = code[off + 1]
+                        dsp = (0x04 | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            r[b1 & 0x7] = (
+                                (ram_low[ea] << 24)
+                                | (ram_low[ea + 1] << 16)
+                                | (ram_low[ea + 2] << 8)
+                                | ram_low[ea + 3]
+                            )
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0x7] = mem.read_u32(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                else:
+                    if op == 0x58:  # MOVU.B [Rs], Rd
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x20:  # BEQ.B disp8
+                        if psw & PSW_Z:
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x21:  # BNE.B disp8
+                        if not (psw & PSW_Z):
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x02:  # RTS
+                        sp = r[0] & 0xFFFFFFFF
+                        if sp <= ram_low_u32_limit:
+                            pc = (
+                                (ram_low[sp] << 24)
+                                | (ram_low[sp + 1] << 16)
+                                | (ram_low[sp + 2] << 8)
+                                | ram_low[sp + 3]
+                            )
+                            r[0] = (sp + 4) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        pc = mem.read_u32(sp) & 0xFFFFFFFF
+                        r[0] = (sp + 4) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x5B:  # MOVU.B Rs, Rd
+                        b1 = code[off + 1]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x05:  # BSR.A disp24
+                        disp = code[off + 1] | (code[off + 2] << 8) | (code[off + 3] << 16)
+                        if disp & 0x800000:
+                            disp -= 0x1000000
+                        ret_pc = (pc + 4) & 0xFFFFFFFF
+                        sp = (r[0] - 4) & 0xFFFFFFFF
+                        r[0] = sp
+                        if sp <= ram_low_u32_limit:
+                            ram_low[sp] = ret_pc >> 24
+                            ram_low[sp + 1] = (ret_pc >> 16) & 0xFF
+                            ram_low[sp + 2] = (ret_pc >> 8) & 0xFF
+                            ram_low[sp + 3] = ret_pc & 0xFF
+                            pc = (pc + disp) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(sp, ret_pc)
+                        pc = (pc + disp) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x03:  # NOP
+                        if not breakpoints and not hook_map and code[off + 1] != 0x03:
+                            pc = (pc + 1) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x39:  # BSR.W disp16
+                        disp = code[off + 1] | (code[off + 2] << 8)
+                        if disp & 0x8000:
+                            disp -= 0x10000
+                        ret_pc = (pc + 3) & 0xFFFFFFFF
+                        sp = (r[0] - 4) & 0xFFFFFFFF
+                        r[0] = sp
+                        if sp <= ram_low_u32_limit:
+                            ram_low[sp] = ret_pc >> 24
+                            ram_low[sp + 1] = (ret_pc >> 16) & 0xFF
+                            ram_low[sp + 2] = (ret_pc >> 8) & 0xFF
+                            ram_low[sp + 3] = ret_pc & 0xFF
+                            pc = (pc + disp) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(sp, ret_pc)
+                        pc = (pc + disp) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x4B:  # ADD.L Rs, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = r[b1 >> 4] & 0xFFFFFFFF
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x47:  # CMP.L Rs, Rd
+                        b1 = code[off + 1]
+                        a = r[b1 & 0xF] & 0xFFFFFFFF
+                        b = r[b1 >> 4] & 0xFFFFFFFF
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x2E:  # BRA.B disp8
+                        disp = code[off + 1]
+                        pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x5A:  # MOVU.B dsp16[Rs], Rd
+                        b1 = code[off + 1]
+                        ea = (r[b1 >> 4] + (code[off + 2] | (code[off + 3] << 8))) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 4) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 4) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x59:  # MOVU.B dsp8[Rs], Rd
+                        b1 = code[off + 1]
+                        ea = (r[b1 >> 4] + code[off + 2]) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 3) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x5F:  # MOVU.W Rs, Rd
+                        b1 = code[off + 1]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x3F:  # RTSD #imm8, Rlo-Rhi
+                        b1 = code[off + 1]
+                        imm = code[off + 2] * 4
+                        r_lo = b1 >> 4
+                        r_hi = b1 & 0xF
+                        nregs = r_hi - r_lo + 1
+                        sp = (r[0] + imm - nregs * 4) & 0xFFFFFFFF
+                        if nregs >= 0 and sp + (nregs + 1) * 4 <= ram_low_size:
+                            for reg in range(r_lo, r_hi + 1):
+                                r[reg] = (
+                                    (ram_low[sp] << 24)
+                                    | (ram_low[sp + 1] << 16)
+                                    | (ram_low[sp + 2] << 8)
+                                    | ram_low[sp + 3]
+                                )
+                                sp += 4
+                            pc = (
+                                (ram_low[sp] << 24)
+                                | (ram_low[sp + 1] << 16)
+                                | (ram_low[sp + 2] << 8)
+                                | ram_low[sp + 3]
+                            )
+                            r[0] = (sp + 4) & 0xFFFFFFFF
+                            continue
+
+                # Sync state and fall back to general decoder for remaining opcodes.
+                self.pc = pc
+                self.psw = psw
+                self.steps = steps
+                mem.current_pc = pc
+                self._step_general(pc, op)
+                if self.reschedule_requested:
+                    self.reschedule_requested = False
+                    return "reschedule"
+                if self.waiting:
+                    return "waiting"
+                pc = self.pc & 0xFFFFFFFF
+                psw = self.psw
+                steps = self.steps
+                continue
+
+            # Non-ROM or near-end-of-ROM fallback.
+            self.pc = pc
+            self.psw = psw
+            self.steps = steps
             if pc in batch_pcs:
                 mem.current_pc = pc
                 skipped = 0
@@ -567,6 +1206,10 @@ class RxCpu:
                     return "reschedule"
                 if skipped:
                     remaining -= skipped
+                    pc = self.pc & 0xFFFFFFFF
+                    psw = self.psw
+                    steps = self.steps
+                    last_pc = mem.current_pc
                     continue
             remaining -= 1
             if hook_map and pc in hook_map:
@@ -577,11 +1220,28 @@ class RxCpu:
                     if self.reschedule_requested:
                         self.reschedule_requested = False
                         return "reschedule"
+                    if self.waiting:
+                        return "waiting"
+                    pc = self.pc & 0xFFFFFFFF
+                    psw = self.psw
+                    steps = self.steps
+                    last_pc = mem.current_pc
                     continue
             self.step()
             if self.reschedule_requested:
                 self.reschedule_requested = False
                 return "reschedule"
+            if self.waiting:
+                return "waiting"
+            pc = self.pc & 0xFFFFFFFF
+            psw = self.psw
+            steps = self.steps
+            last_pc = mem.current_pc
+
+        self.pc = pc
+        self.psw = psw
+        self.steps = steps
+        mem.current_pc = last_pc
         return "max_steps"
 
     def step(self) -> None:
@@ -593,127 +1253,40 @@ class RxCpu:
         mem.access_origin = "cpu"
         op = self._f8(pc)
         self.steps += 1
+        self._step_general(pc, op)
 
-        # Decode common polling-loop instructions before the general decoder.
-        if op == 0x20:  # BEQ.B disp8
-            disp = _s8(self._f8(pc + 1))
-            self.pc = ((pc + disp) if self.psw & PSW_Z else (pc + 2)) & 0xFFFFFFFF
+    def _step_general(self, pc: int, op: int) -> None:
+        mem = self.mem
+        # Order general decoder by steady-state fallback frequency.
+        if op == 0xFD:
+            self._exec_fd(pc)
             return
-        if op == 0x7D:  # BTST #imm5, Rd
-            b1 = self._f8(pc + 1)
-            imm5 = 0x10 | ((b1 >> 4) & 0xF)
-            rd = b1 & 0xF
-            is_set = bool((self.r[rd] >> imm5) & 1)
-            self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if 0x60 <= op <= 0x6F:
+            self._exec_60_6f(pc, op)
             return
-        if op == 0xA9:  # MOV.L dsp5[Rn], Rm
-            b1 = self._f8(pc + 1)
-            dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
-            r_hi = (b1 >> 4) & 0x7
-            r_lo = b1 & 0x7
-            self.r[r_lo] = self.mem.read_u32(self.r[r_hi] + dsp)
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if 0x70 <= op <= 0x7F:
+            self._exec_70_7f(pc, op)
             return
-
-        # Hot opcodes in the steady-state UI profile.
-        if op == 0xFB:  # MOV.L #imm32, Rd (li=0 form)
-            off = pc - mem.ROM_BASE
-            if 0 <= off and pc + 6 <= mem.code_end:
-                b1 = mem.code[off + 1]
-                if (b1 & 0x0F) == 0x02:
-                    self.r[(b1 >> 4) & 0xF] = (
-                        mem.code[off + 2]
-                        | (mem.code[off + 3] << 8)
-                        | (mem.code[off + 4] << 16)
-                        | (mem.code[off + 5] << 24)
-                    )
-                    self.pc = (pc + 6) & 0xFFFFFFFF
-                    return
-            else:
-                b1 = self._f8(pc + 1)
-                if (b1 & 0x0F) == 0x02:
-                    self.r[(b1 >> 4) & 0xF] = self._f_le32(pc + 2)
-                    self.pc = (pc + 6) & 0xFFFFFFFF
-                    return
-        if op == 0x61:  # CMP #uimm4, Rd
-            b1 = self._f8(pc + 1)
-            self._sub32(self.r[b1 & 0xF], (b1 >> 4) & 0xF)
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if 0xC0 <= op <= 0xEF:
+            self._exec_c0_ef(pc, op)
             return
-        if op == 0xEF:  # MOV.L Rs, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFFFFFFFF
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if 0x80 <= op <= 0xAF:
+            self._exec_80_af(pc, op)
             return
-        if op == 0x21:  # BNE.B disp8
-            disp = _s8(self._f8(pc + 1))
-            self.pc = ((pc + disp) if not (self.psw & PSW_Z) else (pc + 2)) & 0xFFFFFFFF
+        if 0x40 <= op <= 0x5F:
+            self._exec_40_5f(pc, op)
             return
-        if op == 0x05:  # BSR.A disp24
-            disp = _s24(self._f_le24(pc + 1))
-            self._push32((pc + 4) & 0xFFFFFFFF)
-            self.pc = (pc + disp) & 0xFFFFFFFF
+        if op == 0xFE:
+            self._exec_fe(pc)
             return
-        if op == 0x58:  # MOVU.B [Rs], Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self.mem.read_u8(self.r[(b1 >> 4) & 0xF])
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if op == 0xFC:
+            self._exec_fc(pc)
             return
-        if op == 0x5B:  # MOVU.B Rs, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFF
-            self.pc = (pc + 2) & 0xFFFFFFFF
+        if 0xB0 <= op <= 0xBF:
+            self._exec_b0_bf(pc, op)
             return
-        if op == 0x5F:  # MOVU.W Rs, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self.r[(b1 >> 4) & 0xF] & 0xFFFF
-            self.pc = (pc + 2) & 0xFFFFFFFF
-            return
-        if op == 0x75:  # immediate ALU group (li=1)
-            b1 = self._f8(pc + 1)
-            sub = b1 >> 4
-            rd = b1 & 0xF
-            if sub == 5:  # CMP #uimm8, Rd
-                self._sub32(self.r[rd], self._f8(pc + 2))
-                self.pc = (pc + 3) & 0xFFFFFFFF
-                return
-            if sub == 4:  # MOV.L #uimm8, Rd
-                self.r[rd] = self._f8(pc + 2)
-                self.pc = (pc + 3) & 0xFFFFFFFF
-                return
-            if sub == 1:  # MUL #imm8, Rd
-                self.r[rd] = (self.r[rd] * _s8(self._f8(pc + 2))) & 0xFFFFFFFF
-                self.pc = (pc + 3) & 0xFFFFFFFF
-                return
-            if sub == 0:  # CMP #imm8, Rd
-                self._sub32(self.r[rd], _s8(self._f8(pc + 2)))
-                self.pc = (pc + 3) & 0xFFFFFFFF
-                return
-        if op == 0x66:  # MOV.L #uimm4, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = (b1 >> 4) & 0xF
-            self.pc = (pc + 2) & 0xFFFFFFFF
-            return
-        if op == 0x4B:  # ADD.L Rs, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self._add32(self.r[b1 & 0xF], self.r[(b1 >> 4) & 0xF])
-            self.pc = (pc + 2) & 0xFFFFFFFF
-            return
-        if op == 0x47:  # CMP.L Rs, Rd
-            b1 = self._f8(pc + 1)
-            self._sub32(self.r[b1 & 0xF], self.r[(b1 >> 4) & 0xF])
-            self.pc = (pc + 2) & 0xFFFFFFFF
-            return
-        if op == 0x62:  # ADD #uimm4, Rd
-            b1 = self._f8(pc + 1)
-            self.r[b1 & 0xF] = self._add32(self.r[b1 & 0xF], (b1 >> 4) & 0xF)
-            self.pc = (pc + 2) & 0xFFFFFFFF
-            return
-        if op == 0x39:  # BSR.W disp16
-            disp = _s16(self._f_le16(pc + 1))
-            self._push32((pc + 3) & 0xFFFFFFFF)
-            self.pc = (pc + disp) & 0xFFFFFFFF
+        if op == 0xFF:
+            self._exec_ff(pc)
             return
 
         # 0x00..0x0F
@@ -1709,13 +2282,6 @@ class RxCpu:
     def _exec_fd(self, pc: int) -> None:
         b1 = self._f8(pc + 1)
         b2 = self._f8(pc + 2)
-        if 0x80 <= b1 <= 0xDF:  # 3-op shifts with #imm5: SHLR / SHAR / SHLL
-            cnt = b1 & 0x1F
-            rs = (b2 >> 4) & 0xF
-            rd = b2 & 0xF
-            self.r[rd] = self._shift32((b1 - 0x80) >> 5, self.r[rs], cnt)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
         if 0xE0 <= b1 <= 0xFF:  # BMCnd #bit, Rd (cc=0xF -> BNOT #bit, Rd)
             bit = b1 & 0x1F
             rd = b2 & 0xF
@@ -1726,6 +2292,54 @@ class RxCpu:
                 self.r[rd] = (self.r[rd] | (1 << bit)) & 0xFFFFFFFF
             else:
                 self.r[rd] = (self.r[rd] & ~(1 << bit)) & 0xFFFFFFFF
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if 0x6C <= b1 <= 0x6F:  # ROTR / ROTL #imm, Rd
+            cnt = ((b1 & 1) << 4) | ((b2 >> 4) & 0xF)
+            rd = b2 & 0xF
+            val = self.r[rd] & 0xFFFFFFFF
+            if cnt == 0:
+                res = val
+                c = self.psw & PSW_C
+            elif b1 < 0x6E:  # ROTR
+                res = ((val >> cnt) | (val << (32 - cnt))) & 0xFFFFFFFF
+                c = (res >> 31) & 1
+            else:  # ROTL
+                res = ((val << cnt) | (val >> (32 - cnt))) & 0xFFFFFFFF
+                c = res & 1
+            self.r[rd] = res
+            self._set_zs(res)
+            if c:
+                self.psw |= PSW_C
+            else:
+                self.psw &= ~PSW_C
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if b1 == 0x6A:  # MVFC CR, Rd
+            cr = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            self.r[rd] = self._read_cr(cr)
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if b1 == 0x68:  # MVTC Rs, CR
+            rs = (b2 >> 4) & 0xF
+            cr = b2 & 0xF
+            self._write_cr(cr, self.r[rs])
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if b1 in (0x38, 0x39):  # MOVU.B/W [Rs+], Rd
+            sz = b1 - 0x38
+            rs = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            self.r[rd] = self._read_sz(self.r[rs], sz, signed=False)
+            self.r[rs] = (self.r[rs] + (1 << sz)) & 0xFFFFFFFF
+            self.pc = (pc + 3) & 0xFFFFFFFF
+            return
+        if 0x80 <= b1 <= 0xDF:  # 3-op shifts with #imm5: SHLR / SHAR / SHLL
+            cnt = b1 & 0x1F
+            rs = (b2 >> 4) & 0xF
+            rd = b2 & 0xF
+            self.r[rd] = self._shift32((b1 - 0x80) >> 5, self.r[rs], cnt)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
         if b1 == 0x72 and (b2 >> 4) in (1, 2, 3):
@@ -1792,58 +2406,12 @@ class RxCpu:
             self.r[rd] = self._read_sz(self.r[rs], sz, signed=True)
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
-        if b1 in (0x38, 0x39):  # MOVU.B/W [Rs+], Rd
-            sz = b1 - 0x38
-            rs = (b2 >> 4) & 0xF
-            rd = b2 & 0xF
-            self.r[rd] = self._read_sz(self.r[rs], sz, signed=False)
-            self.r[rs] = (self.r[rs] + (1 << sz)) & 0xFFFFFFFF
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
         if b1 in (0x3C, 0x3D):  # MOVU.B/W [-Rs], Rd
             sz = b1 - 0x3C
             rs = (b2 >> 4) & 0xF
             rd = b2 & 0xF
             self.r[rs] = (self.r[rs] - (1 << sz)) & 0xFFFFFFFF
             self.r[rd] = self._read_sz(self.r[rs], sz, signed=False)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-
-        # 0xFD 0x60..0x6F:
-        # - `0xFD 0x68` = `MVTC Rs, CR` (`b2`: `rs[3:0] cr[3:0]`)
-        # - `0xFD 0x6A` = `MVFC CR, Rd` (`b2`: `cr[3:0] rd[3:0]`)
-        # - `0xFD 0x70..0x73`: `MVTC #imm, CR` (`0xFD 0x73 0x0A <imm32>` -> `MVTC #imm32, ISP`!)
-        if b1 == 0x68:  # MVTC Rs, CR
-            rs = (b2 >> 4) & 0xF
-            cr = b2 & 0xF
-            self._write_cr(cr, self.r[rs])
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-        if b1 == 0x6A:  # MVFC CR, Rd
-            cr = (b2 >> 4) & 0xF
-            rd = b2 & 0xF
-            self.r[rd] = self._read_cr(cr)
-            self.pc = (pc + 3) & 0xFFFFFFFF
-            return
-        if 0x6C <= b1 <= 0x6F:  # ROTR / ROTL #imm, Rd
-            cnt = ((b1 & 1) << 4) | ((b2 >> 4) & 0xF)
-            rd = b2 & 0xF
-            val = self.r[rd] & 0xFFFFFFFF
-            if cnt == 0:
-                res = val
-                c = self.psw & PSW_C
-            elif b1 < 0x6E:  # ROTR
-                res = ((val >> cnt) | (val << (32 - cnt))) & 0xFFFFFFFF
-                c = (res >> 31) & 1
-            else:  # ROTL
-                res = ((val << cnt) | (val >> (32 - cnt))) & 0xFFFFFFFF
-                c = res & 1
-            self.r[rd] = res
-            self._set_zs(res)
-            if c:
-                self.psw |= PSW_C
-            else:
-                self.psw &= ~PSW_C
             self.pc = (pc + 3) & 0xFFFFFFFF
             return
         if 0x70 <= b1 <= 0x7F and (b1 & 0x03) in (0, 3):
