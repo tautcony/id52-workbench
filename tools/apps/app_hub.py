@@ -47,7 +47,7 @@ from tools._id52 import build as zh_build
 from tools._id52 import dat
 from tools._id52 import update as update_tool
 from tools.analysis.paths import PROBES
-from tools.apps import bundle_tui
+from tools.apps import bundle_tui, fw_resolve
 from tools.apps.screensaver import BASE, TABLE as SETTINGS_TABLE_OFF
 
 # =============================================================================
@@ -242,23 +242,24 @@ class BundleContext:
         self.allocations: list[tuple[str, int, int, str]] = []
         self.descriptors: list[AppDescriptor] = []
         self.zh_mapping: dict[str, int] | None = None
+        self.profile: fw_resolve.FirmwareProfile = fw_resolve.resolve_profile(self.comp1)
         self.settings_table_relocated = False
-        self.next_setting_idx = 311
+        self.next_setting_idx = self.profile.settings_count
         self.screen_tables_relocated = False
-        self.node_tbl_off = 0x26348
-        self.scr_tbl_off = 0x304CC
-        self.next_screen_id = 274
+        self.node_tbl_off = self.profile.node_tbl
+        self.scr_tbl_off = self.profile.scr_tbl
+        self.next_screen_id = self.profile.scr_count
         self.next_menu_id = 173
         self.next_app_id = 0
 
         # Generic runtime hook-chaining state (apps chain onto these without knowing each other)
         self.startup_next: int | None = None
-        self.lcd_cmp_next: int = 0x18BB06
+        self.lcd_cmp_next: int = self.profile.ss_lcd_cmp_target
         self.lcd_draw_next: int | None = None
         self.on_activity_fns: list[int] = []
 
         # Push stock firmware heap start past the 3-zone Hub RAM layout
-        pack_into(">I", self.comp1, 0x51FF0, STOCK_HEAP_START)
+        pack_into(">I", self.comp1, self.profile.heap_start_ptr, STOCK_HEAP_START)
 
     def alloc_app_id(self) -> int:
         """Allocate the next contiguous app_id based on installation order."""
@@ -392,16 +393,22 @@ class BundleContext:
 
 
 def ensure_settings_table_relocated(ctx: BundleContext) -> None:
-    """Relocate the 311-entry settings table (0x2AF58 -> 0x190000) if not already relocated."""
+    """Relocate the settings descriptor table into 0x190000 using dynamically resolved offsets."""
     if ctx.settings_table_relocated:
         return
+    p = ctx.profile
+    tbl_size = p.settings_count * 68
     ctx.reserve_comp1(SETTINGS_TABLE_OFF, SETTINGS_TABLE_OFF + 0x6000, "settings_table")
-    ctx.comp1[SETTINGS_TABLE_OFF : SETTINGS_TABLE_OFF + 311 * 68] = ctx.comp1[0x2AF58:0x301F4]
+    ctx.comp1[SETTINGS_TABLE_OFF : SETTINGS_TABLE_OFF + tbl_size] = ctx.comp1[
+        p.settings_tbl : p.settings_tbl + tbl_size
+    ]
     rx = bytearray(dat.word_swap(ctx.comp1))
-    old_base = pack("<I", 0xFFE2AF58)
+    old_base = pack("<I", BASE + p.settings_tbl)
     sites = list(re.finditer(re.escape(old_base), rx[:SETTINGS_TABLE_OFF]))
-    if len(sites) != 56:
-        raise ValueError(f"Unexpected settings descriptor reference count: {len(sites)} != 56")
+    if len(sites) != p.settings_refs:
+        raise ValueError(
+            f"Unexpected settings descriptor reference count: {len(sites)} != {p.settings_refs}"
+        )
     for match in sites:
         pc = match.start()
         if rx[pc - 2] != 0xFB or rx[pc - 1] & 15 != 2:
@@ -409,37 +416,42 @@ def ensure_settings_table_relocated(ctx: BundleContext) -> None:
         pack_into("<I", rx, pc, BASE + SETTINGS_TABLE_OFF)
     ctx.comp1[:] = dat.word_swap(rx)
     ctx.settings_table_relocated = True
-    ctx.next_setting_idx = 311
+    ctx.next_setting_idx = p.settings_count
 
 
 EXTRA_SCREEN_SLOTS = 16  # sid 274..289 (16 brand-new native screens for homebrew apps)
 
 
 def ensure_screen_tables_relocated(ctx: BundleContext) -> None:
-    """Relocate NODE_TBL (0x26348, 273x32 B) and SCR_TBL (0x304CC, 274x20 B) into DATA_POOL.
+    """Relocate NODE_TBL and SCR_TBL into DATA_POOL using dynamically resolved offsets.
 
     Allocates 16 extra native screen IDs (sid 274..289) without touching any stock screen
     (such as sid=271 SD Card Mode, sid=272 Charging, or sid=273 LCD Check).
     """
     if ctx.screen_tables_relocated:
         return
-    node_stock_size = 273 * 0x20
-    scr_stock_size = 274 * 0x14
-    node_new_size = (273 + EXTRA_SCREEN_SLOTS) * 0x20
-    scr_new_size = (274 + EXTRA_SCREEN_SLOTS) * 0x14
+    p = ctx.profile
+    node_stock_size = p.node_count * 0x20
+    scr_stock_size = p.scr_count * 0x14
+    node_new_size = (p.node_count + EXTRA_SCREEN_SLOTS) * 0x20
+    scr_new_size = (p.scr_count + EXTRA_SCREEN_SLOTS) * 0x14
 
     new_node_off = ctx.alloc_data(node_new_size, "node_table", align=16)
     new_scr_off = ctx.alloc_data(scr_new_size, "screen_table", align=16)
 
     ctx.comp1[new_node_off : new_node_off + node_new_size] = b"\x00" * node_new_size
-    ctx.comp1[new_node_off : new_node_off + node_stock_size] = ctx.comp1[0x26348 : 0x26348 + node_stock_size]
+    ctx.comp1[new_node_off : new_node_off + node_stock_size] = ctx.comp1[
+        p.node_tbl : p.node_tbl + node_stock_size
+    ]
     ctx.comp1[new_scr_off : new_scr_off + scr_new_size] = b"\x00" * scr_new_size
-    ctx.comp1[new_scr_off : new_scr_off + scr_stock_size] = ctx.comp1[0x304CC : 0x304CC + scr_stock_size]
+    ctx.comp1[new_scr_off : new_scr_off + scr_stock_size] = ctx.comp1[
+        p.scr_tbl : p.scr_tbl + scr_stock_size
+    ]
 
     rx = bytearray(dat.word_swap(ctx.comp1))
     for old_va, new_va, expected, label in [
-        (0xFFE26348, BASE + new_node_off, 12, "NODE_TBL"),
-        (0xFFE304CC, BASE + new_scr_off, 13, "SCR_TBL"),
+        (BASE + p.node_tbl, BASE + new_node_off, p.node_refs, "NODE_TBL"),
+        (BASE + p.scr_tbl, BASE + new_scr_off, p.scr_refs, "SCR_TBL"),
     ]:
         pat = pack("<I", old_va)
         sites = list(re.finditer(re.escape(pat), rx[:SETTINGS_TABLE_OFF]))
@@ -451,17 +463,17 @@ def ensure_screen_tables_relocated(ctx: BundleContext) -> None:
                 raise ValueError(f"Unexpected {label} reference at {pc:#x}")
             pack_into("<I", rx, pc, new_va)
 
-    # Raise the native screen-ID upper-bound check at 0xFFEC6D47 (`CMP #273, R4` -> 273 + EXTRA_SCREEN_SLOTS)
-    cmp_off = 0xC6D47
+    # Raise the native screen-ID upper-bound check (`CMP #273, R4` -> 273 + EXTRA_SCREEN_SLOTS)
+    cmp_off = p.scr_id_bound_cmp
     if rx[cmp_off : cmp_off + 4] != b"\x76\x04\x11\x01":
         raise ValueError(f"Unexpected screen-ID bound instruction at {BASE + cmp_off:#x}: {rx[cmp_off:cmp_off+4].hex()}")
-    pack_into("<H", rx, cmp_off + 2, 273 + EXTRA_SCREEN_SLOTS)
+    pack_into("<H", rx, cmp_off + 2, p.node_count + EXTRA_SCREEN_SLOTS)
 
     ctx.comp1[:] = dat.word_swap(rx)
     ctx.node_tbl_off = new_node_off
     ctx.scr_tbl_off = new_scr_off
     ctx.screen_tables_relocated = True
-    ctx.next_screen_id = 274
+    ctx.next_screen_id = p.scr_count
 
 
 # =============================================================================
@@ -469,6 +481,11 @@ def ensure_screen_tables_relocated(ctx: BundleContext) -> None:
 # =============================================================================
 def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None:
     """Install Simplified Chinese localization via App Hub (Data Pool + guarded comp4 font)."""
+    if ctx.dat_sha256 != STOCK_52E127_SHA256:
+        raise ValueError(
+            f"zh_cn translation wordlist currently targets unmodified ID-52E 1.27 (52E127.dat); "
+            f"skip zh_cn when building against {ctx.dat_path} (SHA-256={ctx.dat_sha256[:12]}...)."
+        )
     if ctx.descriptors:
         raise ValueError("zh_cn must be installed first (before Screen Saver clones settings table)")
     words = words_path or (zh_build.ROOT / "wordlists/zh_cn_menu.json")
@@ -602,12 +619,10 @@ def build_bundle_dat(
     """Rebuild a unified multi-app ID-52E .dat from clean stock 52E127.dat (comp1 + comp4)."""
     raw = base_dat.read_bytes()
     actual_sha = sha256(raw).hexdigest()
-    if actual_sha != STOCK_52E127_SHA256:
-        raise ValueError(f"Expected unmodified 52E127.dat at {base_dat}")
     components, report = dat.unpack(raw)
+    header_versions = list(report["header_versions"])
     images = [data for _, data in components]
     stock_c4 = images[3]
-    header_versions = list(report["header_versions"])
     base_bank1 = header_versions[update_tool.BANK1_FIELD]
 
     comp1 = bytearray(images[0])

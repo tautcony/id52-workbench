@@ -48,6 +48,10 @@ def inventory(main, data):
     light, dark = (struct.unpack_from(">444I", main, pos) for pos in (UI_ROLE_TABLE, 0x42818))
     marks = markings()
     for role, (a, b) in enumerate(zip(light, dark)):
+        if not (0 <= a < len(rows) and 0 <= b < len(rows)):
+            raise ValueError(
+                f"component1 图像角色表偏移与 ID-52E 1.27 基线不符（role={role}, light={a}, dark={b}）"
+            )
         rows[a]["light_roles"].append(role)
         rows[b]["dark_roles"].append(role)
         if a in marks:

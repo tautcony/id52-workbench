@@ -1,0 +1,592 @@
+"""Dynamic offset & instruction-signature resolver for ID-52E firmware (v1.22 / v1.25 / v1.27+).
+
+Replaces hardcoded per-version table addresses, RAM addresses, callee addresses, and RX hook sites
+with signature scanning & structural invariants, asserting uniqueness on every match.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from struct import pack, unpack_from
+
+from tools._id52 import dat
+
+BASE = 0xFFE00000
+
+
+def _compile_sig(pattern: str) -> bytes:
+    """Compile hex pattern with `??` wildcard bytes into a raw bytes regex."""
+    parts: list[bytes] = []
+    for tok in pattern.split():
+        if tok == "??":
+            parts.append(b".")
+        else:
+            parts.append(re.escape(bytes.fromhex(tok)))
+    return b"".join(parts)
+
+
+def find_unique(
+    buf: bytes | bytearray,
+    pattern: str,
+    *,
+    name: str,
+    lo: int = 0,
+    hi: int | None = None,
+    offset: int = 0,
+) -> int:
+    """Find a unique signature match in `buf[lo:hi]` and return `match_start + offset`."""
+    end = len(buf) if hi is None else hi
+    regex = _compile_sig(pattern)
+    hits = [lo + m.start() + offset for m in re.finditer(regex, buf[lo:end], re.DOTALL)]
+    if len(hits) != 1:
+        raise ValueError(
+            f"Dynamic resolve failed for {name}: expected 1 match, got {len(hits)} "
+            f"({[hex(h) for h in hits[:5]]})"
+        )
+    return hits[0]
+
+
+def find_imm32_refs(rx: bytes | bytearray, va: int, *, limit: int = 0x190000) -> list[int]:
+    """Return offsets of all little-endian 32-bit immediate occurrences of `va` in `rx[:limit]`."""
+    pat = pack("<I", va)
+    return [m.start() for m in re.finditer(re.escape(pat), rx[:limit])]
+
+
+def _read_branch24_target(rx: bytes | bytearray, pc: int) -> int:
+    """Decode signed 24-bit RX branch/call target (`opcode disp24`)."""
+    disp = int.from_bytes(rx[pc + 1 : pc + 4], "little", signed=True)
+    return pc + disp
+
+
+@dataclass(frozen=True)
+class FirmwareProfile:
+    """Dynamically resolved tables, RAM/ROM pointers, callees, and RX hook sites for ID-52E."""
+
+    # Core tables & heap
+    heap_start_ptr: int
+    menu0_items: int
+    menu_tbl: int
+    menu_ss_items: int
+    menu_ss_idx: int
+    menu_info_idx: int
+    settings_tbl: int
+    settings_count: int
+    settings_refs: int
+    settings_base: int
+    dim_timer_off: int
+    display_lang_off: int
+    node_tbl: int
+    node_count: int
+    node_refs: int
+    scr_tbl: int
+    scr_count: int
+    scr_refs: int
+    scr_id_bound_cmp: int
+    empty_str_va: int
+
+    # Native list screen entrypoints (for app_info)
+    list_render_fn: int
+    list_init_fn: int
+    list_scr_flags: int
+
+    # Shared RAM / ROM data pointers
+    model_ram: int
+    theme_ram: int
+    ram_ptt: int
+    ram_screen: int
+    ram_ss_busy: int
+    ram_menu_idx: int
+    data_159a8: int
+    data_24cd4: int
+    data_03241: int
+    data_1c604: int
+    data_1c608: int
+
+    # Shared RX callee functions
+    fn_89b03: int
+    fn_12d808: int
+    fn_12b91b: int
+    fn_111cb9: int
+    fn_11023d: int
+    fn_12e1b9: int
+    fn_af503: int
+    fn_98693: int
+    fn_ee3e2: int
+    fn_ee402: int
+    fn_98d1b: int
+    fn_98cc3: int
+    fn_9e8df: int
+    fn_9ec65: int
+    fn_ecfed: int
+    fn_ee23b: int
+    fn_b5830: int
+    fn_b5983: int
+    fn_b593c: int
+    fn_b5a0e: int
+    fn_98a2b: int
+    fn_9b300: int
+    fn_ed1a1: int
+    fn_fc84c: int
+    fn_9b309: int
+    fn_ed30e: int
+
+    # Screen Saver hooks & displaced operands
+    ss_startup: int
+    ss_startup_op: bytes
+    ss_startup_ram: int
+    ss_backlight: int
+    ss_backlight_ram: int
+    ss_200ms: int
+    ss_200ms_ram: int
+    ss_lcd_cmp: int
+    ss_lcd_cmp_target: int
+    ss_lcd_draw: int
+    ss_lcd_draw_imm: int
+
+    # Memory Scope hooks
+    scope_quick: int
+    scope_hide_mode: int
+    scope_freq: int
+    scope_disp1: int
+    scope_disp2: int
+
+    # 2048 hooks & displaced operand
+    g2048_menu_cnt: int
+    g2048_menu_rwrap: int
+    g2048_menu_lwrap: int
+    g2048_menu_id_hook: int
+    g2048_menu_ico_hook: int
+    g2048_key_hook: int
+    g2048_key_ram: int
+
+
+def _find_cstr(c1: bytes | bytearray, text: bytes) -> int:
+    hits = [m.start() + 1 for m in re.finditer(re.escape(b"\x00" + text + b"\x00"), c1)]
+    if not hits:
+        raise ValueError(f"C-string not found in component1: {text!r}")
+    return hits[0]
+
+
+def _find_menu_idx_by_ptr(c1: bytes | bytearray, menu_tbl: int, items_off: int) -> int:
+    pat = pack(">I", BASE + items_off)
+    for idx in range(256):
+        off = menu_tbl + idx * 12
+        if c1[off + 4 : off + 8] == pat:
+            return idx
+    raise ValueError(f"Menu entry pointing to {items_off:#x} not found in MENU_TBL {menu_tbl:#x}")
+
+
+def _find_cstr_ptr(c1: bytes | bytearray, text: bytes, *, name: str) -> int:
+    str_off = _find_cstr(c1, text)
+    hits = [m.start() for m in re.finditer(re.escape(pack(">I", BASE + str_off)), c1[:0x40000])]
+    if len(hits) != 1:
+        raise ValueError(
+            f"Dynamic resolve failed for {name}: expected 1 ptr to {str_off:#x}, "
+            f"got {[hex(h) for h in hits[:5]]}"
+        )
+    return BASE + hits[0]
+
+
+def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
+    """Dynamically resolve every table, RAM/ROM pointer, callee, and hook site from component1."""
+    rx = dat.word_swap(comp1)
+
+    # 1. Heap start pointer (stock firmware value is 0x0005f300)
+    heap_start_ptr = find_unique(
+        comp1,
+        "00 00 00 02 00 00 00 03 00 00 00 05",
+        name="heap_start_ptr",
+        lo=0x40000,
+        hi=0x60000,
+        offset=12,
+    )
+
+    # 2. Main MENU, Screen Saver menu & Information menu
+    menu0_sig = "01 00 03 01 00 06 01 00 15 03 00 a5 01 00 1f 01 00 21 03 00 92 01 00 22 01 00 4e 01 00 1e"
+    menu0_items = find_unique(comp1, menu0_sig, name="menu0_items", lo=0x1000, hi=0x10000)
+    menu_tbl_ptrs = [m.start() - 4 for m in re.finditer(re.escape(pack(">I", BASE + menu0_items)), comp1[:0x40000])]
+    if len(menu_tbl_ptrs) != 1:
+        raise ValueError(f"Expected 1 MENU_TBL[0] pointer to {menu0_items:#x}, got {menu_tbl_ptrs}")
+    menu_tbl = menu_tbl_ptrs[0]
+
+    menu_ss_sig = "02 00 b5 02 00 b6 02 00 b7 02 00 b8 02 00 b9 02 00 ba 02 00 bb 02 00 bc"
+    menu_ss_items = find_unique(comp1, menu_ss_sig, name="menu_ss_items", lo=0x1000, hi=0x10000)
+    menu_ss_idx = _find_menu_idx_by_ptr(comp1, menu_tbl, menu_ss_items)
+    info_items = find_unique(comp1, "01 00 c5 01 00 c6", name="menu_info_items", lo=0x1000, hi=0x10000)
+    menu_info_idx = _find_menu_idx_by_ptr(comp1, menu_tbl, info_items)
+
+    # 3. Settings descriptor table (68 B records)
+    dim_str = _find_cstr(comp1, b"Dim Timer")
+    dim_ptrs = [m.start() - 0x2C for m in re.finditer(re.escape(pack(">I", BASE + dim_str)), comp1[:0x40000])]
+    if len(dim_ptrs) != 1:
+        raise ValueError(f"Expected 1 Dim Timer record, got {[hex(x) for x in dim_ptrs]}")
+    dim_timer_off = dim_ptrs[0]
+
+    dl_str = _find_cstr(comp1, b"Display Language")
+    dl_ptrs = [m.start() - 0x2C for m in re.finditer(re.escape(pack(">I", BASE + dl_str)), comp1[:0x40000])]
+    if len(dl_ptrs) != 1:
+        raise ValueError(f"Expected 1 Display Language record, got {[hex(x) for x in dl_ptrs]}")
+    display_lang_off = dl_ptrs[0]
+
+    settings_tbl = -1
+    settings_refs = 0
+    for k in range(250, 100, -1):
+        cand = dim_timer_off - k * 68
+        if cand < 0:
+            continue
+        hits = find_imm32_refs(rx, BASE + cand)
+        if len(hits) >= 30:
+            settings_tbl, settings_refs = cand, len(hits)
+            break
+    if settings_tbl < 0:
+        raise ValueError("Failed to locate SETTINGS_TBL base")
+    settings_count = 0
+    while True:
+        off = settings_tbl + settings_count * 68
+        if off + 68 > len(comp1) or comp1[off + 0x2C] != 0xFF or comp1[off + 0x2D] < 0xE0:
+            break
+        settings_count += 1
+
+    # 4. NODE_TBL (32 B records) & SCR_TBL (20 B records)
+    ver_str = _find_cstr(comp1, b"Version")
+    ver_recs = [m.start() - 0x10 for m in re.finditer(re.escape(pack(">I", BASE + ver_str)), comp1[:0x40000])]
+    node_tbl, node_refs = -1, 0
+    for r in ver_recs:
+        for k in range(1, 280):
+            cand = r - k * 0x20
+            if cand < 0x20000:
+                break
+            hits = find_imm32_refs(rx, BASE + cand)
+            if len(hits) >= 8:
+                node_tbl, node_refs = cand, len(hits)
+                break
+        if node_tbl >= 0:
+            break
+    if node_tbl < 0:
+        raise ValueError("Failed to locate NODE_TBL base")
+    node_count = 273
+
+    scr_tbl, scr_refs = -1, 0
+    for m in re.finditer(b"\x00\x01\xff\x00", comp1[0x2F000:0x32000]):
+        cand = 0x2F000 + m.start()
+        hits = find_imm32_refs(rx, BASE + cand)
+        if len(hits) >= 8:
+            scr_tbl, scr_refs = cand, len(hits)
+            break
+    if scr_tbl < 0:
+        raise ValueError("Failed to locate SCR_TBL base")
+    scr_count = 274
+
+    scr_ref0 = find_imm32_refs(rx, BASE + scr_tbl)[0]
+    scr_id_bound_cmp = find_unique(rx, "76 04 11 01", name="scr_id_bound_cmp", lo=scr_ref0, hi=scr_ref0 + 0x80)
+    empty_str_va = unpack_from(">I", comp1, display_lang_off + 0x30)[0]
+
+    # Native list screen entrypoints derived directly from the Information menu screen entry
+    info_page_sid = -1
+    for sid in range(scr_count):
+        if comp1[scr_tbl + sid * 0x14 + 2] == menu_info_idx:
+            info_page_sid = sid
+            break
+    if info_page_sid < 1:
+        raise ValueError(f"Failed to locate Information page sid for menu_info_idx={menu_info_idx}")
+    list_init_fn = unpack_from(">I", comp1, scr_tbl + info_page_sid * 0x14 + 4)[0]
+    list_scr_flags = unpack_from(">I", comp1, scr_tbl + info_page_sid * 0x14 + 16)[0]
+    list_render_fn = unpack_from(">I", comp1, node_tbl + (info_page_sid - 1) * 0x20)[0]
+
+    # 5. Screen Saver hooks (unique opcode signatures)
+    ss_200ms = find_unique(
+        rx,
+        "58 12 60 12 c3 12 fb 12 ?? ?? 04 00 58 12 62 12 c3 12 fb 12 ?? ?? 04 00 dc 12 62 12 d3 12 fb 12 ?? ?? 04 00 58 12 62 12 fd 20",
+        name="ss_200ms",
+        lo=0x90000,
+        hi=0x120000,
+        offset=18,
+    )
+    ss_200ms_ram = unpack_from("<I", rx, ss_200ms + 2)[0]
+
+    ss_startup = find_unique(
+        rx,
+        "fb ?? ?? ?? 04 00 c3 e6 fb e2 b6 4f 04 00 d3 e6",
+        name="ss_startup",
+        lo=0x90000,
+        hi=0x120000,
+    )
+    ss_startup_op = bytes(rx[ss_startup : ss_startup + 2])
+    ss_startup_ram = unpack_from("<I", rx, ss_startup + 2)[0]
+
+    ss_backlight = find_unique(
+        rx,
+        "1a 62 1e 5b e1 38 81 fe fb e2 ?? ?? 04 00 66 01 f1 e7 03 2e 6e fb e2",
+        name="ss_backlight",
+        lo=0xE0000,
+        hi=0x120000,
+        offset=8,
+    )
+    ss_backlight_ram = unpack_from("<I", rx, ss_backlight + 2)[0]
+
+    ss_lcd_cmp = find_unique(
+        rx,
+        "ff 00 ef 81 ef 72 ef 63 05 ?? ?? ?? 61 01 19 39 d3 fb 61 01 1b 2e 68 b0",
+        name="ss_lcd_cmp",
+        lo=0x110000,
+        hi=0x150000,
+        offset=8,
+    )
+    ss_lcd_cmp_target = _read_branch24_target(rx, ss_lcd_cmp)
+
+    ss_lcd_draw = find_unique(
+        rx,
+        "75 5e 41 25 05 38 aa 01 fb f2 ?? ?? e1 ff fe 5e fe 7f 4e 5f 8e 61 0e 3a",
+        name="ss_lcd_draw",
+        lo=0x110000,
+        hi=0x150000,
+        offset=8,
+    )
+    ss_lcd_draw_imm = unpack_from("<I", rx, ss_lcd_draw + 2)[0]
+
+    # 6. Memory Scope hooks
+    scope_quick = find_unique(rx, "ec ee fb 36 ff", name="scope_quick", lo=0x110000, hi=0x150000)
+    scope_hide_mode = find_unique(
+        rx,
+        "db 10 2e 10 5b 16 ef 61 05 ?? ?? ?? 61 01 21 42 66 11 2e 0d 5b 11 05",
+        name="scope_hide_mode",
+        lo=0x80000,
+        hi=0xB0000,
+        offset=8,
+    )
+    scope_freq = find_unique(rx, "6e 68 71 00 f0", name="scope_freq", lo=0xA0000, hi=0xD0000)
+    scope_disp1 = find_unique(
+        rx,
+        "e9 75 4e ff 2e 3c ef 81 05 ?? ?? ?? 66 1e ef 19 2e 30 fb e2",
+        name="scope_disp1",
+        lo=0xF0000,
+        hi=0x120000,
+        offset=8,
+    )
+    scope_disp2 = find_unique(
+        rx,
+        "05 ?? ?? ?? ef 19 ef d1 39 ?? ?? 66 1e ef 1b 61 06 13 e3 69 61 07 13 c3",
+        name="scope_disp2",
+        lo=scope_disp1,
+        hi=scope_disp1 + 0x80,
+        offset=8,
+    )
+
+    # 7. Game 2048 hooks
+    g2048_menu_cnt = find_unique(
+        rx,
+        "fb e2 ?? ?? 04 00 5c ee 66 af 60 11 3c 2b 01 91 21 ef e1 fd 74 91 09 5b",
+        name="g2048_menu_cnt",
+        lo=0x70000,
+        hi=0x90000,
+        offset=8,
+    )
+    g2048_menu_rwrap = find_unique(
+        rx,
+        "61 93 23 10 66 04 2e 3d 5f 43 61 03 21 0f 66 94",
+        name="g2048_menu_rwrap",
+        lo=0x9C000,
+        hi=0xA3000,
+    )
+    g2048_menu_lwrap = find_unique(rx, "66 94", name="g2048_menu_lwrap", lo=g2048_menu_rwrap, hi=g2048_menu_rwrap + 0x20)
+    g2048_menu_id_hook = find_unique(
+        rx,
+        "ec 78 62 1e 62 15 58 88",
+        name="g2048_menu_id_hook",
+        lo=g2048_menu_cnt,
+        hi=g2048_menu_cnt + 0x100,
+    )
+    g2048_menu_ico_hook = find_unique(
+        rx,
+        "e0 02 05 ?? ?? ?? 2e 59 ec 6f cf e7 ec 02 75 17 18 6c 3f 4b df 47 2a dc",
+        name="g2048_menu_ico_hook",
+        lo=0x110000,
+        hi=0x150000,
+        offset=8,
+    )
+    g2048_key_hook = find_unique(
+        rx,
+        "6f 68 04 ?? ?? ?? 6e 6a fb 62 ?? ?? 04 00 fb e2 ?? ?? 04 00 58 67 fb 82",
+        name="g2048_key_hook",
+        lo=0xA0000,
+        hi=0xC0000,
+        offset=8,
+    )
+    g2048_key_ram = unpack_from("<I", rx, g2048_key_hook + 2)[0]
+
+    # 8. Shared RX callee functions
+    fn_98693 = find_unique(rx, "fb e2 ?? ?? 03 00 4b 1e 72 ef 68 1b", name="fn_98693", lo=0x90000, hi=0xA0000)
+    settings_base = unpack_from("<I", rx, fn_98693 + 2)[0]
+    fn_89b03 = find_unique(rx, "fb e2 ?? ?? 04 00 f0 e5 02 fb e2 ?? ?? 04 00", name="fn_89b03", lo=0x88000, hi=0x8C000)
+    fn_12d808 = find_unique(rx, "fb e2 ?? ?? 03 00 d3 e1 02 66 0e fb", name="fn_12d808", lo=0x12A000, hi=0x130000)
+    fn_12b91b = ss_lcd_draw + (0x12B91B - 0x12B732)
+    fn_11023d = find_unique(rx, "b8 3d dc 3e 7e a6 ff 2f 15 76 0f 18 01 2b 08 fb", name="fn_11023d", lo=0x10E000, hi=0x112000)
+    fn_111cb9 = find_unique(rx, "6e 67 ef 16 ef 27 ef 71 05 ?? ?? 01 61 11 21 30", name="fn_111cb9", lo=0x110800, hi=0x113000)
+    fn_12e1b9 = g2048_menu_ico_hook + 0x57
+    fn_af503 = find_unique(rx, "fb e2 ?? ?? 03 00 5a e1 62 1b 68 61", name="fn_af503", lo=0xAD000, hi=0xB1000)
+    fn_ee3e2 = find_unique(rx, "6c 41 fb 22 ?? ?? 04 00 4b 12 a8 a9 59 11 45 02", name="fn_ee3e2", lo=0xED000, hi=0xF0000)
+    fn_ee402 = find_unique(rx, "6c 41 fb 22 ?? ?? 04 00 4b 12 a8 a9 b8 91 02", name="fn_ee402", lo=fn_ee3e2 + 4, hi=fn_ee3e2 + 0x40)
+    fn_98d1b = find_unique(rx, "fb e2 ?? ?? 04 00 4b 1e 5a e1 98 03", name="fn_98d1b", lo=0x97000, hi=0x9A000)
+    fn_98cc3 = find_unique(rx, "6c 11 fb e2 ?? ?? 04 00 4b 1e 5a e1", name="fn_98cc3", lo=0x97000, hi=0x9A000)
+    fn_ecfed = find_unique(rx, "fb e2 ?? ?? 04 00 5c e1 02 66 0e fb", name="fn_ecfed", lo=0xEC000, hi=0xEE000)
+    fn_ee23b = find_unique(rx, "6e 6d ef 16 ef 27 ef 38 ef 49 05 ?? ?? ff 61 01", name="fn_ee23b", lo=0xED000, hi=0xEF500)
+    fn_b5983 = find_unique(rx, "fb e2 ?? ?? 03 00 4b 1e 5a ee 64 1b 64 3e 61 1e 17", name="fn_b5983", lo=0xB4000, hi=0xB7000)
+    fn_b593c = find_unique(rx, "fb e2 ?? ?? 03 00 4b 1e 5a e1 64 1b", name="fn_b593c", lo=0xB4000, hi=0xB7000)
+    fn_b5a0e = find_unique(rx, "75 11 4c fb 22 ?? ?? 04 00 4b 12 88 a1 02", name="fn_b5a0e", lo=0xB4000, hi=0xB7000)
+    fn_98a2b = find_unique(rx, "75 11 39 fb e2 ?? ?? 04 00 4b 1e 72 ee fe 02 ec e1 02", name="fn_98a2b", lo=0x97000, hi=0x9A000)
+    fn_ed1a1 = find_unique(rx, "fb e2 ?? ?? 03 00 fe d1 ee 76 0e c3 09 24 06 5f e1 2e e0 fb 16 ff", name="fn_ed1a1", lo=0xEC000, hi=0xEE500)
+    fn_fc84c = find_unique(rx, "ef 1e fb f2 ?? ?? 03 00 75 1e 78 4b", name="fn_fc84c", lo=0xFA000, hi=0xFE000)
+    fn_9b309 = find_unique(rx, "38 7b 08 fb e2 ?? ?? 03 00 5a e1 1c", name="fn_9b309", lo=0x9A000, hi=0x9C500)
+    fn_9b300 = fn_9b309 - 9
+    fn_b5830 = find_unique(rx, "39 f5 ff 61 01 75 41 1f fd 74 f1 29 02 fb e2", name="fn_b5830", lo=fn_b593c - 0x200, hi=fn_b593c)
+    fn_9e8df = find_unique(rx, "6e 6d 58 16 71 00 ec dc 27 ef 3d 75 56 66 59 08", name="fn_9e8df", lo=0x9D800, hi=0x9F000)
+    fn_9ec65 = find_unique(rx, "75 51 64 fb e2 16 07 0c 07 20 23 75 51 65 20 2f", name="fn_9ec65", lo=fn_9e8df, hi=fn_9e8df + 0x500)
+    fn_ed30e = fn_ed1a1 + (0xED30E - 0xED1A1)
+
+    # 9. Shared RAM / ROM data pointers
+    r47665_pc = find_unique(
+        rx,
+        "05 ?? ?? ?? fb e2 ?? ?? 04 00 f4 e5 20 47 5b 1e",
+        name="ram_ptt",
+        lo=0x70000,
+        hi=0x80000,
+        offset=4,
+    )
+    ram_ptt = unpack_from("<I", rx, r47665_pc + 2)[0]
+    r47991_pc = find_unique(
+        rx,
+        "fb b2 ?? ?? 04 00 58 be 61 0e 17 05 ?? ?? ff 2e",
+        name="ram_ss_busy",
+        lo=0x7E000,
+        hi=0x85000,
+    )
+    ram_ss_busy = unpack_from("<I", rx, r47991_pc + 2)[0]
+    ram_menu_idx = unpack_from("<I", rx, g2048_menu_cnt - 6)[0]
+    theme_pc = find_unique(
+        rx,
+        "ef 36 fb e2 ?? ?? ff 00 fb f2 ?? ?? e4 ff 58 ee a0 0a",
+        name="theme_ram",
+        lo=0x108000,
+        hi=0x118000,
+        offset=2,
+    )
+    theme_ram = unpack_from("<I", rx, theme_pc + 2)[0]
+    d159a8_pc = find_unique(
+        rx,
+        "ec fe fb 52 ?? ?? e1 ff a8 84 62 12 6c 3e 4b e5 dc 5f",
+        name="data_159a8",
+        lo=0x105000,
+        hi=0x110000,
+        offset=2,
+    )
+    data_159a8 = unpack_from("<I", rx, d159a8_pc + 2)[0]
+    d24cd4_pc = find_unique(
+        rx,
+        "00 51 fe 02 fb f2 ?? ?? e2 ff 68 2e 4b ef ec fe 61 8e 21 23",
+        name="data_24cd4",
+        lo=0x64000,
+        hi=0x70000,
+        offset=4,
+    )
+    data_24cd4 = unpack_from("<I", rx, d24cd4_pc + 2)[0]
+    d03241_pc = find_unique(
+        rx,
+        "4b e5 ec 5e fb 52 ?? ?? e0 ff c3 46 fe c5 e1 61 8e",
+        name="data_03241",
+        lo=0x88000,
+        hi=0x8E000,
+        offset=4,
+    )
+    data_03241 = unpack_from("<I", rx, d03241_pc + 2)[0]
+    data_1c604 = _find_cstr_ptr(comp1, b"Band Scope", name="data_1c604")
+    data_1c608 = data_1c604 + 4
+    # Struct-relative offsets invariant across 1.22 / 1.25 / 1.27
+    model_ram = ram_menu_idx + (0x4504A - 0x44300)
+    ram_screen = settings_base + (0x3D932 - 0x3BBD4)
+
+    return FirmwareProfile(
+        heap_start_ptr=heap_start_ptr,
+        menu0_items=menu0_items,
+        menu_tbl=menu_tbl,
+        menu_ss_items=menu_ss_items,
+        menu_ss_idx=menu_ss_idx,
+        menu_info_idx=menu_info_idx,
+        settings_tbl=settings_tbl,
+        settings_count=settings_count,
+        settings_refs=settings_refs,
+        settings_base=settings_base,
+        dim_timer_off=dim_timer_off,
+        display_lang_off=display_lang_off,
+        node_tbl=node_tbl,
+        node_count=node_count,
+        node_refs=node_refs,
+        scr_tbl=scr_tbl,
+        scr_count=scr_count,
+        scr_refs=scr_refs,
+        scr_id_bound_cmp=scr_id_bound_cmp,
+        empty_str_va=empty_str_va,
+        list_render_fn=list_render_fn,
+        list_init_fn=list_init_fn,
+        list_scr_flags=list_scr_flags,
+        model_ram=model_ram,
+        theme_ram=theme_ram,
+        ram_ptt=ram_ptt,
+        ram_screen=ram_screen,
+        ram_ss_busy=ram_ss_busy,
+        ram_menu_idx=ram_menu_idx,
+        data_159a8=data_159a8,
+        data_24cd4=data_24cd4,
+        data_03241=data_03241,
+        data_1c604=data_1c604,
+        data_1c608=data_1c608,
+        fn_89b03=fn_89b03,
+        fn_12d808=fn_12d808,
+        fn_12b91b=fn_12b91b,
+        fn_111cb9=fn_111cb9,
+        fn_11023d=fn_11023d,
+        fn_12e1b9=fn_12e1b9,
+        fn_af503=fn_af503,
+        fn_98693=fn_98693,
+        fn_ee3e2=fn_ee3e2,
+        fn_ee402=fn_ee402,
+        fn_98d1b=fn_98d1b,
+        fn_98cc3=fn_98cc3,
+        fn_9e8df=fn_9e8df,
+        fn_9ec65=fn_9ec65,
+        fn_ecfed=fn_ecfed,
+        fn_ee23b=fn_ee23b,
+        fn_b5830=fn_b5830,
+        fn_b5983=fn_b5983,
+        fn_b593c=fn_b593c,
+        fn_b5a0e=fn_b5a0e,
+        fn_98a2b=fn_98a2b,
+        fn_9b300=fn_9b300,
+        fn_ed1a1=fn_ed1a1,
+        fn_fc84c=fn_fc84c,
+        fn_9b309=fn_9b309,
+        fn_ed30e=fn_ed30e,
+        ss_startup=ss_startup,
+        ss_startup_op=ss_startup_op,
+        ss_startup_ram=ss_startup_ram,
+        ss_backlight=ss_backlight,
+        ss_backlight_ram=ss_backlight_ram,
+        ss_200ms=ss_200ms,
+        ss_200ms_ram=ss_200ms_ram,
+        ss_lcd_cmp=ss_lcd_cmp,
+        ss_lcd_cmp_target=ss_lcd_cmp_target,
+        ss_lcd_draw=ss_lcd_draw,
+        ss_lcd_draw_imm=ss_lcd_draw_imm,
+        scope_quick=scope_quick,
+        scope_hide_mode=scope_hide_mode,
+        scope_freq=scope_freq,
+        scope_disp1=scope_disp1,
+        scope_disp2=scope_disp2,
+        g2048_menu_cnt=g2048_menu_cnt,
+        g2048_menu_rwrap=g2048_menu_rwrap,
+        g2048_menu_lwrap=g2048_menu_lwrap,
+        g2048_menu_id_hook=g2048_menu_id_hook,
+        g2048_menu_ico_hook=g2048_menu_ico_hook,
+        g2048_key_hook=g2048_key_hook,
+        g2048_key_ram=g2048_key_ram,
+    )

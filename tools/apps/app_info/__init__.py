@@ -67,11 +67,12 @@ def _fmt_ver(ver: int) -> str:
 
 def install_bundle(ctx: hub.BundleContext) -> None:
     """Install the native-menu App Info status screen into SET -> Others -> Information."""
+    p = ctx.profile
     hub.ensure_settings_table_relocated(ctx)
     hub.ensure_screen_tables_relocated(ctx)
 
     sid = ctx.next_screen_id
-    if sid >= 274 + hub.EXTRA_SCREEN_SLOTS:
+    if sid >= p.scr_count + hub.EXTRA_SCREEN_SLOTS:
         raise ValueError(f"Screen table overflow: sid={sid}")
     ctx.next_screen_id += 1
 
@@ -168,16 +169,16 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.comp1[data_off : data_off + len(blob)] = blob
 
     # Populate relocated settings table entries (68 B each, cloned from Display Language template)
-    template = bytes(ctx.comp1[TEMPLATE_ITEM_OFF : TEMPLATE_ITEM_OFF + 68])
+    template = bytes(ctx.comp1[p.display_lang_off : p.display_lang_off + 68])
     for i, (en_lbl_rel, zh_lbl_rel, opt_tbl_rel, _, _) in enumerate(row_meta):
         item_idx = first_item_idx + i
         rec = bytearray(template)
         pack_into(">I", rec, 0x00, data_va + zero_rel)        # Constant 0 -> always selects option 0
         pack_into(">I", rec, 0x10, 0x00000000)                # max_val = 0 (single read-only option)
         pack_into(">I", rec, 0x2C, data_va + en_lbl_rel)      # EN label
-        pack_into(">I", rec, 0x30, NATIVE_EMPTY_STR_VA)       # EN secondary (empty)
+        pack_into(">I", rec, 0x30, p.empty_str_va)            # EN secondary (empty)
         pack_into(">I", rec, 0x38, data_va + zh_lbl_rel)      # ZH/JP label
-        pack_into(">I", rec, 0x3C, NATIVE_EMPTY_STR_VA)       # ZH/JP secondary (empty)
+        pack_into(">I", rec, 0x3C, p.empty_str_va)            # ZH/JP secondary (empty)
         pack_into(">I", rec, 0x40, data_va + opt_tbl_rel)     # [EN_val, ZH_val]
         dst = ss.TABLE + item_idx * 68
         ctx.comp1[dst : dst + 68] = rec
@@ -193,10 +194,10 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         1,
         menu_idx,
         0,
-        NATIVE_LIST_INIT_FN,
+        p.list_init_fn,
         0,
         0,
-        NATIVE_LIST_SCR_FLAGS,
+        p.list_scr_flags,
     )
 
     # Verified NODE_TBL layout at node_tbl_off + (sid - 1) * 0x20:
@@ -207,7 +208,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         ">IIIIIIII",
         ctx.comp1,
         node_off,
-        NATIVE_LIST_RENDER_FN,
+        p.list_render_fn,
         0x02010000,
         0x02000000,
         data_va + en_title_rel,
@@ -217,11 +218,11 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         data_va + zh_label_rel,
     )
 
-    menu_app_off = MENU_TBL + menu_idx * 12
+    menu_app_off = p.menu_tbl + menu_idx * 12
     pack_into(">B3xII", ctx.comp1, menu_app_off, len(rows), data_va + app_menu_rel, 0)
 
-    # Hook SET -> Others -> Information (menu[122]) to append App Hub (sid)
-    menu_info_off = MENU_TBL + MENU_INFO_IDX * 12
+    # Hook SET -> Others -> Information to append App Hub (sid)
+    menu_info_off = p.menu_tbl + p.menu_info_idx * 12
     pack_into(">B3xII", ctx.comp1, menu_info_off, 3, data_va + info_menu_rel, 0)
 
     app_id = ctx.alloc_app_id()

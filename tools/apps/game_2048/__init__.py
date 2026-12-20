@@ -1,4 +1,4 @@
-"""ID-52E 1.27 native RX71M dual-theme 2048 game (app_id=3).
+"""ID-52E native RX71M dual-theme 2048 game (dynamically resolved across v1.22 / v1.25 / v1.27+).
 
 Loads all Light & Dark PNG icons, tiles, digits, and UI cards directly from
 `tools/apps/game_2048/assets/{light,dark}/*.png` (with ZERO runtime font
@@ -16,6 +16,7 @@ from PIL import Image
 from tools._id52 import dat
 from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
+from tools.apps import fw_resolve
 from tools.apps import screensaver as ss
 from tools.apps.game_2048.generate_assets import ASSETS_DIR
 from tools.apps.screensaver import BASE, Code, branch, mov
@@ -40,11 +41,9 @@ DRAWN_SEQ = GSTATE + 21     # u8: last rendered sequence number
 SEQ = GSTATE + 22           # u8: incremented on every board change
 LAST_ACTIVE = GSTATE + 23   # u8: tracks 1->0 exit for full-screen radio restore
 RNG = GSTATE + 24           # u32 big-endian LCG state
-PREV_KEYS = GSTATE + 28     # 4 bytes: previous scan rows 0x4BE1F..0x4BE22
+PREV_KEYS = GSTATE + 28     # 4 bytes: previous scan rows
 BEST = GSTATE + 32          # u32 big-endian session best score
 GSTATE_SIZE = 36
-
-THEME_ADDR = ss.THEME       # u8: 0 = Light (White bg), 1 = Dark (Black bg)
 
 # Per-theme sprite geometry & relative offsets (identical layout for Light & Dark)
 TILE_SIZE = 52
@@ -174,12 +173,20 @@ def install(
     *,
     code_off: int,
     sprite_va: int,
+    profile: fw_resolve.FirmwareProfile | None = None,
     startup_next: int | None = None,
-    lcd_cmp_next: int = 0x18BB06,
+    lcd_cmp_next: int | None = None,
     lcd_draw_next: int | None = None,
     on_activity_fns: list[int] | None = None,
 ) -> dict[str, int]:
     """Emit RX71M 2048 routines, dual-theme NOR renderer, Main MENU Page 2 & input hooks."""
+    p = profile if profile is not None else fw_resolve.resolve_profile(dat.word_swap(rx))
+    if lcd_cmp_next is None:
+        lcd_cmp_next = p.ss_lcd_cmp_target
+    key_scan_base = p.g2048_key_ram + (0x4BE1F - 0x4BD67)
+    key_scan_row1 = key_scan_base + 1
+    key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
+    key_prev_row1 = key_prev_base + 1
     c = RxCode(rx, code_off)
     DIR_TABLE = BASE + DIR_TABLE_OFF
     SPRITE_BASE = sprite_va
@@ -351,14 +358,14 @@ def install(
     c.emit("d308 900f")                     # MOV.W R8, [R0] (x) ; MOV.W R7, 2[R0] (y)
     c.emit("754112 75420b ef03")            # h=18, w=11, R3=Point*
     c.emit("7ea5")                          # PUSH.L R5
-    c.call(0x11023D)
+    c.call(p.fn_11023d)
     c.emit("7eb5")                          # POP R5
     c.emit("7188f5 6015 6105")              # x -= 11 ; R5-- ; CMP #0, R5
     c.jump(0x21, "d5_loop")
     c.emit("6240 6f68 02")                  # ADD #4, R0 ; POPM R6-R8 ; RTS
 
     # =========================================================================
-    # 5. render_2048() -- full 2048.io dual-theme UI via 0xFFF1023D
+    # 5. render_2048() -- full 2048.io dual-theme UI via fn_11023d
     # =========================================================================
     c.label("render_2048")
     render_pc = c.pc
@@ -374,7 +381,7 @@ def install(
     c.emit("6601 d301 900e")                # x=0, y=R6 (MOV.W R6, 2[R0])
     c.emit("754114 fb2a4001 ef03")          # h=20, w=320 (0x0140), R3=R0
     c.emit(mov(4, TH_CANVAS), "4ba4")       # R4 = theme_base + TH_CANVAS
-    c.call(0x11023D)
+    c.call(p.fn_11023d)
     c.emit("716614 fb1a1801 4716")          # R6 += 20 ; CMP #280 (0x0118), R6
     c.jump(0x23, "rd_bg_loop")
 
@@ -386,7 +393,7 @@ def install(
         c.emit(mov(1, h) if h >= 256 else f"7541{h:02x}")
         c.emit(mov(2, w) if w >= 256 else f"7542{w:02x}")
         c.emit("ef03", mov(4, rel_off), "4ba4")
-        c.call(0x11023D)
+        c.call(p.fn_11023d)
 
     blit_const(6, 30, TITLE_W, TITLE_H, TH_TITLE)
     blit_const(8, 76, CARD_W, CARD_H, TH_SCORE_CARD)
@@ -421,7 +428,7 @@ def install(
     c.emit("ef71 751134 72116200 d301")     # x = c*52 + 98 (0x62)
     c.emit("ef61 751134 72112400 9009")     # y = r*52 + 36 (0x24)
     c.emit("754134 754234 ef03")            # h=52, w=52, R3=Point*
-    c.call(0x11023D)
+    c.call(p.fn_11023d)
     c.emit("6217 6147")
     c.jump(0x23, "rd_col_loop")
     c.emit("6216 6146")
@@ -432,32 +439,32 @@ def install(
     # =========================================================================
     # 6. Main MENU Page 2 hooks (with Light/Dark theme auto-switching):
     # =========================================================================
-    rx[0x7898F:0x78991] = bytes.fromhex("66bf")  # mov.l #11, r15 (Main MENU total items)
-    rx[0x9F741:0x9F743] = bytes.fromhex("61a3")  # cmp #10, r3 (RIGHT wrap: 0..10 -> 0)
-    rx[0x9F74F:0x9F751] = bytes.fromhex("66a4")  # mov.l #10, r4 (LEFT wrap: 0 -> 10)
+    rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes.fromhex("66bf")      # mov.l #11, r15
+    rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes.fromhex("61a3")  # cmp #10, r3
+    rx[p.g2048_menu_lwrap : p.g2048_menu_lwrap + 2] = bytes.fromhex("66a4")  # mov.l #10, r4
 
     c.label("menu_id_hook")
-    rx[0x789FB:0x78A03] = branch(0x789FB, c.pc) + b"\x03\x03\x03\x03"
+    rx[p.g2048_menu_id_hook : p.g2048_menu_id_hook + 8] = branch(p.g2048_menu_id_hook, c.pc) + b"\x03\x03\x03\x03"
     c.emit("ec78 621e 6215 5888")           # R8 = byte[[R7]], R14++, R5++
     c.emit("61be")                          # CMP #11, R14 (was item index 10?)
     c.jump(0x21, "mih_ret")
     c.emit("66b8")                          # MOV.L #11, R8 (2048 icon ID)
     c.label("mih_ret")
-    c.emit(branch(c.pc, 0x78A03))
+    c.emit(branch(c.pc, p.g2048_menu_id_hook + 8))
 
     c.label("menu_icon_hook")
-    c.hook(0x12E162)                        # replaces ec6f cfe7 ec02 (6 bytes)
+    c.hook(p.g2048_menu_ico_hook)           # replaces ec6f cfe7 ec02 (6 bytes)
     c.emit("61be")                          # CMP #11, R14 (icon ID == 11?)
     c.jump(0x20, "mico_draw_2048")
     c.emit("ec6f cfe7 ec02")
-    c.emit(branch(c.pc, 0x12E168))
+    c.emit(branch(c.pc, p.g2048_menu_ico_hook + 6))
 
     c.label("mico_draw_2048")
     # R10 = slot, [R0] = selected slot, R6 = &slot_rects, R13 = rect_table_base
-    # Use R7 = theme_base (R7, R9, R14, R15 are scratch in 0xFFF2E162..B9)
+    # Use R7 = theme_base (R7, R9, R14, R15 are scratch)
     c.emit("ec02 472a fcdb90")              # R9 = (R10 == [R0]) ? 1 : 0
     c.emit(mov(7, SPRITE_BASE))
-    c.emit(mov(1, THEME_ADDR), "5811 6101")
+    c.emit(mov(1, p.theme_ram), "5811 6101")
     c.jump(0x20, "mico_th_ok")
     c.emit(mov(1, MENU_THEME_STRIDE), "4b17")    # R7 += MENU_THEME_STRIDE (Dark menu icon)
     c.label("mico_th_ok")
@@ -473,7 +480,7 @@ def install(
     c.emit(mov(4, TH_MENU_ICO_SEL))
     c.label("mico_ico_blit")
     c.emit("4b74 754137 75426a 710310")     # R4 += R7; h=55, w=106, R3=R0+16
-    c.call(0x11023D)
+    c.call(p.fn_11023d)
 
     # 2) Draw 106x24 label at 4[R6] rect
     c.emit("ed6f01 6c3f 4bdf")              # R15 = R13 + (4[R6] << 3)
@@ -486,50 +493,50 @@ def install(
     c.emit(mov(4, TH_MENU_LBL_SEL))
     c.label("mico_lbl_blit")
     c.emit("4b74 754118 75426a 710310")     # R4 += R7; h=24, w=106, R3=R0+16
-    c.call(0x11023D)
-    c.emit(branch(c.pc, 0x12E1B9))
+    c.call(p.fn_11023d)
+    c.emit(branch(c.pc, p.fn_12e1b9))
 
     # =========================================================================
-    # 7. Hook 0xFFEAFE2A (keypad scan loop)
+    # 7. Hook keypad scan loop
     # =========================================================================
     c.label("key_hook")
-    c.hook(0xAFE2A)
+    c.hook(p.g2048_key_hook)
     c.emit(mov(6, ACTIVE), "586e 610e")
     c.jw("bne", "kh_playing")
 
-    c.emit(mov(6, 0x3D932), "5c6e 611e")
+    c.emit(mov(6, p.ram_screen), "5c6e 611e")
     c.jump(0x21, "kh_normal")
-    c.emit(mov(6, 0x44300), "5c6e 61ae")
+    c.emit(mov(6, p.ram_menu_idx), "5c6e 61ae")
     c.jump(0x21, "kh_normal")
-    c.emit(mov(6, 0x4BE20), "586e 7c1e")
+    c.emit(mov(6, key_scan_row1), "586e 7c1e")
     c.jump(0x20, "kh_normal")
-    c.emit(mov(6, 0x4BD74), "586e 7c1e")
+    c.emit(mov(6, key_prev_row1), "586e 7c1e")
     c.jump(0x21, "kh_normal")
 
     # Launch 2048!
     c.emit(mov(6, ACTIVE), "f86401")
-    c.emit(mov(6, 0x4BE1F), mov(7, PREV_KEYS), "ec6e e37e")
+    c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS), "ec6e e37e")
     c.emit("6e15")
     c.call(init_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.emit("6f15")
     c.jw("bra", "kh_swallow")
 
     c.label("kh_normal")
-    c.emit(mov(6, 0x4BD67))
-    c.emit(branch(c.pc, 0xAFE30))
+    c.emit(mov(6, p.g2048_key_ram))
+    c.emit(branch(c.pc, p.g2048_key_hook + 6))
 
     c.label("kh_playing")
     c.emit(mov(6, RNG), "ec6e 621e e36e")
     c.emit("6e15")
-    c.emit(mov(6, 0x4BE1F), mov(7, PREV_KEYS))
+    c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS))
 
     # Row 1: LEFT (bit 1), MENU (bit 2)
     c.emit("5861 5872 c371 7e02 5321")
     c.emit("7c21")
     c.jump(0x20, "kh_chk_left")
     c.emit(mov(6, ACTIVE), "f86400")
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.jw("bra", "kh_done_keys")
 
     c.label("kh_chk_left")
@@ -537,7 +544,7 @@ def install(
     c.jump(0x20, "kh_row2")
     c.emit("6601")
     c.call(move_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.jw("bra", "kh_done_keys")
 
     # Row 2: DOWN (bit 0), ENT (bit 1), UP (bit 2)
@@ -547,7 +554,7 @@ def install(
     c.jump(0x20, "kh_chk_up")
     c.emit("6631")
     c.call(move_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.jump(0x2E, "kh_done_keys")
 
     c.label("kh_chk_up")
@@ -555,14 +562,14 @@ def install(
     c.jump(0x20, "kh_chk_ent")
     c.emit("6621")
     c.call(move_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.jump(0x2E, "kh_done_keys")
 
     c.label("kh_chk_ent")
     c.emit("7c11")
     c.jump(0x20, "kh_row3")
     c.call(init_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
     c.jump(0x2E, "kh_done_keys")
 
     # Row 3: RIGHT (bit 1)
@@ -572,7 +579,7 @@ def install(
     c.jump(0x20, "kh_done_keys")
     c.emit("6611")
     c.call(move_pc)
-    c.call(0x89B03)
+    c.call(p.fn_89b03)
 
     c.label("kh_done_keys")
     for fn_pc in on_activity_fns or ():
@@ -580,7 +587,7 @@ def install(
     c.emit("6f15")
 
     c.label("kh_swallow")
-    c.emit(mov(6, 0x4BE1F), mov(7, 0x4BD73), "ec6e e37e")
+    c.emit(mov(6, key_scan_base), mov(7, key_prev_base), "ec6e e37e")
     c.emit("6f6a 02")
 
     # =========================================================================
@@ -588,7 +595,7 @@ def install(
     # =========================================================================
     c.label("lcd_cmp_hook")
     lcd_cmp_pc = c.pc
-    rx[0x12B951:0x12B955] = branch(0x12B951, lcd_cmp_pc, 5)
+    rx[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, lcd_cmp_pc, 5)
     c.emit(mov(14, ACTIVE), "58ef 59e503 475f")
     c.jump(0x21, "lc_changed")
     c.emit("610f")
@@ -602,34 +609,34 @@ def install(
 
     c.label("lcd_draw_hook")
     lcd_draw_pc = c.pc
-    rx[0x12B732:0x12B738] = branch(0x12B732, lcd_draw_pc) + b"\x03\x03"
+    rx[p.ss_lcd_draw : p.ss_lcd_draw + 6] = branch(p.ss_lcd_draw, lcd_draw_pc) + b"\x03\x03"
     c.emit(mov(15, ACTIVE), "58ff 610f")
     c.jump(0x21, "ld_game")
     c.emit(mov(1, LAST_ACTIVE), "5812 6102")
     c.jump(0x20, "ld_chain_next")
     c.emit("f81400", mov(8, 0xFFFF), "ef81")
-    c.call(0x12D808)
+    c.call(p.fn_12d808)
     c.emit("5b7e")
     c.label("ld_chain_next")
     if lcd_draw_next is not None:
         c.emit(branch(c.pc, lcd_draw_next))
     else:
-        c.emit(mov(15, 0xFFE1B6AC))
-        c.emit(branch(c.pc, 0x12B738))
+        c.emit(mov(15, p.ss_lcd_draw_imm))
+        c.emit(branch(c.pc, p.ss_lcd_draw + 6))
 
     c.label("ld_game")
     c.emit(mov(1, LAST_ACTIVE), "5812 6102")
     c.jump(0x20, "ld_do_draw")
     c.emit(mov(2, SEQ), "5822", mov(1, DRAWN_SEQ), "5813 4723")
     c.jump(0x21, "ld_do_draw")
-    c.emit(branch(c.pc, 0x12B91B))
+    c.emit(branch(c.pc, p.fn_12b91b))
     c.label("ld_do_draw")
     c.emit(mov(1, LAST_ACTIVE), "f81401")
     c.emit(mov(2, SEQ), "5822", mov(1, DRAWN_SEQ), "c312")
     c.emit(mov(1, 0xFFFF))
-    c.call(0x12D808)
+    c.call(p.fn_12d808)
     c.call(render_pc)
-    c.emit(branch(c.pc, 0x12B91B))
+    c.emit(branch(c.pc, p.fn_12b91b))
 
     # =========================================================================
     # 9. Startup state clear (36 bytes = 9 words at GSTATE)
@@ -637,18 +644,18 @@ def install(
     c.label("startup_clr")
     startup_pc = c.pc
     if startup_next is not None:
-        rx[0xA4BDB:0xA4BE1] = branch(0xA4BDB, startup_pc) + b"\x03\x03"
+        rx[p.ss_startup : p.ss_startup + 6] = branch(p.ss_startup, startup_pc) + b"\x03\x03"
         c.emit(mov(14, GSTATE), "660f")
         for i in range(GSTATE_SIZE // 4):
             c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
         c.emit(branch(c.pc, startup_next))
     else:
-        c.hook(0xA4BDB)
+        c.hook(p.ss_startup)
         c.emit(mov(14, GSTATE), "660f")
         for i in range(GSTATE_SIZE // 4):
             c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
-        c.emit(mov(14, 0x4BA45))
-        c.emit(branch(c.pc, 0xA4BE1))
+        c.emit(p.ss_startup_op + pack("<I", p.ss_startup_ram))
+        c.emit(branch(c.pc, p.ss_startup + 6))
 
     c.finish()
     code_size = c.pc - code_off
@@ -668,6 +675,7 @@ def install(
 
 def install_bundle(ctx: hub.BundleContext) -> None:
     """Install dual-theme 2048 via App Hub: code in comp1, RGB565 sprites in comp4 NOR."""
+    p = ctx.profile
     app_id = ctx.alloc_app_id()
     code_off = ctx.alloc_code(GAME_CODE_RESERVE, "game_2048")
     ram_addr = ctx.alloc_ram_state(GSTATE_SIZE, "game_2048")
@@ -685,13 +693,13 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "game_2048")
     sprite_va = nor_va + hub.NOR_RES_HDR_SIZE
 
-    # Relocate Main MENU (menu[0] @ 0x01FD38) item list and add 11th entry (Page 2 slot 1)
-    orig_menu0 = bytes(ctx.comp1[0x002076 : 0x002076 + 30])
+    # Relocate Main MENU (menu[0]) item list and add 11th entry (Page 2 slot 1)
+    orig_menu0 = bytes(ctx.comp1[p.menu0_items : p.menu0_items + 30])
     new_menu0 = orig_menu0 + pack(">BH", 1, 30)
     if ctx.comp1[DIR_TABLE_OFF : MENU0_ITEMS_OFF + len(new_menu0)].strip(b"\xff"):
         raise ValueError("Hub data area occupied")
     ctx.comp1[MENU0_ITEMS_OFF : MENU0_ITEMS_OFF + len(new_menu0)] = new_menu0
-    pack_into(">B3xI", ctx.comp1, 0x01FD38, 11, BASE + MENU0_ITEMS_OFF)
+    pack_into(">B3xI", ctx.comp1, p.menu_tbl, 11, BASE + MENU0_ITEMS_OFF)
 
     # Direction table at DIR_TABLE_OFF
     dirs = [
@@ -700,14 +708,15 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         (0, 1, 4, 0),      # 2: UP
         (12, 1, -4, 0),    # 3: DOWN
     ]
-    for i, (s, rs, cs, p) in enumerate(dirs):
-        pack_into(">BbbB", ctx.comp1, DIR_TABLE_OFF + i * 4, s, rs, cs, p)
+    for i, (s, rs, cs, pad) in enumerate(dirs):
+        pack_into(">BbbB", ctx.comp1, DIR_TABLE_OFF + i * 4, s, rs, cs, pad)
 
     rx = bytearray(dat.word_swap(ctx.comp1))
     info = install(
         rx,
         code_off=code_off,
         sprite_va=sprite_va,
+        profile=p,
         startup_next=ctx.startup_next,
         lcd_cmp_next=ctx.lcd_cmp_next,
         lcd_draw_next=ctx.lcd_draw_next,
