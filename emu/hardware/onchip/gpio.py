@@ -53,6 +53,9 @@ class GpioController:
         self._pin_watchers: list[tuple[Callable[[int, int, int, int], None], ...]] = [
             () for _ in range(_NUM_PORTS * 8)
         ]
+        self._single_watcher: list[Callable[[int, int, int, int], None] | None] = [
+            None
+        ] * (_NUM_PORTS * 8)
         self._watched_ports: set[int] = set()
         self._watched_mask = bytearray(_NUM_PORTS)
 
@@ -72,7 +75,8 @@ class GpioController:
 
     def set_external_input(self, port: int, pin: int, level: int | None) -> None:
         bit = 1 << pin
-        old_val = self.read_port(port)
+        watched = bool(self._watched_mask[port] & bit)
+        old_val = self.read_port(port) if watched else 0
         if level is None:
             self.ext_mask[port] &= ~bit
             self.ext_drive[port] &= ~bit
@@ -82,7 +86,8 @@ class GpioController:
                 self.ext_drive[port] |= bit
             else:
                 self.ext_drive[port] &= ~bit
-        self._notify_port_change(port, old_val)
+        if watched:
+            self._notify_port_change(port, old_val)
 
     def set_default_pull(self, port: int, mask: int, high: bool = True) -> None:
         mask &= 0xFF
@@ -124,7 +129,9 @@ class GpioController:
     ) -> None:
         self._watchers.setdefault((port, pin), []).append(callback)
         slot = (port << 3) | pin
-        self._pin_watchers[slot] = self._pin_watchers[slot] + (callback,)
+        cbs = self._pin_watchers[slot] + (callback,)
+        self._pin_watchers[slot] = cbs
+        self._single_watcher[slot] = callback if len(cbs) == 1 else None
         self._watched_ports.add(port)
         self._watched_mask[port] |= 1 << pin
 
@@ -134,6 +141,20 @@ class GpioController:
         if not diff:
             return
         base = port << 3
+        if (diff & (diff - 1)) == 0:
+            pin = diff.bit_length() - 1
+            slot = base | pin
+            cb = self._single_watcher[slot]
+            if cb is not None:
+                cb(port, pin, (old_val >> pin) & 1, (new_val >> pin) & 1)
+                return
+            cbs = self._pin_watchers[slot]
+            if cbs:
+                old_lvl = (old_val >> pin) & 1
+                new_lvl = (new_val >> pin) & 1
+                for fn in cbs:
+                    fn(port, pin, old_lvl, new_lvl)
+            return
         pin_watchers = self._pin_watchers
         while diff:
             lsb = diff & -diff
