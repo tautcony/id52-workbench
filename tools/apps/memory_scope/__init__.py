@@ -1,10 +1,21 @@
-"""RX port of the PLUS channel scope, layered on the 1.27 Screen Saver build."""
+"""ID-52E 1.27 Memory Channel Scope app (app_id=2).
 
+Loads its pre-extracted PLUS RX code snippets & menu labels directly from
+`tools/apps/memory_scope/assets/plus_snippets.json` (with ZERO runtime
+dependency on `52PLUSE113.dat`). To re-extract from `52PLUSE113.dat`, run
+`python3 -m tools.apps.memory_scope.extract_assets`.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
 from struct import pack, pack_into
 
 from tools._id52 import dat
-from tools.apps import screensaver as ss
 from tools.analysis.paths import PROBES
+from tools.apps import screensaver as ss
+from tools.apps.memory_scope.extract_assets import ASSETS_DIR
 from tools.apps.screensaver import BASE, Code, branch, mov
 
 STATE = 0x5F310
@@ -26,34 +37,45 @@ def near(pc, target):
     return b"\x39" + pack("<h", target - pc)
 
 
-def install(rx, plus):
-    def port(start, end, dest, calls):
-        # Internal relative branches stay valid. Rebind all external calls.
-        rx[dest : dest + end - start] = plus[start:end]
+def _load_assets(assets_dir: Path = ASSETS_DIR) -> dict:
+    p = assets_dir / "plus_snippets.json"
+    if not p.exists():
+        raise FileNotFoundError(
+            f"Missing Memory Scope assets at {p}. "
+            "Run `python3 -m tools.apps.memory_scope.extract_assets` to extract them."
+        )
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def install(rx, snippets: dict):
+    def port(name: str, dest: int, calls: dict[int, int]):
+        info = snippets[name]
+        start = int(info["start"])
+        raw = bytes.fromhex(info["hex"])
+        rx[dest : dest + len(raw)] = raw
         for pc, target in calls.items():
-            site = dest + pc - start
-            if plus[pc] == 5:
+            rel = pc - start
+            site = dest + rel
+            if raw[rel] == 5:
                 rx[site : site + 4] = branch(site, target, 5)
-            elif plus[pc] == 0x39:
+            elif raw[rel] == 0x39:
                 rx[site : site + 3] = near(site, target)
             else:
                 raise ValueError(f"Unexpected call at {pc:#x}")
 
     # 1.27 grouped memories use mode 2. Recenter on the actual group/channel.
     port(
-        0xC3D18,
-        0xC3D51,
+        "center",
         CENTER,
         {0xC3D1C: 0x98693, 0xC3D28: 0xEE3E2, 0xC3D30: 0xEE402, 0xC3D3A: 0x98D1B, 0xC3D42: 0x98CC3},
     )
-    port(0xC46E0, 0xC4866, GROUP, {0xC46ED: COUNT + 4, 0xC4702: CENTER, 0xC471D: CENTER, 0xC4773: STEP, 0xC47F5: STEP})
+    port("group", GROUP, {0xC46ED: COUNT + 4, 0xC4702: CENTER, 0xC471D: CENTER, 0xC4773: STEP, 0xC47F5: STEP})
     for pc in (0xC4758, 0xC47DA):
         site = GROUP + pc - 0xC46E0
         rx[site : site + 6] = mov(1, 0x3BBD4)
-    port(0xD6435, 0xD64B3, STEP, {0xD6463: 0x9E8DF, 0xD6473: 0x9EC65, 0xD6493: 0x9E8DF})
+    port("step", STEP, {0xD6463: 0x9E8DF, 0xD6473: 0x9EC65, 0xD6493: 0x9E8DF})
     port(
-        0xF00A7,
-        0xF01CC,
+        "linear",
         LINEAR,
         {0xF00B1: 0xECFED, 0xF00B9: 0xEE402, 0xF00C1: 0xEE3E2, 0xF0104: 0xEE23B, 0xF017C: 0xEE23B},
     )
@@ -217,21 +239,23 @@ def install(rx, plus):
     c.emit(branch(c.pc, 0x197006))
 
 
-def _apply_scope(image, plus):
+def _apply_scope(image, assets: dict):
     # Scope Mode (VFO/CALL) in the relocated settings descriptor.
     text = FREQ + 0xD00
-    for offset, src in [(44, 0x626E0), (56, 0x626F6)]:
-        label = plus[src - 0x8000 :].split(b"\0", 1)[0] + b"\0"
+    labels = assets["labels"]
+    for offset, key in [(44, "en_hex"), (56, "jp_hex")]:
+        label = bytes.fromhex(labels[key])
         image[text : text + len(label)] = label
         pack_into(">I", image, ss.TABLE + 14 * 68 + offset, BASE + text)
         text += len(label)
-    image[FREQ + 0xE00 : FREQ + 0xE20] = plus[0x57E55:0x57E75]
+    quick = bytes.fromhex(labels["quick_hex"])
+    image[FREQ + 0xE00 : FREQ + 0xE00 + len(quick)] = quick
     rx = bytearray(dat.word_swap(image))
-    install(rx, dat.word_swap(bytes(0x8000) + plus))
+    install(rx, assets["rx_snippets"])
     return dat.word_swap(rx)
 
 
-def install_bundle(ctx, *, plus=None):
+def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     """Install Memory Scope via App Hub (requires Screen Saver relocated settings table)."""
     from tools.apps import app_hub as hub
 
@@ -240,8 +264,8 @@ def install_bundle(ctx, *, plus=None):
     ctx.reserve_comp1(FREQ, FREQ + 0x1000, "mem_scope")
     ctx.reserve_ram(STATE, STATE + 2 * STRIDE, "mem_scope")
 
-    plus_rom = plus[0] if plus is not None else ss.load_plus()[0]
-    ctx.comp1[:] = _apply_scope(ctx.comp1, plus_rom)
+    assets = _load_assets(assets_dir)
+    ctx.comp1[:] = _apply_scope(ctx.comp1, assets)
     ctx.register_app(
         hub.AppDescriptor(
             app_id=2,
@@ -257,13 +281,12 @@ def install_bundle(ctx, *, plus=None):
     print(f"Memory Scope (App Hub): comp1=4096 B @ {BASE + FREQ:#010x}, RAM={2 * STRIDE} B @ {STATE:#x}")
 
 
-def patch(rom):
-    plus, flash = ss.load_plus()
-    image = bytearray(ss.patch(rom, plus=(plus, flash)))
+def patch(rom, *, assets_dir: Path = ASSETS_DIR):
+    image = bytearray(ss.patch(rom))
     if image[FREQ : FREQ + 0x1000].strip(b"\xff"):
         raise ValueError("Occupied scope code area")
     pack_into(">I", image, 0x51FF0, STATE + 2 * STRIDE)
-    return _apply_scope(image, plus)
+    return _apply_scope(image, _load_assets(assets_dir))
 
 
 if __name__ == "__main__":

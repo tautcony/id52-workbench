@@ -134,6 +134,36 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("disasm", output.getvalue())
         self.assertNotIn("render-glyphs", output.getvalue())
 
+    def test_dat_rejects_directory_and_attach(self):
+        for options in (["--dir", "device"], ["mcp"]):
+            with self.subTest(options=options), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                ui_server.main([*options, "--dat", "firmware.dat"])
+
+    @unittest.skipUnless(Path("52E127.dat").is_file(), "requires factory 52E127.dat")
+    def test_dat_uses_temporary_device(self):
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
+            source = Path(tmp) / "settings.bin"
+            settings = b"x" * 0x40000
+            source.write_bytes(settings)
+            with (
+                patch.object(ui_server, "ThreadingHTTPServer") as server,
+                patch.object(ui_server, "make_handler") as handler,
+                patch.object(ui_server, "sys") as runtime,
+                redirect_stdout(io.StringIO()),
+            ):
+                runtime.implementation.name = "cpython"
+
+                def check_device():
+                    path = handler.call_args.args[0].eeprom_path
+                    self.assertNotEqual(path, source)
+                    self.assertEqual(path.read_bytes(), settings)
+                    path.write_bytes(b"changed")
+
+                server.return_value.serve_forever.side_effect = check_device
+                ui_server.main(["--dat", "52E127.dat", "--eeprom", str(source)])
+                self.assertFalse(handler.call_args.args[0].eeprom_path.parent.exists())
+                self.assertEqual(source.read_bytes(), settings)
+
     def test_icf_conversion_and_storage_modes(self):
         with TemporaryDirectory(prefix="id52-test-") as tmp:
             root = Path(tmp)

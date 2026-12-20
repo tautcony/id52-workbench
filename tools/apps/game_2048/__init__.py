@@ -1,8 +1,9 @@
-"""Build an experimental ID-52E 1.27 ROM with a polished native RX71M 2048 game.
+"""ID-52E 1.27 native RX71M dual-theme 2048 game (app_id=3).
 
-Adds a selectable, dual-theme (Light & Dark) "2048" icon to Page 2 of the
-Main MENU (3x3 grid, slot 1) and a 2048.io-inspired 320x280 UI with unified
-rounded board, SCORE & BEST cards, and 4x-supersampled RGB565 sprites.
+Loads all Light & Dark PNG icons, tiles, digits, and UI cards directly from
+`tools/apps/game_2048/assets/{light,dark}/*.png` (with ZERO runtime font
+rendering). To regenerate PNGs from scratch, run:
+    python3 -m tools.apps.game_2048.generate_assets
 """
 
 from __future__ import annotations
@@ -10,18 +11,17 @@ from __future__ import annotations
 from pathlib import Path
 from struct import pack, pack_into
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image
 
 from tools._id52 import dat
+from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
 from tools.apps import screensaver as ss
-from tools.analysis.paths import PROBES
+from tools.apps.game_2048.generate_assets import ASSETS_DIR
 from tools.apps.screensaver import BASE, Code, branch, mov
+from tools.apps.screensaver.extract_assets import image_to_rgb565_be
 
 # App identity & migrated four-tier layout:
-#   - component1.bin : RX code in Code Pool (0x1AC000, ~1.64 KiB) + small tables in HUB_DATA_OFF (0x1AA800)
-#   - component4.bin : Dual-theme RGB565 sprites in NOR Resource Pool (0x05DC0000+, 304,352 B with NorResHeader)
-#   - Heap RAM Zone 2: 36 B static state at 0x5F540..0x5F564 (stock heap pushed to 0x67D40 past 32 KiB scratchpad)
 APP_ID = 3
 APP_VER = 0x00020000        # v2.0.0 (NOR-migrated dual-theme)
 RES_VER = 2
@@ -48,24 +48,24 @@ THEME_ADDR = ss.THEME       # u8: 0 = Light (White bg), 1 = Dark (Black bg)
 
 # Per-theme sprite geometry & relative offsets (identical layout for Light & Dark)
 TILE_SIZE = 52
-TILE_BYTES = TILE_SIZE * TILE_SIZE * 2           # 5,408 B per tile (46x46 inner + 3px margin)
+TILE_BYTES = TILE_SIZE * TILE_SIZE * 2           # 5,408 B per tile
 NUM_TILES = 12                                   # empty, 2, 4, ..., 2048
 DIGIT_W, DIGIT_H = 11, 18
 DIGIT_BYTES = DIGIT_W * DIGIT_H * 2              # 396 B per digit
 CANVAS_W, CANVAS_H = 320, 20
 CANVAS_BYTES = CANVAS_W * CANVAS_H * 2           # 12,800 B (tiled 14x -> 320x280)
 BRD_H_W, BRD_H_H = 220, 6
-BRD_H_BYTES = BRD_H_W * BRD_H_H * 2              # 2,640 B (top & bottom frame strips)
+BRD_H_BYTES = BRD_H_W * BRD_H_H * 2              # 2,640 B
 BRD_V_W, BRD_V_H = 6, 208
-BRD_V_BYTES = BRD_V_W * BRD_V_H * 2              # 2,496 B (left & right frame strips)
+BRD_V_BYTES = BRD_V_W * BRD_V_H * 2              # 2,496 B
 TITLE_W, TITLE_H = 80, 36
 TITLE_BYTES = TITLE_W * TITLE_H * 2              # 5,760 B
 CARD_W, CARD_H = 76, 46
-CARD_BYTES = CARD_W * CARD_H * 2                 # 6,992 B (SCORE & BEST cards)
+CARD_BYTES = CARD_W * CARD_H * 2                 # 6,992 B
 BTN_W, BTN_H = 76, 28
-BTN_BYTES = BTN_W * BTN_H * 2                    # 4,256 B ("ENT New" pill)
+BTN_BYTES = BTN_W * BTN_H * 2                    # 4,256 B
 HINT_W, HINT_H = 76, 18
-HINT_BYTES = HINT_W * HINT_H * 2                 # 2,736 B ("MENU Exit" hint)
+HINT_BYTES = HINT_W * HINT_H * 2                 # 2,736 B
 MENU_ICO_W, MENU_ICO_H = 106, 55
 MENU_ICO_BYTES = MENU_ICO_W * MENU_ICO_H * 2     # 11,660 B
 MENU_LBL_W, MENU_LBL_H = 106, 24
@@ -87,273 +87,65 @@ TH_MENU_ICO_NORM = TH_EXIT_HINT + HINT_BYTES
 TH_MENU_ICO_SEL = TH_MENU_ICO_NORM + MENU_ICO_BYTES
 TH_MENU_LBL_NORM = TH_MENU_ICO_SEL + MENU_ICO_BYTES
 TH_MENU_LBL_SEL = TH_MENU_LBL_NORM + MENU_LBL_BYTES
-THEME_STRIDE = TH_MENU_LBL_SEL + MENU_LBL_BYTES  # 152,160 B (0x25260)
+MENU_THEME_STRIDE = 2 * (MENU_ICO_BYTES + MENU_LBL_BYTES)  # 33,496 B (Light menu -> Dark menu)
+TOTAL_SPRITE_BYTES = TH_MENU_ICO_NORM + 2 * MENU_THEME_STRIDE  # 185,656 B
 
 OUT = PROBES / "127/game2048"
 
-SS = 4  # 4x supersampling for crisp anti-aliased icons, curves, and typography
+rgb888_to_rgb565_be = image_to_rgb565_be
+
+# Ordered sprite manifest matching the binary layout in component4 NOR:
+#   [0 .. TH_MENU_ICO_NORM)          : Light in-game UI (32 sprites, 118,664 B)
+#   [TH_MENU_ICO_NORM .. +33,496 B)  : Light Main MENU icon & label (4 sprites)
+#   [+33,496 B .. +66,992 B)         : Dark Main MENU icon & label (4 sprites)
+_GAME_UI_FILES: list[tuple[str, tuple[int, int]]] = [
+    *[(f"tile_{i}.png", (TILE_SIZE, TILE_SIZE)) for i in range(NUM_TILES)],
+    *[(f"digit_{ch}.png", (DIGIT_W, DIGIT_H)) for ch in "0123456789"],
+    ("canvas.png", (CANVAS_W, CANVAS_H)),
+    ("brd_top.png", (BRD_H_W, BRD_H_H)),
+    ("brd_bot.png", (BRD_H_W, BRD_H_H)),
+    ("brd_left.png", (BRD_V_W, BRD_V_H)),
+    ("brd_right.png", (BRD_V_W, BRD_V_H)),
+    ("title.png", (TITLE_W, TITLE_H)),
+    ("score_card.png", (CARD_W, CARD_H)),
+    ("best_card.png", (CARD_W, CARD_H)),
+    ("new_btn.png", (BTN_W, BTN_H)),
+    ("exit_hint.png", (HINT_W, HINT_H)),
+]
+
+_MENU_FILES: list[tuple[str, tuple[int, int]]] = [
+    ("menu_icon_norm.png", (MENU_ICO_W, MENU_ICO_H)),
+    ("menu_icon_sel.png", (MENU_ICO_W, MENU_ICO_H)),
+    ("menu_label_norm.png", (MENU_LBL_W, MENU_LBL_H)),
+    ("menu_label_sel.png", (MENU_LBL_W, MENU_LBL_H)),
+]
 
 
-def rgb888_to_rgb565_be(img: Image.Image) -> bytes:
-    """Convert an RGB PIL image to big-endian RGB565 bytes."""
-    rgb = img.convert("RGB")
-    pixels = rgb.tobytes()
-    out = bytearray(rgb.width * rgb.height * 2)
-    j = 0
-    for i in range(0, len(pixels), 3):
-        r, g, b = pixels[i], pixels[i + 1], pixels[i + 2]
-        v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3)
-        out[j] = v >> 8
-        out[j + 1] = v & 0xFF
-        j += 2
-    return bytes(out)
-
-
-def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        ("/System/Library/Fonts/Supplemental/Arial Bold.ttf", 0),
-        ("/Library/Fonts/Arial Bold.ttf", 0),
-        ("/System/Library/Fonts/Helvetica.ttc", 1 if bold else 0),
-        ("/System/Library/Fonts/SFNS.ttf", 0),
-    )
-    for path, idx in candidates:
-        if Path(path).exists():
-            try:
-                return ImageFont.truetype(path, size, index=idx)
-            except OSError:
-                continue
-    return ImageFont.load_default()
-
-
-def _down(img: Image.Image, w: int, h: int) -> Image.Image:
-    return img.resize((w, h), Image.Resampling.LANCZOS)
-
-
-def _draw_centered(d: ImageDraw.ImageDraw, box: tuple[int, int, int, int], text: str, font, fill) -> None:
-    bbox = d.textbbox((0, 0), text, font=font)
-    tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
-    x0, y0, x1, y1 = box
-    d.text((x0 + (x1 - x0 - tw) // 2 - bbox[0], y0 + (y1 - y0 - th) // 2 - bbox[1]), text, fill=fill, font=font)
-
-
-def _lerp(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
-
-
-def _make_menu_icon(dark: bool, selected: bool) -> Image.Image:
-    """Render a 4x-supersampled 106x55 Main MENU icon with 3D bevel & shadow."""
-    W, H = MENU_ICO_W * SS, MENU_ICO_H * SS
-    bg = (0, 0, 0) if dark else (255, 255, 255)
-    im = Image.new("RGB", (W, H), bg)
-    d = ImageDraw.Draw(im)
-
-    if selected:
-        blue = (36, 130, 246) if dark else (18, 98, 212)
-        d.rounded_rectangle([1 * SS, 1 * SS, (MENU_ICO_W - 2) * SS, (MENU_ICO_H + 14) * SS], radius=8 * SS, outline=blue, width=4 * SS)
-
-    # Rounded square app badge centered in 106x55 (46x44 px)
-    bx0, by0, bx1, by1 = 30 * SS, 5 * SS, 76 * SS, 49 * SS
-    rad = 9 * SS
-
-    # Soft drop shadow
-    sh_col = (24, 24, 28) if dark else (206, 202, 196)
-    d.rounded_rectangle([bx0 + 1 * SS, by0 + 3 * SS, bx1 + 1 * SS, by1 + 3 * SS], radius=rad, fill=sh_col)
-    sh_col2 = (36, 34, 38) if dark else (180, 174, 166)
-    d.rounded_rectangle([bx0, by0 + 2 * SS, bx1, by1 + 2 * SS], radius=rad, fill=sh_col2)
-
-    # Warm board bezel with vertical gradient
-    outer_top = (206, 188, 168) if not dark else (92, 78, 62)
-    outer_bot = (162, 144, 126) if not dark else (58, 49, 39)
-    mask = Image.new("L", (W, H), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([bx0, by0, bx1, by1], radius=rad, fill=255)
-    grad = Image.new("RGB", (W, H), bg)
-    gd = ImageDraw.Draw(grad)
-    for y in range(by0, by1 + 1):
-        t = (y - by0) / max(1, by1 - by0)
-        gd.line([(bx0, y), (bx1, y)], fill=_lerp(outer_top, outer_bot, t))
-    im.paste(grad, (0, 0), mask)
-    d = ImageDraw.Draw(im)
-    # Subtle rim highlight
-    rim = (224, 212, 198) if not dark else (120, 102, 82)
-    d.rounded_rectangle([bx0, by0, bx1, by1], radius=rad, outline=rim, width=SS)
-
-    # 2x2 glossy mini-tiles ("2","0","4","8") inside the badge
-    cells = [
-        (0, 0, (242, 233, 223), (225, 212, 198), (110, 98, 88), "2"),
-        (1, 0, (246, 184, 122), (228, 152, 84),  (255, 255, 255), "0"),
-        (0, 1, (248, 134, 98),  (228, 96, 62),   (255, 255, 255), "4"),
-        (1, 1, (246, 206, 68),  (222, 170, 26),  (255, 255, 255), "8"),
-    ]
-    f = _load_font(13 * SS, bold=True)
-    for cx, cy, c_top, c_bot, fg, ch in cells:
-        x0 = bx0 + 4 * SS + cx * 20 * SS
-        y0 = by0 + 4 * SS + cy * 19 * SS
-        x1 = x0 + 18 * SS
-        y1 = y0 + 17 * SS
-        # Subtle tile bottom bevel
-        d.rounded_rectangle([x0, y0 + SS, x1, y1 + SS], radius=4 * SS, fill=_lerp(c_bot, (60, 45, 30), 0.35))
-        # Tile body gradient
-        tm = Image.new("L", (W, H), 0)
-        ImageDraw.Draw(tm).rounded_rectangle([x0, y0, x1, y1], radius=4 * SS, fill=255)
-        tg = Image.new("RGB", (W, H), c_top)
-        tgd = ImageDraw.Draw(tg)
-        for y in range(y0, y1 + 1):
-            t = (y - y0) / max(1, y1 - y0)
-            tgd.line([(x0, y), (x1, y)], fill=_lerp(c_top, c_bot, t))
-        im.paste(tg, (0, 0), tm)
-        d = ImageDraw.Draw(im)
-        _draw_centered(d, (x0, y0 - SS // 2, x1, y1 - SS // 2), ch, f, fg)
-
-    return _down(im, MENU_ICO_W, MENU_ICO_H)
-
-
-def _make_menu_label(dark: bool, selected: bool) -> Image.Image:
-    """Render a 4x-supersampled 106x24 Main MENU label ('2048')."""
-    W, H = MENU_LBL_W * SS, MENU_LBL_H * SS
-    bg = (0, 0, 0) if dark else (255, 255, 255)
-    fg = (242, 242, 242) if dark else (30, 30, 30)
-    im = Image.new("RGB", (W, H), bg)
-    d = ImageDraw.Draw(im)
-    if selected:
-        blue = (36, 130, 246) if dark else (18, 98, 212)
-        d.rounded_rectangle([1 * SS, -14 * SS, (MENU_LBL_W - 2) * SS, (MENU_LBL_H - 2) * SS], radius=8 * SS, outline=blue, width=4 * SS)
-    f = _load_font(17 * SS, bold=True)
-    _draw_centered(d, (0, 0, W, H - 2 * SS), "2048", f, fg)
-    return _down(im, MENU_LBL_W, MENU_LBL_H)
-
-
-def _build_theme_sprites(dark: bool) -> bytes:
-    """Render all sprites for one theme (Light or Dark) at 4x supersampling."""
-    if not dark:
-        # Light theme (inspired by 2048.io Light screenshot)
-        canvas_bg = (250, 248, 239)       # #FAF8EF warm cream
-        board_bg = (187, 173, 160)        # #BBADA0 warm taupe
-        card_bg = (187, 173, 160)         # #BBADA0 SCORE / BEST card
-        card_lbl = (238, 228, 218)        # #EEE4DA caption
-        card_num = (255, 255, 255)
-        title_fg = (119, 110, 101)        # #776E65 bold "2048"
-        btn_bg = (143, 122, 102)          # #8F7A66 "New Game" button
-        btn_fg = (249, 246, 242)
-        hint_fg = (148, 136, 124)
-        palette = [
-            ((205, 193, 180), (119, 110, 101), ""),       # 0: empty
-            ((238, 228, 218), (119, 110, 101), "2"),      # 1
-            ((237, 224, 200), (119, 110, 101), "4"),      # 2
-            ((242, 177, 121), (249, 246, 242), "8"),      # 3
-            ((245, 149, 99),  (249, 246, 242), "16"),     # 4
-            ((246, 124, 95),  (249, 246, 242), "32"),     # 5
-            ((246, 94, 59),   (249, 246, 242), "64"),     # 6
-            ((237, 207, 114), (249, 246, 242), "128"),    # 7
-            ((237, 204, 97),  (249, 246, 242), "256"),    # 8
-            ((237, 200, 80),  (249, 246, 242), "512"),    # 9
-            ((237, 197, 63),  (249, 246, 242), "1024"),   # 10
-            ((237, 194, 46),  (249, 246, 242), "2048"),   # 11
-        ]
-    else:
-        # Dark theme (inspired by 2048.io Dark screenshot)
-        canvas_bg = (31, 27, 22)          # #1F1B16 deep espresso
-        board_bg = (44, 39, 32)           # #2C2720 dark umber board
-        card_bg = (53, 47, 38)            # #352F26 SCORE / BEST card
-        card_lbl = (158, 147, 132)        # #9E9384 muted warm gray
-        card_num = (255, 255, 255)
-        title_fg = (224, 159, 82)         # #E09F52 warm gold "2048"
-        btn_bg = (214, 138, 68)           # #D68A44 amber "New Game" pill
-        btn_fg = (31, 27, 22)             # dark text on amber pill
-        hint_fg = (132, 122, 108)
-        palette = [
-            ((62, 56, 46),    (158, 147, 132), ""),       # 0: empty (#3E382E)
-            ((140, 111, 82),  (255, 255, 255), "2"),      # 1: warm mocha (#8C6F52)
-            ((162, 120, 74),  (255, 255, 255), "4"),      # 2: roasted caramel
-            ((208, 132, 66),  (255, 255, 255), "8"),      # 3: warm amber
-            ((218, 112, 60),  (255, 255, 255), "16"),     # 4: burnt orange
-            ((214, 88, 56),   (255, 255, 255), "32"),     # 5: terracotta
-            ((204, 64, 42),   (255, 255, 255), "64"),     # 6: crimson rust
-            ((218, 178, 72),  (31, 27, 22),    "128"),    # 7: soft gold
-            ((224, 174, 54),  (31, 27, 22),    "256"),    # 8: honey gold
-            ((232, 168, 40),  (31, 27, 22),    "512"),    # 9: bright amber
-            ((240, 164, 28),  (31, 27, 22),    "1024"),   # 10: rich gold
-            ((246, 196, 44),  (31, 27, 22),    "2048"),   # 11: crown gold
-        ]
-
+def _load_png_list(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> bytes:
+    if not folder.is_dir():
+        raise FileNotFoundError(
+            f"Missing 2048 assets directory {folder}. "
+            "Run `python3 -m tools.apps.game_2048.generate_assets` to generate them."
+        )
     buf = bytearray()
-
-    # 1. 12 seamless 52x52 tiles (46x46 rounded tile centered with 3px board_bg margin)
-    TS = TILE_SIZE * SS
-    pad = 3 * SS
-    for fill, fg, text in palette:
-        im = Image.new("RGB", (TS, TS), board_bg)
-        d = ImageDraw.Draw(im)
-        d.rounded_rectangle([pad, pad, TS - pad - 1, TS - pad - 1], radius=6 * SS, fill=fill)
-        if text:
-            fsize = (22 if len(text) <= 2 else (17 if len(text) == 3 else 13)) * SS
-            font = _load_font(fsize, bold=True)
-            _draw_centered(d, (pad, pad, TS - pad, TS - pad), text, font, fg)
-        buf.extend(rgb888_to_rgb565_be(_down(im, TILE_SIZE, TILE_SIZE)))
-
-    # 2. 10 crisp score digits (11x18) drawn on card_bg (no separate boxes per digit!)
-    DW, DH = DIGIT_W * SS, DIGIT_H * SS
-    dfont = _load_font(15 * SS, bold=True)
-    for ch in "0123456789":
-        im = Image.new("RGB", (DW, DH), card_bg)
-        d = ImageDraw.Draw(im)
-        _draw_centered(d, (0, 0, DW, DH), ch, dfont, card_num)
-        buf.extend(rgb888_to_rgb565_be(_down(im, DIGIT_W, DIGIT_H)))
-
-    # 3. Canvas fill strip (320x20)
-    buf.extend(rgb888_to_rgb565_be(Image.new("RGB", (CANVAS_W, CANVAS_H), canvas_bg)))
-
-    # 4. Unified 220x220 rounded board outer frame strips (top, bottom, left, right)
-    # Render full 220x220 rounded rect at 4x and slice the 4 strips for seamless corners!
-    BW, BH = 220 * SS, 220 * SS
-    full_brd = Image.new("RGB", (BW, BH), canvas_bg)
-    ImageDraw.Draw(full_brd).rounded_rectangle([0, 0, BW - 1, BH - 1], radius=10 * SS, fill=board_bg)
-    full_brd = _down(full_brd, 220, 220)
-    buf.extend(rgb888_to_rgb565_be(full_brd.crop((0, 0, 220, 6))))          # TH_BRD_TOP
-    buf.extend(rgb888_to_rgb565_be(full_brd.crop((0, 214, 220, 220))))      # TH_BRD_BOT
-    buf.extend(rgb888_to_rgb565_be(full_brd.crop((0, 6, 6, 214))))          # TH_BRD_L
-    buf.extend(rgb888_to_rgb565_be(full_brd.crop((214, 6, 220, 214))))      # TH_BRD_R
-
-    # 5. Bold "2048" title (80x36)
-    im = Image.new("RGB", (TITLE_W * SS, TITLE_H * SS), canvas_bg)
-    d = ImageDraw.Draw(im)
-    _draw_centered(d, (0, 0, TITLE_W * SS, TITLE_H * SS), "2048", _load_font(27 * SS, bold=True), title_fg)
-    buf.extend(rgb888_to_rgb565_be(_down(im, TITLE_W, TITLE_H)))
-
-    # 6. Rounded "SCORE" and "BEST" cards (76x46)
-    for label in ("SCORE", "BEST"):
-        im = Image.new("RGB", (CARD_W * SS, CARD_H * SS), canvas_bg)
-        d = ImageDraw.Draw(im)
-        d.rounded_rectangle([0, 0, CARD_W * SS - 1, CARD_H * SS - 1], radius=6 * SS, fill=card_bg)
-        _draw_centered(d, (0, 3 * SS, CARD_W * SS, 19 * SS), label, _load_font(10 * SS, bold=True), card_lbl)
-        buf.extend(rgb888_to_rgb565_be(_down(im, CARD_W, CARD_H)))
-
-    # 7. Rounded "ENT New" button pill (76x28)
-    im = Image.new("RGB", (BTN_W * SS, BTN_H * SS), canvas_bg)
-    d = ImageDraw.Draw(im)
-    d.rounded_rectangle([0, 0, BTN_W * SS - 1, BTN_H * SS - 1], radius=6 * SS, fill=btn_bg)
-    _draw_centered(d, (0, 0, BTN_W * SS, BTN_H * SS), "ENT  New", _load_font(11 * SS, bold=True), btn_fg)
-    buf.extend(rgb888_to_rgb565_be(_down(im, BTN_W, BTN_H)))
-
-    # 8. Subtle "MENU Exit" hint (76x18)
-    im = Image.new("RGB", (HINT_W * SS, HINT_H * SS), canvas_bg)
-    d = ImageDraw.Draw(im)
-    _draw_centered(d, (0, 0, HINT_W * SS, HINT_H * SS), "MENU Exit", _load_font(10 * SS, bold=True), hint_fg)
-    buf.extend(rgb888_to_rgb565_be(_down(im, HINT_W, HINT_H)))
-
-    # 9. Main MENU Page 2 icon + label (normal & selected)
-    buf.extend(rgb888_to_rgb565_be(_make_menu_icon(dark, False)))
-    buf.extend(rgb888_to_rgb565_be(_make_menu_icon(dark, True)))
-    buf.extend(rgb888_to_rgb565_be(_make_menu_label(dark, False)))
-    buf.extend(rgb888_to_rgb565_be(_make_menu_label(dark, True)))
-
-    assert len(buf) == THEME_STRIDE, f"theme size {len(buf)} != {THEME_STRIDE}"
+    for fname, expected_size in files:
+        p = folder / fname
+        if not p.exists():
+            raise FileNotFoundError(f"Missing 2048 sprite {p}")
+        with Image.open(p) as img:
+            if img.size != expected_size:
+                raise ValueError(f"Sprite {p} size {img.size} != expected {expected_size}")
+            buf.extend(image_to_rgb565_be(img))
     return bytes(buf)
 
 
-def build_sprites() -> bytes:
-    """Build both Light (index 0) and Dark (index 1) sprite banks."""
-    data = _build_theme_sprites(False) + _build_theme_sprites(True)
-    assert len(data) == 2 * THEME_STRIDE
+def build_sprites(assets_dir: Path = ASSETS_DIR) -> bytes:
+    """Load Light in-game UI + Light & Dark Main MENU icons/labels from local PNGs."""
+    data = (
+        _load_png_list(assets_dir / "light", _GAME_UI_FILES + _MENU_FILES)
+        + _load_png_list(assets_dir / "dark", _MENU_FILES)
+    )
+    assert len(data) == TOTAL_SPRITE_BYTES, f"sprite size {len(data)} != {TOTAL_SPRITE_BYTES}"
     return data
 
 
@@ -564,12 +356,8 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.emit("6e6a")                          # PUSHM R6-R10
     c.emit("6040")                          # SUB #4, R0 (Point {u16 x, u16 y})
 
-    # Compute R10 = theme_base (Light if byte[THEME_ADDR]==0, Dark otherwise)
+    # In-game UI is Light-only (saves ~116 KiB NOR); Main MENU icon still adapts to Light/Dark.
     c.emit(mov(10, SPRITE_BASE))
-    c.emit(mov(1, THEME_ADDR), "5811 6101")
-    c.jump(0x20, "rd_th_ok")
-    c.emit(mov(1, THEME_STRIDE), "4b1a")    # R10 += THEME_STRIDE
-    c.label("rd_th_ok")
 
     # 1) Fill 320x280 canvas using 14 strips of 320x20 (y = 0, 20, ..., 260)
     c.emit("6606")                          # R6 = y = 0
@@ -662,7 +450,7 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.emit(mov(7, SPRITE_BASE))
     c.emit(mov(1, THEME_ADDR), "5811 6101")
     c.jump(0x20, "mico_th_ok")
-    c.emit(mov(1, THEME_STRIDE), "4b17")    # R7 += THEME_STRIDE (Dark theme)
+    c.emit(mov(1, MENU_THEME_STRIDE), "4b17")    # R7 += MENU_THEME_STRIDE (Dark menu icon)
     c.label("mico_th_ok")
 
     # 1) Draw 106x55 icon at [R6] rect
@@ -869,7 +657,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         APP_ID,
         RES_VER,
         sprites,
-        theme_stride=THEME_STRIDE,
+        theme_stride=MENU_THEME_STRIDE,
         flags=hub.NOR_FLAG_RGB565_DIRECT,
     )
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "game_2048")

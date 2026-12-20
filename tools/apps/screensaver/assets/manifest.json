@@ -1,0 +1,62 @@
+{
+  "source": "52PLUSE113.dat",
+  "source_sha256": "6003a147bdc8fc95c595b34febfe57e8b36a5ea663e89ef9429e242f375060bc",
+  "slots": [
+    {
+      "theme": "light",
+      "slot": 0,
+      "file": "logo_light_slot0.png",
+      "width": 193,
+      "height": 21
+    },
+    {
+      "theme": "light",
+      "slot": 1,
+      "file": "logo_light_slot1.png",
+      "width": 221,
+      "height": 21
+    },
+    {
+      "theme": "light",
+      "slot": 2,
+      "file": "logo_light_slot2.png",
+      "width": 225,
+      "height": 21
+    },
+    {
+      "theme": "light",
+      "slot": 3,
+      "file": "logo_light_slot1.png",
+      "width": 221,
+      "height": 21
+    },
+    {
+      "theme": "dark",
+      "slot": 0,
+      "file": "logo_dark_slot0.png",
+      "width": 193,
+      "height": 21
+    },
+    {
+      "theme": "dark",
+      "slot": 1,
+      "file": "logo_dark_slot1.png",
+      "width": 221,
+      "height": 21
+    },
+    {
+      "theme": "dark",
+      "slot": 2,
+      "file": "logo_dark_slot2.png",
+      "width": 225,
+      "height": 21
+    },
+    {
+      "theme": "dark",
+      "slot": 3,
+      "file": "logo_dark_slot1.png",
+      "width": 221,
+      "height": 21
+    }
+  ]
+}

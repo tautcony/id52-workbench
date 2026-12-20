@@ -1,12 +1,23 @@
-"""Build the experimental ID-52E 1.27 Screen Saver ROM for emulator tests."""
+"""ID-52E 1.27 Screen Saver app (app_id=1).
 
+Loads its dual-theme logo PNGs directly from `tools/apps/screensaver/assets/`
+(with ZERO runtime dependency on `52PLUSE113.dat`). To re-extract PNGs from
+`52PLUSE113.dat`, run `python3 -m tools.apps.screensaver.extract_assets`.
+"""
+
+from __future__ import annotations
+
+import json
 import re
 from hashlib import sha256
 from pathlib import Path
-from struct import pack, pack_into, unpack_from
+from struct import pack, pack_into
+
+from PIL import Image
 
 from tools._id52 import dat
 from tools.analysis.paths import PROBES
+from tools.apps.screensaver.extract_assets import ASSETS_DIR, image_to_rgb565_be
 
 BASE = 0xFFE00000
 TABLE = 0x190000
@@ -187,33 +198,41 @@ def install(code, *, logos_table=LOGOS):
     code.finish()
 
 
-def load_plus():
-    """Import the PLUS theme tables without changing the source DAT or target flash."""
-    raw = Path("52PLUSE113.dat").read_bytes()
-    if sha256(raw).hexdigest() != "6003a147bdc8fc95c595b34febfe57e8b36a5ea663e89ef9429e242f375060bc":
-        raise ValueError("Expected unmodified 52PLUSE113.dat")
-    components, _ = dat.unpack(raw)
-    return components[0][1], components[3][1]
+def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[tuple[int, int, int]]]:
+    """Load deduplicated RGB565 Screen Saver logos from local PNG assets (no DAT needed)."""
+    manifest_path = assets_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(
+            f"Missing Screen Saver assets at {manifest_path}. "
+            "Run `python3 -m tools.apps.screensaver.extract_assets` to extract them."
+        )
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    blob = bytearray()
+    file_offsets: dict[str, int] = {}
+    entries: list[tuple[int, int, int]] = []
+    for slot in manifest["slots"]:
+        fname = str(slot["file"])
+        w, h = int(slot["width"]), int(slot["height"])
+        if fname not in file_offsets:
+            with Image.open(assets_dir / fname) as img:
+                if img.size != (w, h):
+                    raise ValueError(f"Logo {fname} size {img.size} != expected {(w, h)}")
+                pixels = image_to_rgb565_be(img)
+            file_offsets[fname] = len(blob)
+            blob.extend(pixels)
+        entries.append((w, h, file_offsets[fname]))
+    return bytes(blob), entries
 
 
-def install_logos(image, rom, flash):
-    assets = unpack_from(">I4xI4xI4xI4x", rom, 0x54330 - 0x8000)
-    cursor = LOGOS + 64
-    pointers = {}
-    for theme in range(2):
-        table = 0x44944 - 0x8000 + theme * 0xC04 + 1228
-        for slot, asset in enumerate(assets):
-            (index,) = unpack_from(">I", rom, table + 4 * asset)
-            w, h, addr = unpack_from(">HHI", flash, 0xD673C0 + (index - 42) * 8)
-            if addr not in pointers:
-                start = addr - 0x5000000
-                pixels = flash[start : start + 2 * w * h]
-                if not (0 < w < 320 and 0 < h < 280 and len(pixels) == 2 * w * h and cursor + len(pixels) <= 0x1A8000):
-                    raise ValueError("Invalid PLUS logo")
-                pointers[addr] = BASE + cursor
-                image[cursor : cursor + len(pixels)] = pixels
-                cursor += len(pixels)
-            pack_into(">HHI", image, LOGOS + (4 * theme + slot) * 8, w, h, pointers[addr])
+def install_logos(image, *, assets_dir: Path = ASSETS_DIR):
+    """Place local PNG logos directly into component1.bin @ 0x198000 (legacy standalone mode)."""
+    pixel_blob, entries = load_logos_from_assets(assets_dir)
+    pixel_start = LOGOS + 64
+    if pixel_start + len(pixel_blob) > 0x1A8000:
+        raise ValueError("Screen Saver logos overflow legacy comp1 area")
+    image[pixel_start : pixel_start + len(pixel_blob)] = pixel_blob
+    for idx, (w, h, rel_off) in enumerate(entries):
+        pack_into(">HHI", image, LOGOS + idx * 8, w, h, BASE + pixel_start + rel_off)
 
 
 def _apply_common(image, *, logos_table=LOGOS):
@@ -257,37 +276,14 @@ def _apply_common(image, *, logos_table=LOGOS):
     return dat.word_swap(rx)
 
 
-def build_logos_nor(rom, flash):
-    """Extract deduplicated PLUS Screen Saver RGB565 logos for component4 NOR storage."""
-    assets = unpack_from(">I4xI4xI4xI4x", rom, 0x54330 - 0x8000)
-    blob = bytearray()
-    rel_ptrs = {}
-    entries = []
-    for theme in range(2):
-        table = 0x44944 - 0x8000 + theme * 0xC04 + 1228
-        for asset in assets:
-            (index,) = unpack_from(">I", rom, table + 4 * asset)
-            w, h, addr = unpack_from(">HHI", flash, 0xD673C0 + (index - 42) * 8)
-            if addr not in rel_ptrs:
-                start = addr - 0x5000000
-                pixels = flash[start : start + 2 * w * h]
-                if not (0 < w < 320 and 0 < h < 280 and len(pixels) == 2 * w * h):
-                    raise ValueError("Invalid PLUS logo")
-                rel_ptrs[addr] = len(blob)
-                blob.extend(pixels)
-            entries.append((w, h, rel_ptrs[addr]))
-    return bytes(blob), entries
-
-
-def install_bundle(ctx, *, plus=None):
+def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     """Install Screen Saver via App Hub: 32 KiB comp1 (code+table) + 53 KiB comp4 NOR logos."""
     from tools.apps import app_hub as hub
 
     ctx.reserve_comp1(TABLE, 0x198000, "screensaver")
     ctx.reserve_ram(STATE, STATE + 16, "screensaver")
 
-    rom, flash = plus or load_plus()
-    pixel_blob, entries = build_logos_nor(rom, flash)
+    pixel_blob, entries = load_logos_from_assets(assets_dir)
     nor_blob = hub.pack_nor_resource(1, 1, pixel_blob, flags=hub.NOR_FLAG_RGB565_DIRECT)
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "screensaver")
     pixel_base = nor_va + hub.NOR_RES_HDR_SIZE
@@ -319,13 +315,13 @@ def install_bundle(ctx, *, plus=None):
     )
 
 
-def patch(original, *, plus=None):
+def patch(original, *, assets_dir: Path = ASSETS_DIR):
     if sha256(original).hexdigest() != ROM_HASH:
         raise ValueError("Expected factory 52E127 component1")
     image = bytearray(original)
     if image[TABLE:0x1A8000].strip(b"\xff"):
         raise ValueError("Injection area occupied")
-    install_logos(image, *(plus or load_plus()))
+    install_logos(image, assets_dir=assets_dir)
     image[0x51FF0:0x51FF4] = pack(">I", STATE + 16)
     return _apply_common(image, logos_table=LOGOS)
 

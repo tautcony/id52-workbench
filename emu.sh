@@ -9,7 +9,9 @@ if [ "${1-}" = --python ]; then
 fi
 
 case "${1-}" in
-    -h|--help) echo '用法: ./emu.sh [--python VERSION] [界面参数...]（默认 PyPy 3.11）' ;;
+    --*=*) ;;
+    *.[dD][aA][tT]) set -- --dat "$@" ;;
+    -h|--help) echo '用法: ./emu.sh [--python VERSION] [固件.dat] [界面参数...]（默认 PyPy 3.11）' ;;
 esac
 
 exec uv run --project "$root" --locked --isolated --python "$python" id52-emu "$@"
