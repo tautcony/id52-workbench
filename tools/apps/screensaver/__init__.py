@@ -75,37 +75,44 @@ class Code:
             self.image[pc + 1] = pack("b", self.labels[label] - pc)[0]
 
 
-def install(code, *, logos_table=LOGOS):
+def install(code, *, logos_table=LOGOS, profile=None):
+    if profile is None:
+        from tools.apps import fw_resolve
+
+        profile = fw_resolve.resolve_profile(dat.word_swap(code.image))
+    p = profile
+    ss_setting = p.settings_base + 6984
+
     # Reserve the first 16 bytes of the heap. Clear them with the timer init.
-    code.hook(0xA4BDB)
-    code.emit(mov(14, STATE), "e3e6 e7e601 e7e602 e7e603", mov(14, 0x4BA45))
-    code.emit(branch(code.pc, 0xA4BE1))
+    code.hook(p.ss_startup)
+    code.emit(mov(14, STATE), "e3e6 e7e601 e7e602 e7e603", p.ss_startup_op + pack("<I", p.ss_startup_ram))
+    code.emit(branch(code.pc, p.ss_startup + 6))
 
     # Backlight activity and the 200 ms counter each displace one MOV.L.
-    code.hook(0xFDCDA)
+    code.hook(p.ss_backlight)
     code.emit("6e12")
     code.call(0x197300)
-    code.emit("6f12", mov(14, 0x4F0B8))
-    code.emit(branch(code.pc, 0xFDCE0))
+    code.emit("6f12", mov(14, p.ss_backlight_ram))
+    code.emit(branch(code.pc, p.ss_backlight + 6))
 
-    code.hook(0xA59E0)
+    code.hook(p.ss_200ms)
     code.emit("6e15")
     code.call(0x197100)
-    code.emit("6f15", mov(1, 0x44FB6))
-    code.emit(branch(code.pc, 0xA59E6))
+    code.emit("6f15", mov(1, p.ss_200ms_ram))
+    code.emit(branch(code.pc, p.ss_200ms + 6))
 
     # Timer: reject invalid settings before indexing, suppress PTT and menus.
     code.pc = 0x197100
-    code.emit(mov(1, SETTING), "5812 6162")
+    code.emit(mov(1, ss_setting), "5812 6162")
     code.jump(0x25, "valid")
     code.emit("f81400")
     code.jump(0x2E, "reset")
     code.label("valid")
     code.emit("6102")
     code.jump(0x20, "reset")
-    code.emit(mov(1, 0x47665), "f417")
+    code.emit(mov(1, p.ram_ptt), "f417")
     code.jump(0x21, "reset")
-    code.emit(mov(1, 0x3D932), "5c13 6103")
+    code.emit(mov(1, p.ram_screen), "5c13 6103")
     code.jump(0x20, "enabled")
     code.label("reset")
     code.emit(branch(code.pc, 0x197300))
@@ -119,7 +126,7 @@ def install(code, *, logos_table=LOGOS):
     code.emit(mov(1, PENDING), "f81401")
     # Latch pending until the LCD is free, then count the first frame as due.
     code.label("pending")
-    code.emit(mov(1, 0x47991), "5813 6103")
+    code.emit(mov(1, p.ram_ss_busy), "5813 6103")
     code.jump(0x21, "done")
     code.emit(mov(1, PENDING), "f81400", mov(1, ACTIVE), "f81401", mov(1, SHIFT), "f81500", "7543fa")
     code.jump(0x2E, "update")
@@ -129,7 +136,7 @@ def install(code, *, logos_table=LOGOS):
     code.emit("d313 7553fa")
     code.jump(0x23, "done")
     code.emit("f81500", mov(1, SEED), "5812 6212 c312")
-    code.emit(branch(code.pc, 0x89B03))
+    code.emit(branch(code.pc, p.fn_89b03))
     code.label("done")
     code.emit("02")
 
@@ -137,13 +144,13 @@ def install(code, *, logos_table=LOGOS):
     code.emit(mov(1, IDLE), "6602 e312", mov(1, PENDING), "f81400", mov(1, ACTIVE), "5812 6102")
     code.jump(0x20, "return")
     code.emit("f81400")
-    code.emit(branch(code.pc, 0x89B03))
+    code.emit(branch(code.pc, p.fn_89b03))
     code.label("return")
     code.emit("02")
 
     # Include saver transitions in the LCD task's message equality check.
     code.pc = 0x197380
-    code.image[0x12B951:0x12B955] = branch(0x12B951, code.pc, 5)
+    code.image[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, code.pc, 5)
     code.emit(mov(14, ACTIVE), "58ef 59e504 475f")
     code.jump(0x21, "changed")
     code.emit("610f")
@@ -151,50 +158,50 @@ def install(code, *, logos_table=LOGOS):
     code.emit("59ef02 59e505 475f")
     code.jump(0x21, "changed")
     code.label("compare")
-    code.emit(branch(code.pc, 0x18BB06))
+    code.emit(branch(code.pc, p.ss_lcd_cmp_target))
     code.label("changed")
     code.emit("6611 02")
 
     # Restore all dirty regions on wake. While active, skip ordinary overlays.
     code.pc = 0x197400
-    code.hook(0x12B732)
+    code.hook(p.ss_lcd_draw)
     code.emit(mov(15, ACTIVE), "58ff 610f")
     code.jump(0x21, "render")
     code.emit(mov(1, STATE + 8), "5812 6102")
     code.jump(0x20, "normal")
     code.emit("f81400", mov(8, 0xFFFF), "ef81")
-    code.call(0x12D808)
+    code.call(p.fn_12d808)
     code.emit("5b7e")
     code.label("normal")
-    code.emit(mov(15, 0xFFE1B6AC))
-    code.emit(branch(code.pc, 0x12B738))
+    code.emit(mov(15, p.ss_lcd_draw_imm))
+    code.emit(branch(code.pc, p.ss_lcd_draw + 6))
     code.label("render")
     code.emit(mov(1, STATE + 8), "5812 6102")
     code.jump(0x20, "draw")
     code.emit(mov(2, SEED), "5822 591301 4723")
     code.jump(0x21, "draw")
-    code.emit(branch(code.pc, 0x12B91B))
+    code.emit(branch(code.pc, p.fn_12b91b))
     code.label("draw")
     code.emit("f81401", mov(2, SEED), "5822 c71201", mov(1, 0xFFFF))
-    code.call(0x12D808)
-    code.emit(mov(1, 0x22), mov(2, 0xFFE159A8))
-    code.call(0x111CB9)
-    # Same model lookup as 0xFFE8A87D. Clamp invalid high nibbles to slot zero.
-    code.emit(mov(15, MODEL), "58fe 684e 617e")
+    code.call(p.fn_12d808)
+    code.emit(mov(1, 0x22), mov(2, p.data_159a8))
+    code.call(p.fn_111cb9)
+    # Same model lookup as stock firmware. Clamp invalid high nibbles to slot zero.
+    code.emit(mov(15, p.model_ram), "58fe 684e 617e")
     code.jump(0x25, "model")
     code.emit("660e")
     code.label("model")
-    code.emit("6c2e", mov(15, 0xFFE24CD4), "4bef ecfe", mov(5, 0xFFE03241), "fec5ee")
+    code.emit("6c2e", mov(15, p.data_24cd4), "4bef ecfe", mov(5, p.data_03241), "fec5ee")
     # R4 = &logos[theme][model], R5 holds the LCG state.
-    code.emit(mov(4, THEME), "5844 6c54 6c3e 4be4", mov(15, BASE + logos_table), "4bf4")
+    code.emit(mov(4, p.theme_ram), "5844 6c54 6c3e 4be4", mov(15, BASE + logos_table), "4bf4")
     code.emit(mov(5, SEED), "5855 6040")
     for size, load, store in [(320, "5c42", "d301"), (280, "5d4201", "9009")]:
         code.emit("74156d4ec641 72553930 ef51 6901 7621ff7f", mov(14, size), load, "432e ef1f fc23ef 4fef 43f1", store)
     # Native RGB565 blitter takes height, width, Point*, pixels.
     code.emit("5d4101 5c42 ef03 a84c")
-    code.call(0x11023D)
+    code.call(p.fn_11023d)
     code.emit("6240")
-    code.emit(branch(code.pc, 0x12B91B))
+    code.emit(branch(code.pc, p.fn_12b91b))
     code.finish()
 
 
@@ -235,23 +242,33 @@ def install_logos(image, *, assets_dir: Path = ASSETS_DIR):
         pack_into(">HHI", image, LOGOS + idx * 8, w, h, BASE + pixel_start + rel_off)
 
 
-def _apply_common(image, *, logos_table=LOGOS):
+def _apply_common(image, *, logos_table=LOGOS, profile=None):
     """Relocate settings table, append Screen Saver item, and emit RX hooks."""
-    # Index 311 clones Dim Timer, using the setting pointer as the record base.
-    image[TABLE : TABLE + 311 * 68] = image[0x2AF58:0x301F4]
-    row = bytearray(image[0x2E07C:0x2E0C0])
+    if profile is None:
+        from tools.apps import fw_resolve
+
+        profile = fw_resolve.resolve_profile(image)
+    p = profile
+    tbl_size = p.settings_count * 68
+    ss_idx = p.settings_count
+    ss_setting = p.settings_base + 6984
+
+    # Append Screen Saver cloning Dim Timer, using the setting pointer as the record base.
+    image[TABLE : TABLE + tbl_size] = image[p.settings_tbl : p.settings_tbl + tbl_size]
+    row = bytearray(image[p.dim_timer_off : p.dim_timer_off + 68])
     for offset, value in [
-        (0, SETTING),
+        (0, ss_setting),
         (16, 6 << 24),
         (44, BASE + MENU + 80),
         (56, BASE + MENU + 80),
         (64, BASE + OPTIONS),
     ]:
         pack_into(">I", row, offset, value)
-    image[TABLE + 311 * 68 : TABLE + 312 * 68] = row
-    image[MENU : MENU + 75] = image[0x26DC:0x26EE] + pack(">BH", 2, 311) + image[0x26EE:0x2724]
+    image[TABLE + ss_idx * 68 : TABLE + (ss_idx + 1) * 68] = row
+    m_off = p.menu_ss_items
+    image[MENU : MENU + 75] = image[m_off : m_off + 18] + pack(">BH", 2, ss_idx) + image[m_off + 18 : m_off + 72]
     image[MENU + 80 : MENU + 93] = b"Screen Saver\0"
-    pack_into(">B3xI", image, 0x200D4, 25, BASE + MENU)
+    pack_into(">B3xI", image, p.menu_tbl + p.menu_ss_idx * 12, 25, BASE + MENU)
     minutes = (0, 1, 2, 5, 15, 30, 60)
     pos = OPTIONS + 56
     for i, minute in enumerate(minutes):
@@ -263,16 +280,16 @@ def _apply_common(image, *, logos_table=LOGOS):
         pack_into(">I", image, TICKS + 4 * i, minute * 300)
     rx = bytearray(dat.word_swap(image))
     # Redirect only MOV.L immediates in the executable area.
-    old_base = pack("<I", 0xFFE2AF58)
+    old_base = pack("<I", BASE + p.settings_tbl)
     sites = list(re.finditer(re.escape(old_base), rx[:TABLE]))
-    if len(sites) != 56:
-        raise ValueError("Unexpected descriptor reference count")
+    if len(sites) != p.settings_refs:
+        raise ValueError(f"Unexpected descriptor reference count: {len(sites)} != {p.settings_refs}")
     for match in sites:
         pc = match.start()
         if rx[pc - 2] != 0xFB or rx[pc - 1] & 15 != 2:
             raise ValueError(f"Unexpected descriptor reference at {pc:#x}")
         pack_into("<I", rx, pc, BASE + TABLE)
-    install(Code(rx, 0x197000), logos_table=logos_table)
+    install(Code(rx, 0x197000), logos_table=logos_table, profile=p)
     return dat.word_swap(rx)
 
 
@@ -280,6 +297,7 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     """Install Screen Saver via App Hub: 32 KiB comp1 (code+table) + 53 KiB comp4 NOR logos."""
     from tools.apps import app_hub as hub
 
+    p = ctx.profile
     ctx.reserve_comp1(TABLE, 0x198000, "screensaver")
     ctx.reserve_ram(STATE, STATE + 16, "screensaver")
 
@@ -291,9 +309,9 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     for idx, (w, h, rel_off) in enumerate(entries):
         pack_into(">HHI", ctx.comp1, LOGOS_NOR_TABLE + idx * 8, w, h, pixel_base + rel_off)
 
-    ctx.comp1[:] = _apply_common(ctx.comp1, logos_table=LOGOS_NOR_TABLE)
+    ctx.comp1[:] = _apply_common(ctx.comp1, logos_table=LOGOS_NOR_TABLE, profile=p)
     ctx.settings_table_relocated = True
-    ctx.next_setting_idx = 312
+    ctx.next_setting_idx = p.settings_count + 1
     # Register generic hook-chain targets for downstream apps
     ctx.startup_next = 0x197000
     ctx.lcd_cmp_next = 0x197380
