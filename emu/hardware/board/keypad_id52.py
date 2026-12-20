@@ -25,12 +25,24 @@ SIDE_KEYS: dict[str, int] = {
     "PWR": PIN_PWR_SW,  # S13 [PWR]
 }
 
+# 16-bit IC37 (bits 8..15) / IC38 (bits 0..7) SN74HC595BRWN latch outputs.
 # Active-LOW latch bits 4..1 select rows KS0..KS3, respectively.
-TXLED_BIT = 1 << 6  # IC38 QG
-KS0_BIT = 1 << 4
-KS1_BIT = 1 << 3
-KS2_BIT = 1 << 2
-KS3_BIT = 1 << 1
+I2S_SEL_BIT = 1 << 0      # IC38 QA
+KS3_BIT = 1 << 1          # IC38 QB
+KS2_BIT = 1 << 2          # IC38 QC
+KS1_BIT = 1 << 3          # IC38 QD
+KS0_BIT = 1 << 4          # IC38 QE
+PFMC_BIT = 1 << 5         # IC38 QF
+TXLED_BIT = 1 << 6        # IC38 QG
+CODEC_RESET_BIT = 1 << 7  # IC38 QH (active-low reset)
+BERC_BIT = 1 << 8         # IC37 QA
+MGAIN1_BIT = 1 << 9       # IC37 QB
+MGAIN2_BIT = 1 << 10      # IC37 QC
+BTMICSW_BIT = 1 << 11     # IC37 QD (BT mic switch)
+MICSW_BIT = 1 << 12       # IC37 QE (mic analog switch)
+MGAIN3_BIT = 1 << 13      # IC37 QF
+INTMIC_BIT = 1 << 14      # IC37 QG (internal MEMS mic power)
+DCSFT_BIT = 1 << 15       # IC37 QH
 
 # Front-panel matrix keys (S1..S11, SKRBAAE010) -> (row bit, column bit).
 MATRIX_KEYS: dict[str, tuple[int, int]] = {
@@ -71,6 +83,21 @@ class KeypadMatrix(KeypadDevice):
 
     def tx_led_on(self) -> bool:
         return bool(self._latched_rows & TXLED_BIT)
+
+    def audio_switches(self) -> dict[str, int | bool]:
+        """Decode IC37/IC38 audio routing and mic gain bits from the latched shift register."""
+        sr = self._latched_rows
+        return {
+            "raw": sr,
+            "i2s_sel": bool(sr & I2S_SEL_BIT),
+            "codec_reset_n": bool(sr & CODEC_RESET_BIT),
+            "micsw": bool(sr & MICSW_BIT),
+            "btmicsw": bool(sr & BTMICSW_BIT),
+            "intmic": bool(sr & INTMIC_BIT),
+            "mgain1": bool(sr & MGAIN1_BIT),
+            "mgain2": bool(sr & MGAIN2_BIT),
+            "mgain3": bool(sr & MGAIN3_BIT),
+        }
 
     def active_columns(self, row_mask: int | None = None) -> int:
         """Return 8-bit active-LOW column byte for Sub-CPU status payload[50]."""
@@ -113,6 +140,7 @@ class KeypadMatrix(KeypadDevice):
         if self._subcpu is not None:
             self._subcpu.key_columns = self.active_columns()
             self._subcpu.ptt_pressed = "PTT" in self.pressed_keys
+            self._subcpu.mic_ptt_pressed = ("MIC_PTT" in self.pressed_keys) or self.external_mic_ptt
 
     def snapshot(self) -> dict[str, object]:
         return {

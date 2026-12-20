@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import struct
 import zipfile
 from collections import deque
 from datetime import datetime, timezone
@@ -303,6 +304,9 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
         },
         "gps": None if session.gps is None else session.gps.snapshot(),
         "bluetooth": None if session.bluetooth is None else session.bluetooth.snapshot(),
+        "usb": None if getattr(session, "usb", None) is None else session.usb.snapshot(),
+        "codec": None if getattr(session, "codec", None) is None else session.codec.snapshot(),
+        "accessory": None if getattr(session, "accessory", None) is None else session.accessory.snapshot(),
         "rf": dict(
             session.rf.state(), changed_ticks=session.rf.changed.copy(), scan_steps=session.rf.steps.copy(),
             pll=session.rf.pll.snapshot() if session.rf.pll else None,
@@ -317,6 +321,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "connected": bool(subcpu.connected),
             "encoders": [int(x) for x in subcpu.encoders],
             "key_columns": int(subcpu.key_columns),
+            "mic_ptt_pressed": bool(subcpu.mic_ptt_pressed),
             "tx_frames": int(subcpu.tx_frames),
             "rx_frames": int(subcpu.rx_frames),
             "last_tx_frame": _bytes_to_hex(subcpu.last_tx_frame),
@@ -416,6 +421,14 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "frames_consumed": int(audio.frames_consumed),
             "frames_dropped": int(audio.frames_dropped),
             "fraction": int(audio._fraction),
+            "mic_pcm": b"".join(struct.pack("<hh", *pair) for pair in audio._rx_samples).hex(),
+            "dsp_pcm": b"".join(struct.pack("<h", sample) for sample in audio._dsp_samples).hex(),
+            "dsp_frames_consumed": audio.dsp_frames_consumed,
+            "rx_frames_produced": int(audio.rx_frames_produced),
+            "rx_mic_frames_consumed": int(audio.rx_mic_frames_consumed),
+            "rx_frames_dropped": int(audio.rx_frames_dropped),
+            "rx_fraction": int(audio._rx_fraction),
+            "apply_codec_gain": bool(audio.apply_codec_gain),
             "ssi_cr": int(audio._ssi_cr),
             "ssi_sr": int(audio._ssi_sr),
             "ssi_fcr": int(audio._ssi_fcr),
@@ -800,6 +813,15 @@ def apply_snapshot(
         session.gps.restore(manifest["gps"])
     if manifest.get("bluetooth") is not None and session.bluetooth is not None:
         session.bluetooth.restore(manifest["bluetooth"])
+    if manifest.get("usb") is None:
+        session.usb.reset()
+    else:
+        session.usb.restore(manifest["usb"])
+    if manifest.get("codec") is None:
+        session.codec.restore(type(session.codec)().snapshot())
+    else:
+        session.codec.restore(manifest["codec"])
+    session.accessory.restore(manifest.get("accessory") or {})
 
     # Apply SubCpuDevice.
     subcpu = session.subcpu
@@ -807,6 +829,7 @@ def apply_snapshot(
         subcpu.connected = bool(sub_d["connected"])
         subcpu.encoders = [int(x) for x in sub_d["encoders"]]
         subcpu.key_columns = int(sub_d["key_columns"])
+        subcpu.mic_ptt_pressed = bool(sub_d.get("mic_ptt_pressed", False))
         subcpu.tx_frames = int(sub_d["tx_frames"])
         subcpu.rx_frames = int(sub_d["rx_frames"])
         subcpu.last_tx_frame = _hex_to_bytes(sub_d["last_tx_frame"], name="subcpu.last_tx_frame")
@@ -836,6 +859,7 @@ def apply_snapshot(
         keypad.restore(kp_d)
         if subcpu is not None:
             subcpu.ptt_pressed = "PTT" in keypad.pressed_keys
+            subcpu.mic_ptt_pressed = ("MIC_PTT" in keypad.pressed_keys) or keypad.external_mic_ptt
 
     # Apply Eeprom24xxDevice.
     eeprom_dev = session.eeprom_dev
@@ -923,6 +947,16 @@ def apply_snapshot(
     audio.frames_consumed = int(aud_d["frames_consumed"])
     audio.frames_dropped = int(aud_d["frames_dropped"])
     audio._fraction = int(aud_d["fraction"])
+    audio.rx_frames_produced = int(aud_d.get("rx_frames_produced", 0))
+    audio.rx_mic_frames_consumed = int(aud_d.get("rx_mic_frames_consumed", 0))
+    audio.rx_frames_dropped = int(aud_d.get("rx_frames_dropped", 0))
+    audio._rx_fraction = int(aud_d.get("rx_fraction", 0))
+    audio.apply_codec_gain = bool(aud_d.get("apply_codec_gain", True))
+    audio._rx_samples.clear()
+    audio.push_mic_pcm(bytes.fromhex(aud_d.get("mic_pcm", "")), channels=2)
+    audio.clear_dsp_samples()
+    audio.push_dsp_samples([v for v, in struct.iter_unpack("<h", bytes.fromhex(aud_d.get("dsp_pcm", "")))])
+    audio.dsp_frames_consumed = int(aud_d.get("dsp_frames_consumed", 0))
     audio._pending = bytearray(audio_pending)
     audio._ssi_cr = int(aud_d["ssi_cr"])
     audio._ssi_sr = int(aud_d["ssi_sr"])

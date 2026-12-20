@@ -85,6 +85,143 @@ class DspSerialTests(unittest.TestCase):
         self.assertEqual(self.mem.read_u8(GPIO_BASE + 0x43) & 0x10, 0x10)
         self.assertEqual(self.transfer(), self.dsp._boot_frame[5])
 
+    def send_frame(self, command, payload=b""):
+        frame = bytes((len(payload) + 2, command)) + payload + b"\xff"
+        for b in frame:
+            self.mem.write_u8(GPIO_BASE + 0x22, 0)
+            self.mem.write_u8(SCI1_BASE + 3, b)
+            _ = self.mem.read_u8(SCI1_BASE + 5)
+            self.mem.write_u8(GPIO_BASE + 0x22, 0x20)
+
+    def read_frame(self):
+        self.assertEqual(self.mem.read_u8(GPIO_BASE + 0x43) & 0x10, 0x10)
+        self.mem.write_u8(GPIO_BASE + 0x22, 0)
+        first = self.transfer()
+        self.mem.write_u8(GPIO_BASE + 0x22, 0x20)
+        out = bytearray((first,))
+        while len(out) < first + 1:
+            self.mem.write_u8(GPIO_BASE + 0x22, 0)
+            out.append(self.transfer())
+            self.mem.write_u8(GPIO_BASE + 0x22, 0x20)
+        return bytes(out)
+
+    def drain_boot(self):
+        self.mem.write_u8(SCI1_BASE + 2, 0x70)
+        return self.read_frame()
+
+    def test_id52_protocol_request_responses(self):
+        from emu.hardware.board.dsp_id52 import ID52_PROTOCOL_RESPONSES
+
+        self.drain_boot()
+        for req_cmd, (resp_cmd, resp_len) in ID52_PROTOCOL_RESPONSES.items():
+            self.send_frame(req_cmd, b"\x00\x00")
+            frame = self.read_frame()
+            self.assertEqual(frame[0], resp_len + 2)
+            self.assertEqual(frame[1], resp_cmd)
+            self.assertEqual(len(frame), resp_len + 3)
+            self.assertEqual(frame[-1], 0xFF)
+        diag = self.dsp.diagnostics()
+        self.assertEqual(diag["protocol"], "id52-sci1")
+        self.assertEqual(diag["requests"], len(ID52_PROTOCOL_RESPONSES))
+        self.assertEqual(diag["responses"], len(ID52_PROTOCOL_RESPONSES))
+
+    def test_id52_dv_rx_header_slow_data_and_ambe_audio(self):
+        from emu.hardware.board.audio import AudioSink
+        from emu.hardware.board.dsp_id52 import (
+            ID52_DV_HEADER_CMD,
+            ID52_DV_SLOW_DATA_CMD,
+            ID52_STATUS_BAND_A_DV,
+            ID52_STATUS_CMD,
+            dstar_crc16,
+        )
+
+        audio = AudioSink(MemoryBus(b""))
+        self.dsp.attach_audio(audio)
+        self.drain_boot()
+
+        # Standard 9-byte D-STAR AMBE silence frame (0x9E 0x8D 0x32 0x88 0x26 0x1A 0x3F 0x61 0xE8)
+        dstar_silence = bytes.fromhex("9e8d3288261a3f61e8")
+        self.dsp.inject_dv_call(
+            band=0,
+            my="JA1ABC",
+            my_ext="52",
+            ur="CQCQCQ",
+            rpt1="JP1YJQ C",
+            rpt2="JP1YJQ G",
+            message="HELLO ID52",
+            ambe_frames=[dstar_silence, dstar_silence],
+            duration_ms=100,
+        )
+
+        # Frame 1: 0x02 status with Band A DV bit set
+        st = self.read_frame()
+        self.assertEqual(st, bytes((4, ID52_STATUS_CMD, ID52_STATUS_BAND_A_DV, 0x00, 0xFF)))
+
+        # Frame 2: 0x04 DV RX header (42B payload)
+        hdr = self.read_frame()
+        self.assertEqual(hdr[0], 44)
+        self.assertEqual(hdr[1], ID52_DV_HEADER_CMD)
+        payload = hdr[2:-1]
+        self.assertEqual(len(payload), 42)
+        self.assertEqual(payload[3:11], b"JP1YJQ G")
+        self.assertEqual(payload[11:19], b"JP1YJQ C")
+        self.assertEqual(payload[19:27], b"CQCQCQ  ")
+        self.assertEqual(payload[27:35], b"JA1ABC  ")
+        self.assertEqual(payload[35:39], b"52  ")
+        self.assertEqual(int.from_bytes(payload[39:41], "big"), dstar_crc16(payload[:39]))
+        self.assertEqual(payload[41], 0x00)
+
+        # Frames 3..6: 4 x 7B slow-data message chunks
+        sd_chunks = [self.read_frame() for _ in range(4)]
+        for idx, chunk in enumerate(sd_chunks):
+            self.assertEqual(chunk[1], ID52_DV_SLOW_DATA_CMD)
+            self.assertEqual(len(chunk[2:-1]), 7)
+            self.assertEqual(chunk[2], 0x40 | idx)
+            self.assertEqual(chunk[8], 0x00)
+        assembled = b"".join(c[3:8] for c in sd_chunks).decode("ascii").rstrip()
+        self.assertEqual(assembled, "HELLO ID52")
+
+        # Tick to decode both 20 ms AMBE frames and expire the 100 ms carrier
+        self.dsp.tick(1)
+        self.assertEqual(self.dsp.diagnostics()["dv_voice_frames_rx"], 1)
+        audio.tick(20)
+        self.assertEqual(audio.dsp_frames_consumed, 160)
+        self.assertEqual(len(audio.take()), 160 * 4)
+        self.dsp.tick(20)
+        self.assertEqual(self.dsp.diagnostics()["dv_voice_frames_rx"], 2)
+        self.dsp.tick(80)
+        self.assertFalse(self.dsp.diagnostics()["dv_rx_active"][0])
+        # Carrier end should enqueue cleared status frame
+        end_st = self.read_frame()
+        self.assertEqual(end_st, bytes((4, ID52_STATUS_CMD, 0x00, 0x00, 0xFF)))
+
+    def test_voice_stops_at_carrier_boundary(self):
+        self.dsp.inject_dv_call(ambe_frames=["9e8d3288261a3f61e8"] * 3, duration_ms=20)
+        self.dsp.tick(60)
+        self.assertEqual(self.dsp.diagnostics()["dv_voice_frames_rx"], 1)
+        self.assertEqual(self.dsp.diagnostics()["dv_voice_queued"], 0)
+
+    def test_id52_dv_tx_header_capture_and_snapshot(self):
+        self.drain_boot()
+        tx_hdr = (
+            b"\x00\x00\x00"
+            + b"DIRECT  "
+            + b"DIRECT  "
+            + b"CQCQCQ  "
+            + b"BG1XYZ  "
+            + b"ID52"
+        )
+        self.send_frame(0x03, tx_hdr)
+        diag = self.dsp.diagnostics()
+        self.assertEqual(diag["dv_tx_header"]["my"], "BG1XYZ")
+        self.assertEqual(diag["dv_tx_header"]["my_ext"], "ID52")
+
+        snap = self.dsp.snapshot()
+        self.dsp.reset()
+        self.assertIsNone(self.dsp.diagnostics()["dv_tx_header"])
+        self.dsp.restore(snap)
+        self.assertEqual(self.dsp.diagnostics()["dv_tx_header"]["my"], "BG1XYZ")
+
 
 class DspProtocolTests(unittest.TestCase):
     def setUp(self):

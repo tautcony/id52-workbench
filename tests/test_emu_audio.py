@@ -161,6 +161,101 @@ class AudioSinkTests(unittest.TestCase):
         timers.sync()
         self.assertTrue(icu.is_pending(29))
 
+    def configure_rx(self, *, destination: int = 0x7F000, count: int = 0) -> None:
+        # SSICR: keep firmware format bits and enable reception (REN=bit 0).
+        self.mem.write_u32(SSI_BASE, 0x9C2B1)
+        self.mem.write_u32(0x82140 + 0x00, 0x8A51C)   # DMAC5 DMSAR = SSIFRDR
+        self.mem.write_u32(0x82140 + 0x04, destination)
+        self.mem.write_u32(0x82140 + 0x08, count)     # 0 = free-running
+        self.mem.write_u16(0x82140 + 0x10, 0x2201)    # 32-bit transfer
+        self.mem.write_u16(0x82140 + 0x14, 0x008C)    # dest increment, 4 KiB repeat
+        self.mem.write_u8(0x82140 + 0x1C, 1)          # DMAC5 DMCNT.DTE = 1
+
+    def test_ssi_rx_dmac5_captures_mic_samples_and_wraps_4k_ring(self) -> None:
+        self.configure_rx(destination=0x7FFF8)
+        injected = [(1000 + i * 100, -1000 - i * 100) for i in range(8)]
+        self.sink.push_mic_samples(injected, stereo=True)
+
+        # RX runs independently even when TX/beep/DSP are completely idle.
+        self.sink.tick()
+
+        self.assertEqual(self.sink.rx_frames_produced, 8)
+        self.assertEqual(self.sink.rx_mic_frames_consumed, 8)
+        self.assertEqual(self.mem.read_u32(0x82140 + 0x04), 0x7F018)
+        self.assertEqual(self.mem.read_u32(0x7FFF8), ((1000 & 0xFFFF) << 16) | (-1000 & 0xFFFF))
+        self.assertEqual(self.mem.read_u32(0x7FFFC), ((1100 & 0xFFFF) << 16) | (-1100 & 0xFFFF))
+        self.assertEqual(self.mem.read_u32(0x7F000), ((1200 & 0xFFFF) << 16) | (-1200 & 0xFFFF))
+        self.assertEqual(self.sink.take(), b"")
+
+    def test_cpu_reads_rx_without_dma_and_detects_underflow(self):
+        self.mem.write_u32(SSI_BASE, 0x9C2B1)
+        self.sink.push_mic_samples([(123, -456)] * 8, stereo=True)
+        self.sink.tick()
+        self.assertTrue(self.mem.read_u32(SSI_BASE + 0x14) & 1)
+        self.assertEqual(self.mem.read_u32(SSI_BASE + 0x1C), (123 << 16) | (-456 & 0xFFFF))
+        self.assertFalse(self.mem.read_u32(SSI_BASE + 0x14) & 1)
+        self.mem.read_u32(SSI_BASE + 0x1C)
+        self.assertTrue(self.mem.read_u32(SSI_BASE + 4) & (1 << 27))
+
+    def test_unrelated_dma_source_does_not_overwrite_ram(self):
+        self.configure_rx()
+        self.mem.write_u32(0x82140, 0x1234)
+        self.mem.write_u32(0x7F000, 123)
+        self.sink.tick()
+        self.assertEqual(self.mem.read_u32(0x7F000), 123)
+
+    def test_ssi_rx_overflow_sets_roirq_and_ren_reenable_clears_it(self) -> None:
+        self.mem.write_u32(SSI_BASE, 0x9C2B1)  # REN=1, DMAC5 disabled
+        self.sink.tick()
+        self.assertTrue(self.mem.read_u32(0x8A504) & (1 << 26))
+
+        self.mem.write_u32(SSI_BASE, 0x9C2B0)
+        self.mem.write_u32(SSI_BASE, 0x9C2B1)
+        self.assertFalse(self.mem.read_u32(0x8A504) & (1 << 26))
+
+    def test_ssi_rx_and_tx_respect_codec_adc_and_dac_gain(self) -> None:
+        from emu.hardware.board.codec import (
+            REG_DAC_POWER,
+            REG_LEFT_ADC_PGA,
+            REG_LEFT_DAC_VOL,
+            REG_LINE1L_LEFT_ADC,
+            REG_LINE1R_RIGHT_ADC,
+            REG_RIGHT_ADC_PGA,
+            REG_RIGHT_DAC_VOL,
+            Tlv320Aic3105,
+        )
+
+        codec = Tlv320Aic3105()
+        codec.write_reg(0, REG_DAC_POWER, 0xC0)
+        codec.write_reg(0, REG_LEFT_DAC_VOL, 0x0C)   # -6.0 dB (~0.501x)
+        codec.write_reg(0, REG_RIGHT_DAC_VOL, 0x80)  # muted
+        codec.write_reg(0, REG_LINE1L_LEFT_ADC, 0x24)
+        codec.write_reg(0, REG_LINE1R_RIGHT_ADC, 0x24)
+        codec.write_reg(0, REG_LEFT_ADC_PGA, 0x0C)   # +6.0 dB (~1.995x)
+        codec.write_reg(0, REG_RIGHT_ADC_PGA, 0x80)  # muted
+        codec.i2c_writes = 7
+        self.sink.attach_codec(codec)
+
+        # Verify RX ADC gain/mute linkage.
+        self.configure_rx(destination=0x7F000)
+        self.sink.push_mic_samples([1000] * 8)
+        self.sink.tick()
+        word = self.mem.read_u32(0x7F000)
+        left_rx = (word >> 16) & 0xFFFF
+        right_rx = word & 0xFFFF
+        self.assertAlmostEqual(left_rx, 1995, delta=3)
+        self.assertEqual(right_rx, 0)
+
+        # Verify TX DAC attenuation/mute linkage.
+        self.configure_tx(source=0x7E000)
+        for i in range(8):
+            self.mem.write_u32(0x7E000 + i * 4, (2000 << 16) | 2000)
+        self.sink.tick()
+        pcm = self.sink.take()
+        left_tx, right_tx = struct.unpack_from("<hh", pcm, 0)
+        self.assertAlmostEqual(left_tx, 1002, delta=3)
+        self.assertEqual(right_tx, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

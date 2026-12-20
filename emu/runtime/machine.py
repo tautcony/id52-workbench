@@ -18,8 +18,10 @@ from emu.core.cpu import RxCpu, RxTrap
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus, MemoryErrorTrap
 from emu.core.storage import PARTS, Mounts
+from emu.hardware.board.accessory import SpMicJack
 from emu.hardware.board.audio import AUDIO_CHANNELS, AudioSink
 from emu.hardware.board.bluetooth import SUBCPU_BT_CTRL_OFFSET, BluetoothSerial
+from emu.hardware.board.codec import Tlv320Aic3105
 from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES
@@ -33,6 +35,7 @@ from emu.hardware.onchip.gpio import PORT3, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
+from emu.hardware.onchip.usb import UsbController
 from emu.hardware.onchip.timers import TimerUnit
 from emu.runtime.display_text import DisplayText
 from emu.runtime.models import BoardModel, resolve_model
@@ -258,6 +261,8 @@ class EmuMachine:
             sd_card.writes = previous_sd.card.writes
         self.sdhi = SdhiController(sd_card)
         self.sdhi.install(self.mem, self.icu)
+        self.usb = UsbController()
+        self.usb.install(self.mem, self.icu, self.gpio)
 
         previous_power = getattr(self, "power", None)
         if self.model.has_subcpu:
@@ -297,10 +302,19 @@ class EmuMachine:
             gpio=self.gpio,
         )
 
-        # SSI + DMAC4 feed the firmware's speech/beep PCM ring to the speaker
-        # path.  AudioSink advances the DMA source pointer at the SSI frame
-        # rate, captures 16-bit stereo PCM, and reports transmit underflow.
-        self.audio = AudioSink(self.mem, timers=self.timers, icu=self.icu)
+        # IC25 (TI TLV320AIC3105) I2C audio codec on PORT8.0 (SCL) / PORT8.2 (SDA).
+        self.codec = Tlv320Aic3105()
+        self.codec.install(self.gpio)
+
+        # External SP/MIC jacks (J301 3.5 mm SP / J302 2.5 mm MIC) and MIC_PTT.
+        self.accessory = SpMicJack()
+        self.accessory.install(self.gpio, subcpu=self.subcpu, keypad=self.keypad)
+
+        # SSI + DMAC4 (TX) and DMAC5 (RX) connect the firmware's PCM rings to
+        # the speaker/microphone path, linked with IC25 hardware gain/mute.
+        self.audio = AudioSink(
+            self.mem, timers=self.timers, icu=self.icu, codec=self.codec, accessory=self.accessory
+        )
         if hasattr(self.dsp, "attach_audio"):
             self.dsp.attach_audio(self.audio)
 
@@ -591,6 +605,7 @@ class EmuMachine:
             self.rtc.advance(self.ticks)
             if not self._deep_standby:
                 self.sdhi.tick()
+                self.usb.tick()
                 if self.gps is not None:
                     self.gps.tick()
                 if self.bluetooth is not None:
@@ -715,7 +730,7 @@ class EmuMachine:
             t0 = time.perf_counter()
             if kind == "reset":
                 self._reset()
-            elif kind in ("power", "gpio", "rtc", "rf", "adc", "gps", "bluetooth"):
+            elif kind in ("power", "gpio", "rtc", "rf", "adc", "gps", "bluetooth", "dsp", "usb", "audio", "accessory"):
                 monitor.configure(self, payload)
                 self.seq += 1
             elif kind == "tick":
@@ -774,6 +789,10 @@ class EmuMachine:
             snapshot["dsp"] = self.dsp.diagnostics()
             snapshot["gps"] = None if self.gps is None else self.gps.diagnostics()
             snapshot["bluetooth"] = None if self.bluetooth is None else self.bluetooth.diagnostics()
+            snapshot["usb"] = self.usb.diagnostics()
+            snapshot["codec"] = self.codec.diagnostics()
+            snapshot["accessory"] = self.accessory.diagnostics()
+            snapshot["audio"] = self.audio.diagnostics()
             return snapshot
 
     def state_dict(self) -> dict[str, Any]:
@@ -824,5 +843,11 @@ class EmuMachine:
                 "audio_frames": self.audio.frames_consumed,
                 "audio_pending": self.audio.pending_bytes,
                 "audio_dropped": self.audio.frames_dropped,
+                "audio_rx_frames": self.audio.rx_frames_produced,
+                "audio_rx_pending": self.audio.rx_pending_frames,
                 "audio_beeps": self.audio.beeps_played,
+                "sp_plugged": self.accessory.sp_plugged,
+                "mic_plugged": self.accessory.mic_plugged,
+                "speaker_route": self.accessory.speaker_route,
+                "mic_route": self.accessory.mic_route,
             }

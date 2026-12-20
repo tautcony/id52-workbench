@@ -61,6 +61,40 @@ def configure(session, payload):
         if not fields or fields.keys() - allowed:
             raise ValueError("无效蓝牙参数")
         session.bluetooth.configure(**fields)
+    elif kind == "dsp":
+        if not hasattr(session.dsp, "configure"):
+            raise ValueError(f"{session.model.name} DSP 不支持运行时配置")
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {
+            "action", "band", "my", "my_ext", "ur", "rpt1", "rpt2",
+            "flags", "message", "ambe_frames", "duration_ms", "crc_error",
+        }
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效 DSP 参数")
+        session.dsp.configure(**fields)
+    elif kind == "usb":
+        if getattr(session, "usb", None) is None:
+            raise ValueError(f"{session.model.name} 无 USB 设备")
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {"connected", "bus_reset", "civ", "bulk_out", "pipe", "epnum"}
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效 USB 参数")
+        session.usb.configure(**fields)
+    elif kind == "audio":
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {
+            "action", "frequency_hz", "duration_ms", "amplitude",
+            "pcm_hex", "pcm_base64", "samples", "channels", "apply_codec_gain",
+        }
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效音频参数")
+        session.audio.configure(**fields)
+    elif kind == "accessory":
+        fields = {k: v for k, v in payload.items() if k not in ("type", "id")}
+        allowed = {"preset", "sp_plugged", "mic_plugged", "mic_ptt"}
+        if not fields or fields.keys() - allowed:
+            raise ValueError("无效外接附件参数")
+        session.accessory.configure(**fields, notify=session.ticks > 0)
     else:
         raise ValueError("未知硬件输入")
 
@@ -144,6 +178,11 @@ def telemetry(session, frame=None):
         },
         "gps": None if session.gps is None else session.gps.diagnostics(),
         "bluetooth": None if session.bluetooth is None else session.bluetooth.diagnostics(),
+        "dsp": dsp_info,
+        "usb": None if getattr(session, "usb", None) is None else session.usb.diagnostics(),
+        "codec": None if getattr(session, "codec", None) is None else session.codec.diagnostics(),
+        "accessory": None if getattr(session, "accessory", None) is None else session.accessory.diagnostics(),
+        "audio": session.audio.diagnostics(),
     }
 
 

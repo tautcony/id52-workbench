@@ -45,6 +45,44 @@ class SnapshotTests(unittest.TestCase):
         with patch.object(EmuSession, "_run_steps"):
             return EmuSession(rom or _make_rom(), ext, dsp_rom=dsp)
 
+    def test_pending_mic_and_dsp_audio(self):
+        session = self._new_session()
+        session.audio.push_mic_samples([(123, -456)], stereo=True)
+        session.audio.push_dsp_samples([789])
+        session.handle_action(dict(type="accessory", preset="speaker_mic", mic_ptt=True))
+        saved = session.save_snapshot()
+        session.handle_action(dict(type="accessory", preset="none"))
+        session.audio.clear_mic_samples()
+        session.load_snapshot(saved)
+        self.assertTrue(session.subcpu.mic_ptt_pressed)
+        self.assertEqual(list(session.audio._rx_samples), [(123, -456)])
+        self.assertEqual(list(session.audio._dsp_samples), [789])
+
+    def test_legacy_snapshot_resets_new_devices(self):
+        session = self._new_session()
+        legacy = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(session.save_snapshot())) as src, zipfile.ZipFile(legacy, "w") as dst:
+            for name in src.namelist():
+                data = src.read(name)
+                if name == "manifest.json":
+                    manifest = json.loads(data)
+                    for key in ("usb", "codec", "accessory"):
+                        del manifest[key]
+                    for key in ("mic_pcm", "dsp_pcm", "dsp_frames_consumed"):
+                        del manifest["audio"][key]
+                    data = json.dumps(manifest)
+                dst.writestr(name, data)
+        session.usb.set_vbus(True)
+        session.codec.i2c_writes = 10
+        session.accessory.configure(preset="speaker_mic", mic_ptt=True)
+        session.audio.push_mic_samples([1])
+        session.load_snapshot(legacy.getvalue())
+        self.assertFalse(session.usb.vbus_connected)
+        self.assertFalse(session.codec.initialized)
+        self.assertFalse(session.subcpu.mic_ptt_pressed)
+        self.assertEqual(session.accessory.preset, "none")
+        self.assertEqual(session.audio.rx_pending_frames, 0)
+
     def test_rf_mid_sweep(self):
         session = self._new_session()
         session.rf.configure([dict(frequency_hz=146010000, bandwidth_hz=4000, strength=100)])

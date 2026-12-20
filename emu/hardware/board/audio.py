@@ -1,19 +1,22 @@
-"""Virtual audio output for the ID-52 firmware emulator.
+"""Virtual audio I/O for the ID-52/ID-50 firmware emulator.
 
 The firmware generates beep and speech PCM in a 4 KiB ring at 0x7E000 and
-uses DMAC channel 4 to feed the SSI transmit FIFO.  This module models that
-consumer: it advances the DMAC source pointer at the SSI frame rate, captures
-the PCM, and reports transmit underflow (SSISR.TUIRQ) when the audio clock is
-running without a DMA feed.  The host receives 16-bit stereo PCM.
+uses DMAC channel 4 to feed the SSI transmit FIFO, and uses DMAC channel 5
+to capture 8 kHz stereo PCM from the SSI receive FIFO (SSIFRDR) into a 4 KiB
+ring at 0x7F000.  This module models both sides, mixes optional external DSP
+samples and CMT1/DMAC0 beeps, and optionally applies IC25 (TLV320AIC3105)
+hardware DAC/ADC gain and mute state.
 """
 
 from __future__ import annotations
 
+import base64
 import math
 import struct
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from emu.core.memory import MemoryBus
 
@@ -44,9 +47,14 @@ DAC_DADR0 = 0x00088040
 DAC_DADR1 = 0x00088042
 DAC_DACR = 0x00088044
 
+SSICR_REN = 1 << 0
 SSICR_TEN = 1 << 1
 SSISR_TUIRQ = 1 << 29
 SSISR_TOIRQ = 1 << 28
+SSISR_RUIRQ = 1 << 27
+SSISR_ROIRQ = 1 << 26
+SSIFSR_RDF = 1 << 0
+SSIFSR_TDE = 1 << 16
 SSI_FRAME = struct.Struct("<HH")
 
 # The key-touch and power-on beeps use CMT1 to pace DMAC0 writes to the
@@ -115,32 +123,52 @@ def _advance_with_repeat(address: int, repeat_bits: int, step: int) -> int:
     return updated & 0xFFFFFFFF
 
 
+def _clamp_s16(value: int) -> int:
+    if value > 32767:
+        return 32767
+    if value < -32768:
+        return -32768
+    return value
+
+
+def _scale_u16_sample(value: int, gain: float) -> int:
+    if gain == 1.0:
+        return value & 0xFFFF
+    if gain <= 0.0:
+        return 0
+    signed = value - 0x10000 if value & 0x8000 else value
+    return _clamp_s16(int(round(signed * gain))) & 0xFFFF
+
+
 def _mix_sample(value: int, extra: int) -> int:
     """Add a signed sample to a packed BE16 sample and saturate."""
     signed = value - 0x10000 if value & 0x8000 else value
-    signed += extra
-    if signed > 32767:
-        signed = 32767
-    elif signed < -32768:
-        signed = -32768
-    return signed & 0xFFFF
+    return _clamp_s16(signed + extra) & 0xFFFF
 
 
 class AudioSink:
-    """Consume the firmware's SSI/DMAC audio stream and buffer host PCM."""
+    """Model the firmware's SSI/DMAC4 output and SSI/DMAC5 microphone input."""
 
-    def __init__(self, mem: MemoryBus, *, timers=None, icu=None) -> None:
+    def __init__(self, mem: MemoryBus, *, timers=None, icu=None, codec=None, accessory=None) -> None:
         self.mem = mem
         self._timers = timers
         self._icu = icu
+        self._codec = codec
+        self._accessory = accessory
+        self.apply_codec_gain = True
         self.rate = AUDIO_SAMPLE_RATE
         self.channels = AUDIO_CHANNELS
         self.frames_consumed = 0
         self.dsp_frames_consumed = 0
         self.frames_dropped = 0
+        self.rx_frames_produced = 0
+        self.rx_mic_frames_consumed = 0
+        self.rx_frames_dropped = 0
         self._pending = bytearray()
         self._dsp_samples: deque[int] = deque()
+        self._rx_samples: deque[tuple[int, int]] = deque()
         self._fraction = 0
+        self._rx_fraction = 0
 
         self._ssi_cr = 0
         self._ssi_sr = 0
@@ -172,13 +200,30 @@ class AudioSink:
         self._silence_tail = 0
         self._install()
 
+    def attach_codec(self, codec) -> None:
+        """Attach an IC25 TLV320AIC3105 codec for DAC/ADC gain and mute linkage."""
+        self._codec = codec
+
+    def attach_accessory(self, accessory) -> None:
+        """Attach an SP/MIC jack accessory model for speaker/mic route reporting."""
+        self._accessory = accessory
+
     @property
     def pending_bytes(self) -> int:
         return len(self._pending)
 
     @property
+    def rx_pending_frames(self) -> int:
+        return len(self._rx_samples)
+
+    @property
     def transmitting(self) -> bool:
         return bool((self._ssi_cr & SSICR_TEN) and self._dma_tx.enabled)
+
+    @property
+    def receiving(self) -> bool:
+        rx = self._dma_rx
+        return bool(self._ssi_cr & SSICR_REN) and rx.enabled and rx.source == SSIFRDR and rx.step == 4
 
     def push_dsp_samples(self, samples: Sequence[int]) -> None:
         """Queue 8 kHz signed 16-bit mono PCM decoded from an external DSP."""
@@ -193,17 +238,197 @@ class AudioSink:
         """Discard any queued external DSP speech samples."""
         self._dsp_samples.clear()
 
+    def push_mic_samples(
+        self,
+        samples: Sequence[int] | Sequence[tuple[int, int]],
+        *,
+        stereo: bool = False,
+    ) -> int:
+        """Queue 8 kHz signed 16-bit PCM frames for the SSI RX / DMAC5 input path."""
+        if not samples:
+            return 0
+        added = 0
+        if stereo:
+            for pair in samples:
+                left = _clamp_s16(int(pair[0]))
+                right = _clamp_s16(int(pair[1]))
+                self._rx_samples.append((left, right))
+                added += 1
+        else:
+            for sample in samples:
+                val = _clamp_s16(int(sample))
+                self._rx_samples.append((val, val))
+                added += 1
+        excess = len(self._rx_samples) - AUDIO_MAX_PENDING_SAMPLES
+        if excess > 0:
+            for _ in range(excess):
+                self._rx_samples.popleft()
+            self.rx_frames_dropped += excess
+        return added
+
+    def push_mic_pcm(self, pcm: bytes, *, channels: int = 1) -> int:
+        """Queue little-endian signed 16-bit mono or stereo PCM bytes for SSI RX."""
+        if channels not in (1, 2):
+            raise ValueError("channels 必须为 1 或 2")
+        frame_bytes = channels * 2
+        usable = (len(pcm) // frame_bytes) * frame_bytes
+        if usable <= 0:
+            return 0
+        if channels == 1:
+            samples = [s[0] for s in struct.iter_unpack("<h", pcm[:usable])]
+            return self.push_mic_samples(samples, stereo=False)
+        pairs = list(struct.iter_unpack("<hh", pcm[:usable]))
+        return self.push_mic_samples(pairs, stereo=True)
+
+    def push_mic_tone(
+        self,
+        frequency_hz: float = 1000.0,
+        duration_ms: int = 250,
+        *,
+        amplitude: float = 0.5,
+    ) -> int:
+        """Generate an 8 kHz sine wave into the SSI RX microphone input queue."""
+        freq = max(20.0, min(float(frequency_hz), self.rate * 0.45))
+        dur_ms = max(1, min(int(duration_ms), AUDIO_MAX_PENDING_SECONDS * 1000))
+        amp = max(0.0, min(float(amplitude), 1.0))
+        n = max(1, int(round(self.rate * dur_ms / 1000.0)))
+        step = math.tau * freq / self.rate
+        scale = 32767.0 * amp
+        samples = [int(round(scale * math.sin(step * i))) for i in range(n)]
+        return self.push_mic_samples(samples, stereo=False)
+
+    def clear_mic_samples(self) -> None:
+        """Discard any queued microphone input samples."""
+        self._rx_samples.clear()
+
+    def configure(
+        self,
+        *,
+        action: str | None = None,
+        frequency_hz: float = 1000.0,
+        duration_ms: int = 250,
+        amplitude: float = 0.5,
+        pcm_hex: str | None = None,
+        pcm_base64: str | None = None,
+        samples: Sequence[int] | None = None,
+        channels: int = 1,
+        apply_codec_gain: bool | None = None,
+    ) -> dict[str, Any]:
+        """Host control entry point for injecting microphone audio or tuning gain."""
+        if apply_codec_gain is not None:
+            self.apply_codec_gain = bool(apply_codec_gain)
+        if action == "clear":
+            self.clear_mic_samples()
+        elif action == "tone":
+            self.push_mic_tone(frequency_hz, duration_ms, amplitude=amplitude)
+        elif action == "pcm" or pcm_hex is not None or pcm_base64 is not None:
+            if pcm_hex is not None:
+                raw = bytes.fromhex(str(pcm_hex))
+            elif pcm_base64 is not None:
+                raw = base64.b64decode(str(pcm_base64))
+            else:
+                raise ValueError("pcm 动作需要提供 pcm_hex 或 pcm_base64")
+            self.push_mic_pcm(raw, channels=int(channels))
+        elif samples is not None:
+            self.push_mic_samples(samples, stereo=(int(channels) == 2))
+        elif action is not None:
+            raise ValueError(f"未知音频动作：{action!r}")
+        return self.diagnostics()
+
+    def diagnostics(self) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "rate": self.rate,
+            "channels": self.channels,
+            "transmitting": self.transmitting,
+            "receiving": self.receiving,
+            "frames_consumed": self.frames_consumed,
+            "dsp_frames_consumed": self.dsp_frames_consumed,
+            "frames_dropped": self.frames_dropped,
+            "pending_bytes": self.pending_bytes,
+            "rx_frames_produced": self.rx_frames_produced,
+            "rx_mic_frames_consumed": self.rx_mic_frames_consumed,
+            "rx_frames_dropped": self.rx_frames_dropped,
+            "rx_pending_frames": self.rx_pending_frames,
+            "beeps_played": self.beeps_played,
+            "apply_codec_gain": self.apply_codec_gain,
+            "ssi_cr": self._ssi_cr,
+            "ssi_sr": self._ssi_sr,
+            "dmac4_enabled": self._dma_tx.enabled,
+            "dmac4_source": self._dma_tx.source,
+            "dmac5_enabled": self._dma_rx.enabled,
+            "dmac5_destination": self._dma_rx.destination,
+        }
+        if self._accessory is not None:
+            info["speaker_route"] = self._accessory.speaker_route
+            info["internal_speaker_muted"] = self._accessory.internal_speaker_muted
+            info["mic_route"] = self._accessory.mic_route
+        return info
+
     def tick(self, ticks: int = 1) -> None:
-        """Advance the audio clock by ``ticks`` milliseconds and mix sounds."""
+        """Advance the audio clock by ``ticks`` milliseconds for RX and TX."""
         mem = self.mem
         previous_pc, previous_origin = mem.current_pc, mem.access_origin
         mem.current_pc = None
         mem.access_origin = "dma"
         try:
+            self._tick_rx(ticks)
             self._tick(ticks)
         finally:
             mem.current_pc = previous_pc
             mem.access_origin = previous_origin
+
+    def _tick_rx(self, ticks: int = 1) -> None:
+        if ticks <= 0:
+            return
+        ssi_ren = bool(self._ssi_cr & SSICR_REN)
+        if not ssi_ren:
+            self._rx_fraction = 0
+            return
+        self._rx_fraction += self.rate * ticks
+        frames, self._rx_fraction = divmod(self._rx_fraction, 1000)
+        if not frames:
+            return
+
+        if self._codec is not None and self.apply_codec_gain:
+            gain_l, gain_r = self._codec.adc_linear_gains()
+        else:
+            gain_l = gain_r = 1.0
+
+        rx = self._dma_rx
+        rx_samples = self._rx_samples
+        produced = 0
+        mic_consumed = 0
+        for _ in range(frames):
+            if rx_samples:
+                raw_l, raw_r = rx_samples.popleft()
+                mic_consumed += 1
+            else:
+                raw_l = raw_r = 0
+            left = _clamp_s16(int(round(raw_l * gain_l))) if gain_l != 1.0 else raw_l
+            right = _clamp_s16(int(round(raw_r * gain_r))) if gain_r != 1.0 else raw_r
+            word = ((left & 0xFFFF) << 16) | (right & 0xFFFF)
+            if not self.receiving:
+                # Model one unread stereo word for CPU-driven reception.
+                if self._ssi_fsr & SSIFSR_RDF:
+                    self._ssi_sr |= SSISR_ROIRQ
+                    self.rx_frames_dropped += 1
+                else:
+                    self._ssi_rdr = word
+                    self._ssi_fsr |= SSIFSR_RDF
+                continue
+            self._ssi_rdr = word
+            self._ssi_fsr &= ~SSIFSR_RDF
+            self.mem.write_u32(rx.destination, word)
+            rx.advance_destination()
+            produced += 1
+            if rx.count > 0:
+                rx.count = (rx.count - 1) & 0xFFFFFF
+                if rx.count == 0:
+                    rx.enabled = False
+        if produced:
+            self.rx_frames_produced += produced
+        if mic_consumed:
+            self.rx_mic_frames_consumed += mic_consumed
 
     def _tick(self, ticks: int = 1) -> None:
         if ticks <= 0:
@@ -237,6 +462,11 @@ class AudioSink:
         frames, self._fraction = divmod(self._fraction, 1000)
         if not frames:
             return
+        if self._codec is not None and self.apply_codec_gain:
+            dac_l, dac_r = self._codec.dac_linear_gains()
+        else:
+            dac_l = dac_r = 1.0
+
         captured = bytearray(frames * AUDIO_BYTES_PER_FRAME)
         offset = 0
         tx = self._dma_tx
@@ -245,8 +475,8 @@ class AudioSink:
         for _ in range(frames):
             if speech_active:
                 word = self.mem.read_u32(tx.source)
-                left = (word >> 16) & 0xFFFF
-                right = word & 0xFFFF
+                left = _scale_u16_sample((word >> 16) & 0xFFFF, dac_l)
+                right = _scale_u16_sample(word & 0xFFFF, dac_r)
                 tx.advance_source()
             else:
                 left = right = 0
@@ -296,11 +526,20 @@ class AudioSink:
         del self._pending[:drop]
         self.frames_dropped += drop // AUDIO_BYTES_PER_FRAME
 
+    def _on_rdr_read(self, addr: int, size: int, value: int) -> None:
+        if self._ssi_fsr & SSIFSR_RDF:
+            self._ssi_fsr &= ~SSIFSR_RDF
+        elif self._ssi_cr & SSICR_REN:
+            self._ssi_sr |= SSISR_RUIRQ
+
     def _set_ssi_cr(self, value: int) -> None:
         value &= 0xFFFFFFFF
         if not (self._ssi_cr & SSICR_TEN) and (value & SSICR_TEN):
             # Enabling transmission clears the transmit error flags.
             self._ssi_sr &= ~(SSISR_TUIRQ | SSISR_TOIRQ)
+        if not (self._ssi_cr & SSICR_REN) and (value & SSICR_REN):
+            # Enabling reception clears the receive error flags.
+            self._ssi_sr &= ~(SSISR_RUIRQ | SSISR_ROIRQ)
         self._ssi_cr = value
 
     def _install(self) -> None:
@@ -311,7 +550,7 @@ class AudioSink:
         self._bind(SSIFCR, 4, lambda: self._ssi_fcr, self._set_ssi_fcr)
         self._bind(SSIFSR, 4, lambda: self._ssi_fsr, lambda value: setattr(self, "_ssi_fsr", value))
         self._bind(SSIFTDR, 4, lambda: self._ssi_tdr, lambda value: setattr(self, "_ssi_tdr", value))
-        self._bind(SSIFRDR, 4, lambda: self._ssi_rdr, lambda value: setattr(self, "_ssi_rdr", value))
+        self.mem.bind_register(SSIFRDR, 4, lambda: self._ssi_rdr, on_read=self._on_rdr_read, name="SSIFRDR")
         self._bind(SSITDMR, 4, lambda: self._ssi_tdmr, lambda value: setattr(self, "_ssi_tdmr", value))
 
         self._bind_dmac(DMAC0_BASE, self.dmac0, on_change=self._update_beep_state)
