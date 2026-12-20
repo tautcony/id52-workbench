@@ -12,7 +12,9 @@ import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlparse
+from zipfile import BadZipFile
 
 from emu.core import nor
 from emu.core.storage import Mounts
@@ -283,9 +285,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52-emu", description="启动 ID-52 控制台")
     parser.add_argument("command", nargs="?", choices=["mcp"], help="通过 stdio MCP 连接已运行的本地模拟器")
     parser.add_argument("--mcp", action="store_true", help="同时启动仿真、Web UI 和 stdio MCP")
-    parser.add_argument("--dir", type=Path, help="设备运行目录（由 id52 runtime 生成）")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--dat", type=Path, help="从 DAT 启动临时设备，退出后丢弃设备写入")
+    source.add_argument("--dir", type=Path, help="设备运行目录（由 id52 runtime 生成）")
     images = parser.add_mutually_exclusive_group()
-    images.add_argument("--eeprom", type=Path, help="原始 EEPROM BIN，固件写入会同步修改文件")
+    images.add_argument("--eeprom", type=Path, help="EEPROM BIN，--dir 模式写回，--dat 模式复制")
     images.add_argument("--icf", type=Path, help="ICF 克隆文件，仅在本次运行中可写")
     parser.add_argument(
         "--hardware",
@@ -298,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rom", type=Path, help="主控固件，只读覆盖 rx-code.bin 高 2 MiB")
     parser.add_argument("--dsp", type=Path, help="DSP 固件，只读覆盖 spi.bin 低 256 KiB")
     parser.add_argument("--ext", type=Path, help="界面资源与字库，载入 16 MiB 镜像并保留开机图区")
-    parser.add_argument("--sd", type=Path, help="SD 卡镜像文件，固件与网页端写入会同步修改文件")
+    parser.add_argument("--sd", type=Path, help="SD 卡镜像，--dir 模式写回，--dat 模式复制")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
 
@@ -307,11 +311,28 @@ def main(argv: list[str] | None = None) -> int:
         if args.host not in ("localhost", "127.0.0.1"):
             parser.error("MCP 仅支持本机模拟器")
         if args.command:
-            if args.mcp or any((args.dir, args.eeprom, args.icf, args.snapshot, args.sd, args.rom, args.dsp, args.ext)):
+            if args.mcp or any((args.dat, args.dir, args.eeprom, args.icf, args.snapshot, args.sd, args.rom, args.dsp, args.ext)):
                 parser.error("连接已有实例请用 mcp --port，启动新实例请用 --mcp")
             serve(args.port)
             return 0
 
+    if args.dat:
+        from tools._id52.runtime import create_directory
+
+        with TemporaryDirectory(prefix="id52-emu-") as tmp:
+            args.dir = Path(tmp) / "device"
+            try:
+                create_directory(args.dat, args.dir, icf=args.icf, eeprom=args.eeprom, sd=args.sd)
+            except (OSError, ValueError, BadZipFile) as exc:
+                parser.error(str(exc))
+            args.icf = args.eeprom = args.sd = None
+            return _run_console(parser, args)
+    if args.dir is None:
+        parser.error("请用 --dir 指定设备目录或用 --dat 指定固件")
+    return _run_console(parser, args)
+
+
+def _run_console(parser: argparse.ArgumentParser, args: argparse.Namespace) -> int:
     use_jit = sys.implementation.name == "pypy"
     if use_jit:
         import pypyjit  # pyright: ignore[reportMissingImports]
@@ -319,8 +340,6 @@ def main(argv: list[str] | None = None) -> int:
         # Shorter traces reduce compilation cost in the branch-heavy RX decoder.
         pypyjit.set_param(trace_eagerness=10, trace_limit=3200)
 
-    if args.dir is None:
-        parser.error("请用 --dir 指定设备目录，可先执行 id52 runtime <DAT> <目录>")
     try:
         device = open_directory(
             args.dir, rom=args.rom, dsp=args.dsp, ext=args.ext,

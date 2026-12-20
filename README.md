@@ -30,12 +30,21 @@ uv run --locked id52 runtime firmware.dat build/radio --icf settings.icf
 
 `id52 runtime` 只需在创建设备时执行一次。以后运行 `./emu.sh --dir build/radio` 即可使用同一设备。启动脚本默认用 PyPy 3.11 运行 `id52-emu`，可用 `./emu.sh --python 3.12 --dir build/radio` 切换到 CPython。
 
+### 临时验证 DAT
+
+```sh
+./emu.sh firmware.dat
+./emu.sh --dat firmware.dat --icf settings.icf
+```
+
+每次启动都会创建临时设备，正常退出后清理。默认使用空白 EEPROM。可用 `--icf` 或 `--eeprom` 导入设置，也可用 `--sd` 加载 SD 卡副本。写入只影响临时设备，原文件保持不变。
+
 ### 保存设备状态
 
 每个运行目录对应一台独立设备。比较不同固件时，分别创建目录，使用同一份 ICF 初始化，便于从相同设置开始操作。
 
 - 创建设备时，`--eeprom 文件.bin` 可代替 `--icf` 导入已有设置，`--sd 文件.img` 可复制 SD 卡镜像。
-- 启动时，`./emu.sh` 的 `--eeprom` 和 `--sd` 会直接使用并写回指定文件。需要保留原件时请使用副本。
+- 使用 `--dir` 启动时，`./emu.sh` 的 `--eeprom` 和 `--sd` 会直接使用并写回指定文件。需要保留原件时请使用副本。
 
 芯片文件、Flash 擦写和持久化规则见[运行目录与物理存储](docs/hardware/storage.md)。
 
