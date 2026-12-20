@@ -150,5 +150,77 @@ class InterruptVectorTests(unittest.TestCase):
             self.skipTest("Firmware build artifacts not present")
 
 
+class ArtifactIsolationTests(unittest.TestCase):
+    """Guardrail ensuring automated tests never overlap with manual/agent build artifacts."""
+
+    # Mutable manual-testing or agent scratch paths that tests must never read or write.
+    _FORBIDDEN_SUBSTRINGS = (
+        "52_eeprom.bin",
+        "50_eeprom.bin",
+        "build/radio",
+        "build/122",
+        "build/123",
+        "build/125",
+        "build/126",
+        "build/127",
+        "build/zh",
+        "build/scratch",
+        "build/probes",
+        "build/storage",
+        "build/inventory",
+    )
+    # Mocked CLI parser tests that never touch the filesystem.
+    _ALLOWLIST = {
+        ("tests/runtime/test_probe_runtime.py", "build/probes/127/radio"),
+    }
+
+    def test_fixture_paths_live_exclusively_under_build_tests_fixtures(self):
+        from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES
+
+        expected_root = (ROOT / "build" / "tests" / "fixtures").resolve()
+        self.assertEqual(FIXTURES.resolve(), expected_root)
+        self.assertEqual(DEFAULT_EEPROM.resolve().parent, expected_root)
+
+    def test_tests_do_not_reference_manual_or_agent_artifacts(self):
+        self_rel = Path(__file__).resolve().relative_to(ROOT).as_posix()
+        violations: list[str] = []
+        for path in sorted((ROOT / "tests").rglob("*.py")):
+            rel = path.relative_to(ROOT).as_posix()
+            if rel == self_rel:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                text = node.value
+                if "build/tests/fixtures" in text:
+                    continue
+                if (rel, text) in self._ALLOWLIST:
+                    continue
+                for forbidden in self._FORBIDDEN_SUBSTRINGS:
+                    if forbidden in text:
+                        violations.append(
+                            f"{rel}:{getattr(node, 'lineno', 0)} references {forbidden!r} in {text!r}"
+                        )
+        self.assertEqual(violations, [])
+
+    def test_open_directory_read_only_detaches_disk_writeback(self):
+        import tempfile
+
+        from emu.runtime.images import open_directory
+        from tools._id52.runtime import create_directory
+
+        src = ROOT / "52E127.dat"
+        if not src.is_file():
+            self.skipTest("52E127.dat not present")
+        with tempfile.TemporaryDirectory(prefix="id52-test-") as td:
+            root = Path(td) / "radio"
+            create_directory(src, root)
+            device = open_directory(root, read_only=True)
+            self.assertEqual(device.mounts.outputs, {})
+            self.assertIsNone(device.eeprom_path)
+            self.assertIsNone(device.sd_path)
+
+
 if __name__ == "__main__":
     unittest.main()

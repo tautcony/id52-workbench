@@ -84,7 +84,7 @@ def id50_runtime_dir() -> Path | None:
         return None
     from tools._id52.runtime import create_directory
 
-    tmp = Path(tempfile.mkdtemp(prefix="id50-cache-"))
+    tmp = Path(tempfile.mkdtemp(prefix="id52-test-id50-"))
     _ID50_TMP_ROOT = tmp
     atexit.register(shutil.rmtree, tmp, True)
     out = tmp / "radio"
