@@ -224,9 +224,10 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     menu_info_off = MENU_TBL + MENU_INFO_IDX * 12
     pack_into(">B3xII", ctx.comp1, menu_info_off, 3, data_va + info_menu_rel, 0)
 
+    app_id = ctx.alloc_app_id()
     ctx.register_app(
         hub.AppDescriptor(
-            app_id=APP_ID,
+            app_id=app_id,
             flags=hub.FLAG_DUAL_THEME,
             app_ver=APP_VER,
             slug="app_info",

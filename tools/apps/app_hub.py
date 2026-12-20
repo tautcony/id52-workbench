@@ -31,7 +31,10 @@ Address Map (ID-52E v1.27):
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import re
+import sys
 import time
 import zlib
 from dataclasses import dataclass
@@ -44,6 +47,7 @@ from tools._id52 import build as zh_build
 from tools._id52 import dat
 from tools._id52 import update as update_tool
 from tools.analysis.paths import PROBES
+from tools.apps import bundle_tui
 from tools.apps.screensaver import BASE, TABLE as SETTINGS_TABLE_OFF
 
 # =============================================================================
@@ -245,9 +249,22 @@ class BundleContext:
         self.scr_tbl_off = 0x304CC
         self.next_screen_id = 274
         self.next_menu_id = 173
+        self.next_app_id = 0
+
+        # Generic runtime hook-chaining state (apps chain onto these without knowing each other)
+        self.startup_next: int | None = None
+        self.lcd_cmp_next: int = 0x18BB06
+        self.lcd_draw_next: int | None = None
+        self.on_activity_fns: list[int] = []
 
         # Push stock firmware heap start past the 3-zone Hub RAM layout
         pack_into(">I", self.comp1, 0x51FF0, STOCK_HEAP_START)
+
+    def alloc_app_id(self) -> int:
+        """Allocate the next contiguous app_id based on installation order."""
+        app_id = self.next_app_id
+        self.next_app_id += 1
+        return app_id
 
     def preview_bank1_version(self) -> str:
         """Compute the final Bank 1 version string based on current comp4 changes."""
@@ -270,6 +287,9 @@ class BundleContext:
 
     def has_app(self, app_id: int) -> bool:
         return any(d.app_id == app_id for d in self.descriptors)
+
+    def has_slug(self, slug: str) -> bool:
+        return any(d.slug == slug for d in self.descriptors)
 
     def reserve_comp1(self, start: int, end: int, owner: str, *, require_empty: bool = True) -> None:
         """Reserve a fixed component1.bin range (e.g. Screen Saver / Memory Scope) with overlap guard."""
@@ -474,9 +494,10 @@ def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None
         )
     ctx.reserve_comp4(font_start, font_end, "zh_cn")
 
+    app_id = ctx.alloc_app_id()
     ctx.register_app(
         AppDescriptor(
-            app_id=0,
+            app_id=app_id,
             flags=FLAG_SYSTEM_LAYER | FLAG_RAW_NOR_RANGE,
             app_ver=0x00010000,
             slug="zh_cn",
@@ -500,8 +521,8 @@ def get_module_registry() -> dict[str, ModuleSpec]:
     specs = [
         ModuleSpec("zh_cn", 0, 0, (), "简体中文界面与 559 字库汉化", install_zh_cn),
         ModuleSpec("screensaver", 1, 10, (), "PLUS 屏幕保护（NOR 徽标，释放 64 KiB comp1）", screensaver.install_bundle),
-        ModuleSpec("mem_scope", 2, 20, ("screensaver",), "PLUS 存储频道频谱", memory_scope.install_bundle),
-        ModuleSpec("game_2048", 3, 30, ("screensaver",), "主菜单第 2 页双主题 2048 游戏", game_2048.install_bundle),
+        ModuleSpec("mem_scope", 2, 20, (), "PLUS 存储频道频谱", memory_scope.install_bundle),
+        ModuleSpec("game_2048", 3, 30, (), "主菜单第 2 页双主题 2048 游戏", game_2048.install_bundle),
         ModuleSpec("app_info", 4, 90, (), "原生菜单模块状态页（SET->Others->Information->App Hub）", app_info.install_bundle),
     ]
     return {s.name: s for s in specs}
@@ -575,7 +596,9 @@ def build_bundle_dat(
     *,
     base_dat: Path = Path("52E127.dat"),
     bank1_version: str | None = None,
-) -> dict[str, int | str]:
+    quiet: bool = False,
+    capture_logs: bool = False,
+) -> dict[str, int | str | list[str]]:
     """Rebuild a unified multi-app ID-52E .dat from clean stock 52E127.dat (comp1 + comp4)."""
     raw = base_dat.read_bytes()
     actual_sha = sha256(raw).hexdigest()
@@ -599,8 +622,17 @@ def build_bundle_dat(
         bank1_version_override=bank1_version,
     )
 
+    captured_lines: list[str] = []
     for installer in app_installers:
-        installer(ctx)
+        if capture_logs or quiet:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                installer(ctx)
+            text = buf.getvalue().strip()
+            if text and capture_logs:
+                captured_lines.extend(line.strip() for line in text.splitlines() if line.strip())
+        else:
+            installer(ctx)
     ctx.write_app_table()
 
     images[0] = bytes(ctx.comp1)
@@ -620,25 +652,31 @@ def build_bundle_dat(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(out)
+    out_sha = sha256(out).hexdigest()
     data_free = DATA_POOL_END - ctx.data_cursor
     code_free = CODE_POOL_END - ctx.code_cursor
     nor_free = NOR_POOL_END - ctx.nor_cursor
     ram_free = RAM_STATE_END - ctx.ram_cursor
-    print(
-        f"{out_path}  SHA-256 {sha256(out).hexdigest()}\n"
-        f"  [App Hub] {len(ctx.descriptors)} modules | Bank1: {base_bank1} -> {target_bank1}\n"
-        f"  [Space]   comp1 data free: {data_free:,} B ({data_free/1024:.2f} KiB) | "
-        f"comp1 code free: {code_free:,} B ({code_free/1024:.2f} KiB)\n"
-        f"            comp4 NOR free : {nor_free:,} B ({nor_free/1024:.2f} KiB) | "
-        f"RAM state free : {ram_free:,} B (+ {SCRATCHPAD_SIZE//1024} KiB scratchpad)"
-    )
+    if not quiet:
+        print(
+            f"{out_path}  SHA-256 {out_sha}\n"
+            f"  [App Hub] {len(ctx.descriptors)} modules | Bank1: {base_bank1} -> {target_bank1}\n"
+            f"  [Space]   comp1 data free: {data_free:,} B ({data_free/1024:.2f} KiB) | "
+            f"comp1 code free: {code_free:,} B ({code_free/1024:.2f} KiB)\n"
+            f"            comp4 NOR free : {nor_free:,} B ({nor_free/1024:.2f} KiB) | "
+            f"RAM state free : {ram_free:,} B (+ {SCRATCHPAD_SIZE//1024} KiB scratchpad)"
+        )
     return {
         "app_count": len(ctx.descriptors),
         "bank1_version": target_bank1,
+        "base_bank1": base_bank1,
+        "file_size": len(out),
+        "sha256": out_sha,
         "data_free": data_free,
         "code_free": code_free,
         "nor_free": nor_free,
         "ram_state_free": ram_free,
+        "logs": captured_lines,
     }
 
 
@@ -689,44 +727,93 @@ def inspect_dat(dat_path: Path) -> list[AppDescriptor]:
     return apps
 
 
-def print_inspect(dat_path: Path) -> None:
-    components, report = dat.unpack(dat_path.read_bytes())
+def _build_pool_stats(
+    *,
+    code_end: int,
+    nor_end: int,
+    data_free: int | None = None,
+    ram_free: int | None = None,
+) -> list[tuple[str, int, int, str]]:
+    data_total = DATA_POOL_END - DATA_POOL_START
+    code_total = CODE_POOL_END - CODE_POOL_START
+    nor_total = NOR_POOL_END - NOR_POOL_START
+    ram_total = RAM_STATE_END - RAM_STATE_START
+
+    pools: list[tuple[str, int, int, str]] = []
+    if data_free is not None:
+        pools.append(("comp1 数据池", max(0, data_total - data_free), data_total, ""))
+    code_free = (BASE + CODE_POOL_END) - code_end
+    pools.append(("comp1 代码池", max(0, code_total - code_free), code_total, ""))
+    nor_free = (NOR_BASE + NOR_POOL_END) - nor_end
+    pools.append(("comp4 NOR 池", max(0, nor_total - nor_free), nor_total, ""))
+    if ram_free is not None:
+        pools.append(
+            ("RAM 状态池", max(0, ram_total - ram_free), ram_total, f"(+{SCRATCHPAD_SIZE // 1024} KiB 共享草稿区)")
+        )
+    return pools
+
+
+def print_inspect(
+    dat_path: Path,
+    *,
+    build_stats: dict[str, int | str | list[str]] | None = None,
+    plain: bool = False,
+) -> None:
+    raw = dat_path.read_bytes()
+    components, report = dat.unpack(raw)
     comp1, _ = components[0][1], components[3][1]
     apps = inspect_dat(dat_path)
     _, _, _, hub_ver, _, code_end, nor_end, stored_crc = unpack_from(
         APP_TABLE_HDR_FMT, comp1, APP_TABLE_OFF
     )
     bank1_ver = report["header_versions"][update_tool.BANK1_FIELD]
-    print(f"DAT: {dat_path}  (Bank1={bank1_ver}, Hub=v{(hub_ver>>16)&0xFF}.{(hub_ver>>8)&0xFF}.{hub_ver&0xFF}, CRC32={stored_crc:#010x})")
-    print(f"{'ID':>2}  {'Slug':<12} {'Ver':<8} {'comp1 Range':<24} {'comp4 NOR Range':<28} {'RAM':<14} {'Flags'}")
-    for d in apps:
-        ver = f"{(d.app_ver>>16)&0xFF}.{(d.app_ver>>8)&0xFF}.{d.app_ver&0xFF}"
-        c1_str = f"{d.code_start:#010x} ({d.code_size:,} B)" if d.code_size else "-"
-        c4_str = f"{d.nor_res_addr:#010x} ({d.nor_res_size:,} B)" if d.nor_res_size else "-"
-        ram_str = f"{d.ram_state_addr:#x} ({d.ram_state_size} B)" if d.ram_state_size else "-"
-        flags = []
-        if d.flags & FLAG_SYSTEM_LAYER:
-            flags.append("SYS")
-        if d.flags & FLAG_MAIN_MENU:
-            flags.append("MENU")
-        if d.flags & FLAG_DUAL_THEME:
-            flags.append("2THEME")
-        if d.flags & FLAG_USES_EEPROM:
-            flags.append("EEPROM")
-        if d.flags & FLAG_RAW_NOR_RANGE:
-            flags.append("RAW_NOR")
-        print(f"{d.app_id:>2}  {d.slug:<12} {ver:<8} {c1_str:<24} {c4_str:<28} {ram_str:<14} {','.join(flags) or '-'}")
-    code_free = (BASE + CODE_POOL_END) - code_end
-    nor_free = (NOR_BASE + NOR_POOL_END) - nor_end
-    print(f"Remaining: comp1 code pool={code_free:,} B ({code_free/1024:.2f} KiB) | comp4 NOR pool={nor_free:,} B ({nor_free/1024:.2f} KiB)")
+    total_modules = len(get_module_registry())
+    color = bundle_tui.supports_color(plain=plain)
+
+    if build_stats is not None:
+        base_bank1 = str(build_stats["base_bank1"])
+        file_size = int(build_stats["file_size"])
+        sha_hex = str(build_stats["sha256"])
+        data_free = int(build_stats["data_free"])
+        ram_free = int(build_stats["ram_state_free"])
+        raw_logs = build_stats.get("logs")
+        logs = raw_logs if isinstance(raw_logs, list) else None
+    else:
+        base_bank1 = None
+        file_size = len(raw)
+        sha_hex = sha256(raw).hexdigest()
+        data_free = None
+        ram_free = None
+        logs = None
+
+    pools = _build_pool_stats(
+        code_end=code_end,
+        nor_end=nor_end,
+        data_free=data_free,
+        ram_free=ram_free,
+    )
+    print(
+        bundle_tui.render_bundle_report(
+            dat_path=dat_path,
+            apps=apps,
+            hub_ver=hub_ver,
+            stored_crc=stored_crc,
+            bank1_ver=bank1_ver,
+            base_bank1=base_bank1,
+            file_size=file_size,
+            sha256_hex=sha_hex,
+            total_modules=total_modules,
+            pools=pools,
+            logs=logs,
+            color=color,
+        )
+    )
 
 
-def print_modules() -> None:
+def print_modules(*, plain: bool = False) -> None:
     registry = get_module_registry()
-    print(f"{'ID':>2}  {'Module':<12} {'Depends':<14} {'Description'}")
-    for spec in sorted(registry.values(), key=lambda s: s.priority):
-        deps = ",".join(spec.deps) if spec.deps else "-"
-        print(f"{spec.app_id:>2}  {spec.name:<12} {deps:<14} {spec.summary}")
+    color = bundle_tui.supports_color(plain=plain)
+    print(bundle_tui.render_modules_table(registry, color=color))
 
 
 def _parse_csv_arg(values: list[str] | None) -> list[str]:
@@ -742,8 +829,9 @@ def _parse_csv_arg(values: list[str] | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="id52 bundle",
-        description="ID-52E 统一可选模块安装与打包入口（支持按需添加/跳过模块并内置原生菜单状态页）",
+        description="ID-52E 统一可选模块安装与打包入口（支持交互式 TUI 勾选及结构化表格报告）",
     )
+    ap.add_argument("-i", "--tui", action="store_true", help="启动交互式 TUI 勾选模块与配置路径")
     ap.add_argument("--list", "--list-modules", dest="list_modules", action="store_true", help="列出全部可选模块及依赖关系")
     ap.add_argument("--with", "--modules", dest="with_modules", action="append", help="仅安装指定模块（逗号分隔，可重复；默认全选）")
     ap.add_argument("--skip", "--without", dest="skip_modules", action="append", help="跳过指定模块（逗号分隔，可重复）")
@@ -752,21 +840,60 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--base", type=Path, default=Path("52E127.dat"), help="原厂 52E127.dat 路径")
     ap.add_argument("--bank1-version", help="显式指定 Bank 1 版本号")
     ap.add_argument("--inspect", type=Path, help="检查并校验已有 App Hub .dat 的模块清单与 CRC32")
+    ap.add_argument("--plain", "--no-color", dest="plain", action="store_true", help="禁用 ANSI 颜色输出")
     args = ap.parse_args(argv)
 
     if args.list_modules:
-        print_modules()
+        print_modules(plain=args.plain)
         return 0
     if args.inspect:
-        print_inspect(args.inspect)
+        print_inspect(args.inspect, plain=args.plain)
         return 0
 
     with_list = _parse_csv_arg(args.with_modules)
     skip_list = _parse_csv_arg(args.skip_modules)
-    names = ["all"] if (args.all or not with_list) else with_list
+    no_explicit_action = not (args.all or with_list or skip_list or args.list_modules or args.inspect)
+    use_tui = args.tui or (no_explicit_action and sys.stdin.isatty() and sys.stdout.isatty())
+
+    if use_tui:
+        registry = get_module_registry()
+        initial_sel: list[str] | None = None
+        if with_list:
+            initial_sel = with_list
+        elif skip_list:
+            initial_sel = [k for k in registry if k not in set(skip_list)]
+        choice = bundle_tui.run_bundle_tui(
+            registry,
+            default_out=args.out,
+            default_base=args.base,
+            default_selected=initial_sel,
+            default_bank1=args.bank1_version,
+            plain=args.plain,
+        )
+        if choice is None:
+            print("已取消打包。")
+            return 0
+        names = choice.modules
+        skip_list = []
+        out_path = choice.out_path
+        base_dat = choice.base_dat
+        bank1_version = choice.bank1_version
+    else:
+        names = ["all"] if (args.all or not with_list) else with_list
+        out_path = args.out
+        base_dat = args.base
+        bank1_version = args.bank1_version
+
     installers = resolve_modules(names, skip=skip_list)
-    build_bundle_dat(args.out, installers, base_dat=args.base, bank1_version=args.bank1_version)
-    print_inspect(args.out)
+    stats = build_bundle_dat(
+        out_path,
+        installers,
+        base_dat=base_dat,
+        bank1_version=bank1_version,
+        quiet=True,
+        capture_logs=True,
+    )
+    print_inspect(out_path, build_stats=stats, plain=args.plain)
     return 0
 
 
