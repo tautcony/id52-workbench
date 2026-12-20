@@ -424,6 +424,7 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "mic_pcm": b"".join(struct.pack("<hh", *pair) for pair in audio._rx_samples).hex(),
             "dsp_pcm": b"".join(struct.pack("<h", sample) for sample in audio._dsp_samples).hex(),
             "dsp_frames_consumed": audio.dsp_frames_consumed,
+            "rx_peak": audio.rx_peak,
             "rx_frames_produced": int(audio.rx_frames_produced),
             "rx_mic_frames_consumed": int(audio.rx_mic_frames_consumed),
             "rx_frames_dropped": int(audio.rx_frames_dropped),
@@ -947,6 +948,7 @@ def apply_snapshot(
     audio.frames_consumed = int(aud_d["frames_consumed"])
     audio.frames_dropped = int(aud_d["frames_dropped"])
     audio._fraction = int(aud_d["fraction"])
+    audio.rx_peak = int(aud_d.get("rx_peak", 0))
     audio.rx_frames_produced = int(aud_d.get("rx_frames_produced", 0))
     audio.rx_mic_frames_consumed = int(aud_d.get("rx_mic_frames_consumed", 0))
     audio.rx_frames_dropped = int(aud_d.get("rx_frames_dropped", 0))

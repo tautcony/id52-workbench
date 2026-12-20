@@ -15,6 +15,7 @@ Verified against ID-52E 1.27 (0xFFED9480..0xFFED9CD4):
 
 from __future__ import annotations
 
+import math
 from collections import deque
 from typing import Any
 
@@ -27,6 +28,8 @@ from emu.hardware.board.ambe import (
 from emu.hardware.board.dsp import DspDevice
 from emu.hardware.board.spiflash import SPI_FLASH_SIZE
 
+ID52_LEVEL_CMD = 0x19
+ID52_LEVEL_INTERVAL_MS = 40
 ID52_STATUS_CMD = 0x02
 ID52_DV_HEADER_CMD = 0x04
 ID52_DV_SLOW_DATA_CMD = 0x08
@@ -38,7 +41,7 @@ ID52_STATUS_BAND_B_DV = 0x40
 ID52_PROTOCOL_RESPONSES: dict[int, tuple[int, int]] = {
     0x01: (0x02, 2),
     0x05: (0x06, 2),
-    0x14: (0x19, 2),
+    0x14: (ID52_LEVEL_CMD, 2),
     0x16: (0x09, 3),
     0x40: (0x41, 6),
     0x52: (0x60, 14),
@@ -169,6 +172,8 @@ class DspSerial(DspDevice):
         self._dv_rx_active: list[bool] = [False, False]
         self._dv_rx_remaining_ms: list[int] = [0, 0]
         self._dv_rx_headers: list[dict[str, Any] | None] = [None, None]
+        self._level_ms = 0
+        self._level = 0
         self._voice_band = 0
         self._dv_voice_queue: deque[bytes] = deque()
         self._dv_voice_accum_ms: int = 0
@@ -236,7 +241,8 @@ class DspSerial(DspDevice):
         if response is None:
             return
         response_cmd, response_len = response
-        self._enqueue_rx(self._make_frame(response_cmd, bytes(response_len)))
+        body = bytes((self._level, 0)) if response_cmd == ID52_LEVEL_CMD else bytes(response_len)
+        self._enqueue_rx(self._make_frame(response_cmd, body))
         self._responses += 1
 
     def inject_dv_call(
@@ -342,10 +348,35 @@ class DspSerial(DspDevice):
             crc_error=bool(kwargs.get("crc_error", False)),
         )
 
+    def _tick_level(self, ms: int) -> None:
+        audio = self._audio
+        if audio is None:
+            return
+        if audio.receiving:
+            self._level_ms += ms
+            if self._level_ms < ID52_LEVEL_INTERVAL_MS:
+                return
+        elif not self._level:
+            self._level_ms = 0
+            return
+        if not self._ready_announced or self._rx_queue:
+            return
+        self._level_ms = 0
+        peak = audio.rx_peak if audio.receiving else 0
+        audio.rx_peak = 0
+        # ID-52 1.27 consumes byte 0 at FFED9816 and caps it at 30.
+        # Approximate the DSP transfer curve with 2 dB per segment.
+        level = max(0, min(30, round(30 + 10 * math.log10(peak / 32768)))) if peak else 0
+        if level != self._level:
+            self._level = level
+            self._enqueue_rx(self._make_frame(ID52_LEVEL_CMD, bytes((level, 0))))
+            self._responses += 1
+
     def tick(self, ms: int = 1) -> None:
         """Pace AMBE voice decoding (20 ms/frame) and DV carrier timers."""
         if ms <= 0:
             return
+        self._tick_level(ms)
         if self._dv_voice_queue:
             self._dv_voice_accum_ms += min(ms, self._dv_rx_remaining_ms[self._voice_band])
             while self._dv_voice_accum_ms >= AMBE_FRAME_MS and self._dv_voice_queue:
@@ -408,6 +439,8 @@ class DspSerial(DspDevice):
             "dv_rx_active": list(self._dv_rx_active),
             "dv_rx_remaining_ms": list(self._dv_rx_remaining_ms),
             "dv_rx_headers": list(self._dv_rx_headers),
+            "level": self._level,
+            "level_ms": self._level_ms,
             "voice_band": self._voice_band,
             "dv_voice_queue": [f.hex() for f in self._dv_voice_queue],
             "dv_voice_accum_ms": self._dv_voice_accum_ms,
@@ -428,6 +461,8 @@ class DspSerial(DspDevice):
         self._dv_rx_active = [bool(x) for x in data.get("dv_rx_active", [False, False])]
         self._dv_rx_remaining_ms = [int(x) for x in data.get("dv_rx_remaining_ms", [0, 0])]
         self._dv_rx_headers = list(data.get("dv_rx_headers", [None, None]))
+        self._level = int(data.get("level", 0))
+        self._level_ms = int(data.get("level_ms", 0))
         self._voice_band = int(data.get("voice_band", int(self._dv_rx_active == [False, True])))
         self._dv_voice_queue = deque(bytes.fromhex(x) for x in data.get("dv_voice_queue", []))
         self._dv_voice_accum_ms = int(data.get("dv_voice_accum_ms", 0))

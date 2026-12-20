@@ -161,6 +161,7 @@ class AudioSink:
         self.frames_consumed = 0
         self.dsp_frames_consumed = 0
         self.frames_dropped = 0
+        self.rx_peak = 0
         self.rx_frames_produced = 0
         self.rx_mic_frames_consumed = 0
         self.rx_frames_dropped = 0
@@ -382,6 +383,7 @@ class AudioSink:
             return
         ssi_ren = bool(self._ssi_cr & SSICR_REN)
         if not ssi_ren:
+            self.rx_peak = 0
             self._rx_fraction = 0
             return
         self._rx_fraction += self.rate * ticks
@@ -418,6 +420,7 @@ class AudioSink:
                 continue
             self._ssi_rdr = word
             self._ssi_fsr &= ~SSIFSR_RDF
+            self.rx_peak = max(self.rx_peak, abs(left))
             self.mem.write_u32(rx.destination, word)
             rx.advance_destination()
             produced += 1
