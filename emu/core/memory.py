@@ -609,11 +609,13 @@ class MemoryBus:
 
     def _read_mmio(self, addr: int, size: int) -> int:
         mask = (1 << (size * 8)) - 1
-        cb = self.mmio_reads.get(addr)
-        if cb is not None:
-            value = cb(addr, size) & mask
-            self._record_mmio_access(addr, size, False, value, implemented=True)
-            return value
+        if self.mmio_reads:
+            cb = self.mmio_reads.get(addr)
+            if cb is not None:
+                value = cb(addr, size) & mask
+                if self.diagnostics_enabled:
+                    self._record_mmio_access(addr, size, False, value, implemented=True)
+                return value
         mapped = self._register_at.get(addr)
         if mapped is not None:
             binding, offset = mapped
@@ -629,20 +631,23 @@ class MemoryBus:
             clear_bits = binding.read_clear_mask & (mask << shift)
             if clear_bits and binding.set is not None:
                 binding.set(binding.get() & ~clear_bits)
-            self._record_mmio_access(addr, size, False, value, implemented=True)
+            if self.diagnostics_enabled:
+                self._record_mmio_access(addr, size, False, value, implemented=True)
             return value
         region = self._region_at(addr)
         if region is not None:
             if addr + size > region.end:
                 return self._illegal_access(addr, size, False)
             value = region.read(addr, size) & mask if region.read is not None else 0
-            self._record_mmio_access(addr, size, False, value, implemented=True)
+            if self.diagnostics_enabled:
+                self._record_mmio_access(addr, size, False, value, implemented=True)
             return value
         for other in self._regions:
             if other.start < addr + size and addr < other.end:
                 return self._illegal_access(addr, size, False)
         # Mapped MMIO range with no device bound: record as unimplemented.
-        self._record_mmio_access(addr, size, False, 0, implemented=False)
+        if self.diagnostics_enabled:
+            self._record_mmio_access(addr, size, False, 0, implemented=False)
         if self.strict_devices:
             raise MemoryErrorTrap(
                 f"Unimplemented MMIO read{size * 8} at 0x{addr:08X} "
@@ -651,11 +656,13 @@ class MemoryBus:
         return 0
 
     def _write_mmio(self, addr: int, size: int, value: int) -> None:
-        cb = self.mmio_writes.get(addr)
-        if cb is not None:
-            cb(addr, size, value)
-            self._record_mmio_access(addr, size, True, value, implemented=True)
-            return
+        if self.mmio_writes:
+            cb = self.mmio_writes.get(addr)
+            if cb is not None:
+                cb(addr, size, value)
+                if self.diagnostics_enabled:
+                    self._record_mmio_access(addr, size, True, value, implemented=True)
+                return
         mapped = self._register_at.get(addr)
         if mapped is not None:
             binding, offset = mapped
@@ -674,7 +681,8 @@ class MemoryBus:
                 if zero_clear:
                     updated &= ~(zero_clear & ~raw_written)
                 binding.set(updated & full)
-            self._record_mmio_access(addr, size, True, value, implemented=True)
+            if self.diagnostics_enabled:
+                self._record_mmio_access(addr, size, True, value, implemented=True)
             return
         region = self._region_at(addr)
         if region is not None:
@@ -683,13 +691,15 @@ class MemoryBus:
                 return
             if region.write is not None:
                 region.write(addr, size, value)
-            self._record_mmio_access(addr, size, True, value, implemented=True)
+            if self.diagnostics_enabled:
+                self._record_mmio_access(addr, size, True, value, implemented=True)
             return
         for other in self._regions:
             if other.start < addr + size and addr < other.end:
                 self._illegal_access(addr, size, True, value)
                 return
-        self._record_mmio_access(addr, size, True, value, implemented=False)
+        if self.diagnostics_enabled:
+            self._record_mmio_access(addr, size, True, value, implemented=False)
         if self.strict_devices:
             raise MemoryErrorTrap(
                 f"Unimplemented MMIO write{size * 8} 0x{value:X} at 0x{addr:08X} "
