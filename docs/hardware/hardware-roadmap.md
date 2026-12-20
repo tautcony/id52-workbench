@@ -9,7 +9,7 @@
 | 优先级 | 硬件组件 / 链路 | 物理位置与接口 | 缺失的功能 | 实现后的效果 |
 | --- | --- | --- | --- | --- |
 | P1 | **USB 控制器与切换开关** | 片上 `USBa`（`0x000D0400`，V94）+ `IC23 TS3USB30ERSWR` + `VBUS` 检测 | USB CI-V 联机控制、CS-52/CS-50 写频直连、USB 大容量存储（SD 读卡器模式）、终端/接入点模式、USB-C 供电/充电检测 | 宿主机可通过虚拟串口/桥接直接发送标准 CI-V 命令（对接 Hamlib/wfview），或进入 SD 读卡器模式与 USB 菜单验证 |
-| P2 | **音频 Codec 控制与麦克风输入链** | `IC25 TLV320AIC3105`（`P80/P82` 控制接口）+ `SSI RX` / `DMAC5` 采集链 | QSO 录音/语音备忘录写入 SD 卡、Voice TX 录制、固件主动开启麦克风采集 | 从宿主机麦克风或音频文件注入 8 kHz PCM，跑通机内录音、Voice TX 与 Codec 硬件音量联动 |
+| P2 | **音频 Codec 控制与麦克风输入链** | `IC25 TLV320AIC3105`（`P80/P82` 控制接口）+ `SSI RX` / `DMAC5` 采集链 | QSO 录音、Voice TX 录制与机内回放验证 | 从宿主机麦克风或音频文件注入 8 kHz PCM，跑通机内录音、Voice TX 与 Codec 硬件音量联动 |
 | P2 | **RF 基带解调、亚音与发射调制链** | `ADET/BDET` 解调音频、WFM 广播、`ADC0 ch2–5`（`AWXALT`/`BWXALT`/`ACTCIN`/`BCTCIN`）、`MOD_DATA/CLK/LRCLK` | 收信仅亮 S 表和 BUSY 灯而无解调音频、无 CTCSS/DTCS 亚音静噪与气象警报、PTT 无发射调制输出 | 实现可听收信（FM/AM/WFM 音频混入 `AudioSink`）、亚音静噪与扫描、以及可观测发射调制 |
 | P3 | **外接耳麦 / SP-MIC 附件接口** | 耳机/外接麦插孔检测、外接 `MIC_PTT`、音频路由切换 | 线控按键、分离的宿主机内外音频设备 | 验证外接附件插拔与音频通路切换、手咪 PTT 行为 |
 | P3 | **主板 I/O 扩展器、独立 D/A 与传感器** | `J5↔J303` 的 `IOSTB`/`DASTB`、功放偏置/静噪 DAC、`TTEMP`、充电控制 `PCON1/PCON2` | 频段滤波器与发射功率档位不可观测、动态温度保护与充放电硬件状态机缺失 | 实时观测发射功率档位与滤波器切换，支持高温保护与 ID-52 关机充电全流程验证 |
@@ -48,7 +48,8 @@
 - [/] **阶段 4：音频输入链（`DMAC5` + `TLV320AIC3105`）与外接附件**
   - [x] `TLV320AIC3105` 控制寄存器（`PORT8.0/PORT8.2` I2C 双页模型、`emu/hardware/board/codec.py`）与 `DMAC5`/`SSI RX` 麦克风输入注入（`0x0007F000` 4 KiB 环缓冲 + 硬件 DAC/ADC 增益静音联动 + 监控/快照/隔离采集验证）
   - [x] 外接耳麦/手咪插拔检测与音频路由切换（`emu/hardware/board/accessory.py` `SpMicJack`：`J301/J302` 插拔与机身扬声器自动静音、ID-52 Sub-CPU `payload[51].bit1` / ID-50 `PORTB.4` 外接 `MIC_PTT`、`IC37/IC38` `INTMIC`/`MICSW`/`BTMICSW` 实时路由遥测）
-  - [ ] 定位录音或 Voice TX 下固件主动置位 REN 和 DTE 的条件，验证持续采集与文件回放。
+  - [x] Voice Recorder 通过 PTT 启停，验证固件主动采集、REC Level 和 SD 卡 WAV。
+  - [ ] 验证 Voice TX、QSO 录音及机内文件回放。
 - [ ] **阶段 5：主板扩展 I/O、传感器与片上细部补完**
   - [ ] 主板 `IOSTB/DASTB`、功放功率/温度/充电状态机与 `SCI0`/`GROUPBL0`/`MPC`/SDHI 热插拔等补完
 
@@ -74,3 +75,13 @@ IC25 冷启动收到 106 次 I²C 写入，其中 Page 0 和 Page 1 分别计数
 **DV**。注入前低 RAM 中没有测试字符串。注入后首次找到 `JA1ABC` 和 `HELLO` 的位置分别为 `0x30D6` 和 `0x40740`。5 帧 AMBE 静音数据经混音器消费 800 个样本。该检查不覆盖屏幕显示和语音听感。两个频段分别计时，共享一条语音解码通道。快照保留待解码帧和已解码 PCM，恢复时重置解码器内部预测状态。
 
 **USB**。仅接入 VBUS 后，`PORT7.1=1`，USBE 和 DPRPU 均未置位，V94 请求计数为 0。控制与批量传输由寄存器级测试覆盖。下一步需跟踪 USB 菜单和板级检测输入是否触发固件初始化 `0xFFF7AD69`。
+
+
+## 四、Voice Recorder 录音和 REC Level
+
+运行 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_voice_recorder`。使用 1.27 未打补丁的测试夹具、ICF 转换 EEPROM 和内存中的 64 MiB FAT32 卡。启动至 11400 ticks，依次按 `MENU RIGHT ENT DOWN ENT ENT PTT`，每键按住 240 ticks，释放后运行 900 ticks。录音页的 PTT 使 `SSICR=0x9C2B3` 并启用 DMAC5。
+
+- PCM 路径经过 `0xFFED8671` 读取 DMAC5 目的指针，`0xFFED86D8/DB` 从每帧前两字节读取左声道。修复前用 1 kHz 测试音即可在 SD 卡 WAV 中找到非零样本，但电平全灰。
+- 电平另走 SCI1。收到 DSP 消息 `0x19` 后，`0xFFED9816` 将载荷首字节写入 `0x4D982`，`0xFFED9FB0` 转存到 `0x4D9E8`。固件在 `0xFFEB56B8` 读取、限制在 30 格内并处理衰减和峰值保持。`0xFFE7AE01/05` 把 `0x4BD85/86` 复制到 `0xFF8045/46`，`0xFFF2B096` 据此绘制。单独注入 `04 19 14 1A FF` 时亮 20 格。
+- 模型每 40 ms 取增益和限幅后的左声道绝对峰值，按每格 2 dB 估算，变化时通过 SCI1 上报。周期与刻度尚未实机标定。固件自行刷新 LCD。
+- 探针注入幅度 0.15 的 1 kHz 测试音 1600 ms，注入前、注入后 1200 和 3000 ticks 的电平依次为 0、27、0。再按 PTT 停止，读取 `/ID-52/VoiceRec` 下的 8 kHz 单声道 16 位 WAV，检查首尾静音和中间波形。截图和 WAV 保存在 `build/probes/127/rec/`。

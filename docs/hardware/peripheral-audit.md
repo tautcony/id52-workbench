@@ -73,7 +73,7 @@ flowchart LR
 | EEPROM、RTC | GPIO 上的[串行协议](external-peripherals.md)、配置持久化与时间推进 | 未逐项核实全部硬件模式 |
 | Sub-CPU、电源、ADC | [状态帧和电压采样](subcpu.md)、部分模拟量可注入 | 其他字段、命令和模拟信号来源待确认 |
 | SCI1 DSP、SCIFA10 Flash | [启动握手](hardware-boot.md)、版本读取、Flash 部分命令、ID-50 DSP 请求/响应帧与就绪引脚 | DSP 响应载荷字段语义、信号处理与真实擦写时序待验证 |
-| SSI、DAC、DMA | [音频模型](../../emu/hardware/board/audio.py) 有提示音及 PCM 输出，绑定 DMAC0/4/5 | 未见持续填充 DMAC5 的麦克风输入或通用 DMA 引擎 |
+| SSI、DAC、DMA | [音频模型](../../emu/hardware/board/audio.py) 有提示音及 PCM 输出，绑定 DMAC0/4/5 | [Voice Recorder 已验证 DMAC5 采集和 DSP 电平](hardware-roadmap.md#四voice-recorder-录音和-rec-level)，尚无通用 DMA 引擎 |
 | SYSTEM、GPIO、ICU、定时器 | [片内外设](onchip-peripherals.md) 覆盖启动和部分调度路径 | 引脚复用、时钟门控、其他通道及中断源需按访问核实 |
 | 片内代码及数据 Flash | [内存映射](rx-cpu.md) 与 FACI 同步擦写子集，低 Bank 初始为 FF | FCU 装载、忙时序、锁定位及断电恢复未完整模拟 |
 | [TF 卡（SDHI + DMAC2）](sd-card.md) | [SDHI 模型](../../emu/hardware/onchip/sdhi.py) 覆盖插卡检测、SDHC 初始化、块读写、设备内 `Format` 与镜像落盘 | 尚未验证热插拔、真实总线超时及卡写入保护切换 |

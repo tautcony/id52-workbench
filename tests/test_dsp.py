@@ -125,6 +125,31 @@ class DspSerialTests(unittest.TestCase):
         self.assertEqual(diag["requests"], len(ID52_PROTOCOL_RESPONSES))
         self.assertEqual(diag["responses"], len(ID52_PROTOCOL_RESPONSES))
 
+    def test_recorder_level_follows_captured_left_channel(self):
+        from emu.hardware.board.audio import AudioSink, DMAC5_BASE, SSICR, SSIFRDR
+
+        self.drain_boot()
+        audio = AudioSink(MemoryBus(b""))
+        self.dsp.attach_audio(audio)
+        audio.push_mic_samples([(-32768, 0)] * 320, stereo=True)
+        self.dsp.tick(40)
+        self.assertEqual(self.dsp.diagnostics()["pending"], 0)
+        audio.mem.write_u32(SSICR, 0x9C2B3)
+        audio.mem.write_u32(DMAC5_BASE, SSIFRDR)
+        audio.mem.write_u32(DMAC5_BASE + 4, 0x7F000)
+        audio.mem.write_u16(DMAC5_BASE + 0x10, 0x2201)
+        audio.mem.write_u16(DMAC5_BASE + 0x14, 0x008C)
+        audio.mem.write_u8(DMAC5_BASE + 0x1C, 1)
+        audio.tick(40)
+        self.dsp.tick(40)
+        self.assertEqual(self.read_frame(), b"\x04\x19\x1e\x00\xff")
+        self.send_frame(0x14)
+        self.assertEqual(self.read_frame(), b"\x04\x19\x1e\x00\xff")
+        audio.push_mic_samples([(0, 32767)] * 320, stereo=True)
+        audio.tick(40)
+        self.dsp.tick(40)
+        self.assertEqual(self.read_frame(), b"\x04\x19\x00\x00\xff")
+
     def test_id52_dv_rx_header_slow_data_and_ambe_audio(self):
         from emu.hardware.board.audio import AudioSink
         from emu.hardware.board.dsp_id52 import (
