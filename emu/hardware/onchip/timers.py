@@ -7,8 +7,8 @@ from collections.abc import Callable
 from emu.core.memory import MemoryBus
 
 PCLKB_HZ = 60_000_000
-STEPS_PER_MS = 10_000
-CYCLES_PER_STEP = 6
+STEPS_PER_MS = 15_000
+CYCLES_PER_STEP = 4
 
 CMT_PRESCALERS: dict[int, int] = {0: 8, 1: 32, 2: 128, 3: 512}
 _CMT_PRESCALE_TUPLE = (8, 32, 128, 512)

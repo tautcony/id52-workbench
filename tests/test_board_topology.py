@@ -333,6 +333,7 @@ class BoardTopologyTests(unittest.TestCase):
             root = Path(tmp) / "radio"
             create_directory(source, root)
             s = create_runtime_session(root, 0)
+            s.rtc.start = datetime(2026, 12, 18, 12, 34, 50)
             s._advance_ticks(6500)
 
             # Low lithium voltage without external DC enters deep software standby.
@@ -365,6 +366,15 @@ class BoardTopologyTests(unittest.TestCase):
             s._advance_ticks(3000)
             self.assertFalse(s._deep_standby)
             self.assertEqual(s.system.sbycr, 0x0000)
+
+            # With external DC + low lithium battery, 50J105 periodically re-enters
+            # the standby loop (0xFFEF9CDD) every ~512 ms and masks IRQ1 for ~31 ms;
+            # 0xFFEF9DE5 requires PWR high to re-arm IRQ1, so press PWR once armed.
+            for _ in range(10):
+                if s.icu.is_enabled(65):
+                    break
+                s._advance_ticks(10)
+            self.assertTrue(s.icu.is_enabled(65))
 
             s.begin_hold({"key": "PWR"})
             s._advance_ticks(1200)

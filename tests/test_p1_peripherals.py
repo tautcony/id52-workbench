@@ -17,7 +17,7 @@ from emu.hardware.onchip.icu import (
     ipr_index,
 )
 from emu.hardware.onchip.system import SystemController
-from emu.hardware.onchip.timers import TimerUnit
+from emu.hardware.onchip.timers import CYCLES_PER_STEP, TimerUnit
 from emu.runtime.session import EmuSession
 from tools.analysis.paths import FIXTURES
 
@@ -210,7 +210,7 @@ class TimerUnitTests(unittest.TestCase):
         mem.write_u8(0x8820A, 0x18)
         self.assertIsNone(timers.next_event_steps())
         mem.write_u8(0x8820B, 0x0D)
-        period = 5859 * 1024 // 6
+        period = 5859 * 1024 // CYCLES_PER_STEP
         self.assertEqual(timers.next_event_steps(), period)
         steps[0] = period - 1
         self.assertEqual(mem.read_u16(0x88208), 5858)
@@ -223,28 +223,30 @@ class TimerUnitTests(unittest.TestCase):
     def test_cmt_compare_match_prescaler_and_cycle_remainders(self) -> None:
         mem, icu, timers, steps = self._make_timers()
 
-        # CMT0: prescaler /8 (CMCR[1:0]=0), CMIE=1 (0x40), CMCOR=2 -> 3 ticks = 24 cycles = 4 steps.
+        # CMT0: prescaler /8 (CMCR[1:0]=0), CMIE=1 (0x40), CMCOR=2 -> 3 ticks = 24 cycles.
         mem.write_u16(0x00088002, 0x0040)  # CMT0.CMCR
         mem.write_u16(0x00088004, 0x0000)  # CMT0.CMCNT
         mem.write_u16(0x00088006, 0x0002)  # CMT0.CMCOR
         mem.write_u16(0x00088000, 0x0001)  # CMSTR0: start CMT0
 
-        self.assertEqual(timers.next_event_steps(0), 4)
+        match_steps = 24 // CYCLES_PER_STEP
+        self.assertEqual(timers.next_event_steps(0), match_steps)
 
-        # Advance 1 step at a time: 6, 12, 18 cycles (exact remainders: 6, 4, 2) -> no match yet.
-        for s in (1, 2, 3):
+        # Advance 1 step at a time: cycle remainders accumulate cleanly with no early match.
+        for s in range(1, match_steps):
             steps[0] = s
             timers.sync()
             self.assertEqual(icu.ir[28], 0)
         self.assertEqual(mem.read_u16(0x00088004), 2)
 
-        # Step 4 -> 24 cycles = 3 ticks -> compare match sets IR[28] and clears CMCNT to 0.
-        steps[0] = 4
+        # Final step -> 24 cycles = 3 ticks -> compare match sets IR[28] and clears CMCNT to 0.
+        steps[0] = match_steps
         timers.sync()
         self.assertEqual(icu.ir[28], 1)
         self.assertEqual(mem.read_u16(0x00088004), 0)
 
         # Verify CMT1..3 vectors (29, 30, 31) with prescaler /32 (CMCR[1:0]=1).
+        step_32 = (32 + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
         for ch, cmstr_addr, str_bit, base in (
             (1, 0x00088000, 0x02, 0x00088008),
             (2, 0x00088010, 0x01, 0x00088012),
@@ -252,9 +254,9 @@ class TimerUnitTests(unittest.TestCase):
         ):
             mem.write_u16(base + 0, 0x0041)  # CMIE=1, /32
             mem.write_u16(base + 2, 0x0000)  # CMCNT
-            mem.write_u16(base + 4, 0x0000)  # CMCOR=0 -> 1 tick = 32 cycles = ceil(32/6)=6 steps
+            mem.write_u16(base + 4, 0x0000)  # CMCOR=0 -> 1 tick = 32 cycles
             mem.write_u16(cmstr_addr, mem.read_u16(cmstr_addr) | str_bit)
-            target = steps[0] + 6
+            target = steps[0] + step_32
             steps[0] = target - 1
             timers.sync()
             self.assertEqual(icu.ir[28 + ch], 0)
@@ -265,40 +267,39 @@ class TimerUnitTests(unittest.TestCase):
     def test_tpu_free_running_compare_clear_wrap_and_polled_deadline(self) -> None:
         mem, icu, timers, steps = self._make_timers()
 
-        # TPU1 (base 0x88120): free-running (CCLR=0), /1 (TCR=0), TGRA=10, TGRB=20, TIER=0x03.
+        # TPU1 (base 0x88120): free-running (CCLR=0), /1 (TCR=0), TIER=0x03.
         mem.write_u8(0x00088120, 0x00)   # TPU1.TCR: CCLR=0, /1
         mem.write_u8(0x00088124, 0x03)   # TPU1.TIER: TGIEA | TGIEB
         mem.write_u16(0x00088126, 0xFFFC)  # TPU1.TCNT near wrap
-        mem.write_u16(0x00088128, 0x0002)  # TPU1.TGRA -> 6 ticks away (wrap mod 65536)
-        mem.write_u16(0x0008812A, 0x0008)  # TPU1.TGRB -> 12 ticks away
+        mem.write_u16(0x00088128, (0xFFFC + CYCLES_PER_STEP) & 0xFFFF)  # TGRA -> 1 step away
+        mem.write_u16(0x0008812A, (0xFFFC + 2 * CYCLES_PER_STEP) & 0xFFFF)  # TGRB -> 2 steps away
         mem.write_u8(0x00088100, 0x02)   # TSTR: start TPU1
 
-        # 6 ticks * 1 cycle / 6 cycles_per_step = 1 step.
         self.assertEqual(timers.next_event_steps(0), 1)
         steps[0] = 1
         timers.sync()
-        self.assertEqual(mem.read_u16(0x00088126), 0x0002)
+        self.assertEqual(mem.read_u16(0x00088126), (0xFFFC + CYCLES_PER_STEP) & 0xFFFF)
         self.assertEqual(mem.read_u8(0x00088125) & 0x03, 0x01)  # TSR.TGFA
         self.assertEqual(icu.ir[144], 1)  # TPU1.TGIA
         self.assertEqual(icu.ir[135], 0)  # TPU1.TGIB not yet
 
         steps[0] = 2
         timers.sync()
-        self.assertEqual(mem.read_u16(0x00088126), 0x0008)
+        self.assertEqual(mem.read_u16(0x00088126), (0xFFFC + 2 * CYCLES_PER_STEP) & 0xFFFF)
         self.assertEqual(mem.read_u8(0x00088125) & 0x03, 0x03)  # TSR.TGFA | TGFB
         self.assertEqual(icu.ir[135], 1)  # TPU1.TGIB
         mem.write_u8(0x00088100, 0x00)  # stop TPU1
 
-        # TPU2 (base 0x88130): CCLR=1 (clear on TGRA), /64 (TCR=0x23), TGRA=2 (3 ticks = 192 cycles = 32 steps).
+        # TPU2 (base 0x88130): CCLR=1 (clear on TGRA), /64 (TCR=0x23), TGRA=2 (3 ticks = 192 cycles).
         # Polled mode: TIER.TGIEA=1, ICU.IER[138]=0 -> next_event_steps() must STILL predict exact step.
         mem.write_u8(0x00088130, 0x23)   # CCLR=1, /64
         mem.write_u8(0x00088134, 0x01)   # TIER.TGIEA=1
         mem.write_u16(0x00088136, 0x0000)
-        mem.write_u16(0x00088138, 0x0002)  # TGRA=2 -> period=3 ticks = 192 cycles = 32 steps
+        mem.write_u16(0x00088138, 0x0002)  # TGRA=2 -> period=3 ticks = 192 cycles
         mem.write_u8(0x00088100, 0x04)   # start TPU2
 
         self.assertFalse(icu.is_enabled(138))
-        expected = steps[0] + 32
+        expected = steps[0] + 192 // CYCLES_PER_STEP
         self.assertEqual(timers.next_event_steps(steps[0]), expected)
         steps[0] = expected - 1
         timers.sync()
@@ -313,7 +314,7 @@ class TimerUnitTests(unittest.TestCase):
         mem.write_u8(0x00088130, 0x40)   # CCLR=2, /1
         mem.write_u8(0x00088134, 0x02)   # TIER.TGIEB=1
         mem.write_u16(0x00088136, 0x0000)
-        mem.write_u16(0x0008813A, 0x0005)  # TGRB=5 -> 6 ticks = 1 step
+        mem.write_u16(0x0008813A, CYCLES_PER_STEP - 1)  # 1 step
         mem.write_u8(0x00088100, 0x04)
         steps[0] += 1
         timers.sync()
@@ -326,7 +327,7 @@ class TimerUnitTests(unittest.TestCase):
             mem.write_u8(base + 0x00, 0x20)  # CCLR=1, /1
             mem.write_u8(base + 0x04, 0x01)  # TIER.TGIEA=1
             mem.write_u16(base + 0x06, 0x0000)
-            mem.write_u16(base + 0x08, 0x0005)  # 6 ticks = 1 step
+            mem.write_u16(base + 0x08, CYCLES_PER_STEP - 1)  # 1 step
             mem.write_u8(0x00088100, 1 << ch)
             steps[0] += 1
             timers.sync()
@@ -344,8 +345,8 @@ class TimerUnitTests(unittest.TestCase):
 
         # Start CMTW0 (CMWSTR.bit0 = 1).
         mem.write_u16(0x00094280, 0x0001)
-        # Advance 4 steps = 24 cycles = 3 ticks -> 0xFFFFFFFE + 3 = 1 (mod 2^32).
-        steps[0] += 4
+        # Advance 24 cycles = 3 ticks -> 0xFFFFFFFE + 3 = 1 (mod 2^32).
+        steps[0] += 24 // CYCLES_PER_STEP
         self.assertEqual(mem.read_u32(0x00094290), 1)
         # Verify CMWCOR is readable/writable.
         mem.write_u32(0x00094294, 0x12345678)
