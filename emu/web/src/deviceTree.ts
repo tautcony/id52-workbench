@@ -7,6 +7,9 @@ import GpioPanel from './components/GpioPanel.vue'
 import AdcPanel from './components/AdcPanel.vue'
 import PowerPanel from './components/PowerPanel.vue'
 import DisplayPanel from './components/DisplayPanel.vue'
+import DspPanel from './components/DspPanel.vue'
+import UsbPanel from './components/UsbPanel.vue'
+import AccessoryPanel from './components/AccessoryPanel.vue'
 import AudioPanel from './components/AudioPanel.vue'
 import SubCpuPanel from './components/SubCpuPanel.vue'
 import ClockPanel from './components/ClockPanel.vue'
@@ -54,6 +57,7 @@ export const DEVICE_TREE: DeviceGroup[] = [
     nodes: [
       { id: 'interrupt', label: '中断定时', component: InterruptPanel },
       { id: 'gpio', label: 'GPIO', component: GpioPanel },
+      { id: 'usb', label: 'USB', component: UsbPanel, active: s => !!s?.devices.usb?.vbus },
       { id: 'adc', label: 'ADC', component: AdcPanel },
     ],
   },
@@ -67,12 +71,19 @@ export const DEVICE_TREE: DeviceGroup[] = [
         component: PowerPanel,
         active: s => Boolean(s?.external_connected),
       },
+      { id: 'dsp', label: 'DSP / DV', component: DspPanel, active: s => !!s?.devices.dsp?.dv_rx_active?.some(Boolean) },
       { id: 'lcd', label: '显示', component: DisplayPanel },
       {
         id: 'audio',
         label: '音频',
         component: AudioPanel,
         active: (_, audioEnabled) => audioEnabled,
+      },
+      {
+        id: 'accessory',
+        label: '外接附件',
+        component: AccessoryPanel,
+        active: s => !!(s?.devices.accessory?.sp_plugged || s?.devices.accessory?.mic_plugged),
       },
       {
         id: 'subcpu',

@@ -277,7 +277,11 @@ class DspSerial(DspDevice):
         )
         self._dv_rx_active[band] = True
         self._dv_rx_remaining_ms[band] = duration_ms
-        self._dv_rx_headers[band] = parse_dv_header39(header_payload[:39])
+        self._dv_rx_headers[band] = {
+            **parse_dv_header39(header_payload[:39]),
+            "message": message.encode("ascii", "replace")[:20].decode("ascii"),
+            "crc_error": crc_error,
+        }
 
         # Queue status (carrier active) -> 0x04 DV header -> optional 0x08 slow data.
         self._enqueue_status()
@@ -381,6 +385,8 @@ class DspSerial(DspDevice):
             "dv_rx_active": list(self._dv_rx_active),
             "dv_rx_headers": list(self._dv_rx_headers),
             "dv_tx_header": self._last_tx_header,
+            "dv_tx_slow_data": self._tx_slow_data[-8:],
+            "dv_rx_remaining_ms": list(self._dv_rx_remaining_ms),
             "dv_voice_frames_rx": self._dv_voice_frames_rx,
             "dv_voice_queued": len(self._dv_voice_queue),
             "ambe_decoder": self._ambe.backend,

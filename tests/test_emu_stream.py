@@ -33,6 +33,25 @@ class HoldTests(unittest.TestCase):
         with patch.object(self.stream, "messages", return_value=messages):
             self.stream.serve(Mock(), ws or self.ws)
 
+    def test_device_panel_controls_and_restored_telemetry(self):
+        self.send(
+            dict(type="dsp", band=1, message="HELLO", duration_ms=350, crc_error=True),
+            dict(type="usb", connected=True, civ="FE FE A4 E0 03 FD"),
+            dict(type="accessory", preset="speaker_mic"),
+            dict(type="audio", pcm_base64="AQD//w==", channels=2),
+        )
+        saved = self.session.save_snapshot()
+        self.send(dict(type="audio", action="clear"), dict(type="accessory", preset="none"))
+        self.session.load_snapshot(saved)
+        devices = self.stream.state_dict()["devices"]
+        dsp = devices["dsp"]
+        self.assertEqual(dsp["dv_rx_remaining_ms"], [0, 350])
+        self.assertEqual(dsp["dv_rx_headers"][1]["message"], "HELLO")
+        self.assertTrue(dsp["dv_rx_headers"][1]["crc_error"])
+        self.assertEqual(devices["usb"]["traffic"][0]["size"], 6)
+        self.assertEqual(devices["audio"]["rx_pending_frames"], 1)
+        self.assertEqual(devices["accessory"]["preset"], "speaker_mic")
+
     def test_deep_standby_stops_at_rtc_and_input_boundaries(self):
         s = self.session
         del s._run_steps
