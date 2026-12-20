@@ -36,7 +36,7 @@ from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
 from emu.hardware.onchip.usb import UsbController
-from emu.hardware.onchip.timers import TimerUnit
+from emu.hardware.onchip.timers import STEPS_PER_MS, TimerUnit
 from emu.runtime.display_text import DisplayText
 from emu.runtime.models import BoardModel, resolve_model
 from emu.utils.firmware import image_diagnostics
@@ -53,8 +53,8 @@ _PORTF_BLED_MASK = 1 << 5
 _BLACK_FRAME = bytes(FB_SIZE)
 
 BOOT_STEPS = 60_000
-STEPS_PER_TICK = 10_000  # 1 ms of emulated time: tick 中断 + 这段时间的指令
-MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 6M 条指令）
+STEPS_PER_TICK = STEPS_PER_MS  # 1 ms of emulated time: tick 中断 + 这段时间的指令
+MAX_TICK_BATCH = 600  # 单次请求最多推进 600 ms（约 9M 条指令）
 MAX_STEPS_BATCH = 5_000_000
 
 STALL_TICKS = 3000  # 连续 3 秒 PC 困在同一小窗口即判定执行停滞并告警
@@ -197,6 +197,10 @@ class EmuMachine:
         parallel = self.chips.get("parallel") if self.model.has_parallel_nor else None
         self.mem = MemoryBus(b"", b"" if parallel else self.ext_flash, diagnostics=self.diagnostics,
                              has_psram=self.model.has_psram)
+        # Uninitialised SRAM at address zero must not alias an empty string
+        # in ID-52 Voice TX. An explicit RAM image below takes precedence.
+        if self.model.name == "ID-52":
+            self.mem.ram_low[:4] = b"\xff" * 4
         self.mem.attach_flash(self.chips["rx-code"], self.chips["rx-data"])
         if parallel:
             self.mem.ext_flash = parallel.data

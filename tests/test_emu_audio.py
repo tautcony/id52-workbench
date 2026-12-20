@@ -6,7 +6,7 @@ import unittest
 from emu.core.memory import MemoryBus
 from emu.hardware.board.audio import AUDIO_SAMPLE_RATE, DMAC4_BASE, SSI_BASE, AudioSink
 from emu.hardware.onchip.icu import Icu
-from emu.hardware.onchip.timers import TimerUnit
+from emu.hardware.onchip.timers import CYCLES_PER_STEP, TimerUnit
 
 
 class AudioSinkTests(unittest.TestCase):
@@ -140,8 +140,9 @@ class AudioSinkTests(unittest.TestCase):
         self.mem.write_u8(0x87305, 1)
         self.start_cmt_beep()
 
+        period_steps = ((0xBC + 1) * 32 + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
         for _ in range(2):
-            steps += 1024
+            steps += period_steps
             timers.sync()
             self.assertFalse(icu.is_pending(29))
             self.assertEqual(self.mem.read_u8(0x8201C), 1)
@@ -151,13 +152,13 @@ class AudioSinkTests(unittest.TestCase):
 
         self.mem.write_u32(0x82008, 1)
         self.mem.write_u16(0x82010, 0x1101)
-        steps += 1024
+        steps += period_steps
         timers.sync()
         self.assertFalse(icu.is_pending(29))
         self.assertEqual(self.mem.read_u8(0x8201C), 0)
         self.assertEqual(self.mem.read_u32(0x82008), 0)
 
-        steps += 1024
+        steps += period_steps
         timers.sync()
         self.assertTrue(icu.is_pending(29))
 
