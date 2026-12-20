@@ -228,7 +228,7 @@ class EmuMachine:
             on_deadline_changed=self._request_reschedule,
         )
         self.timers.install(self.mem)
-        self.icu.before_ir_read = self.timers.sync
+        self.icu.before_ir_read = self.timers.sync_irqs
         self.gpio = GpioController()
         self.gpio.install(self.mem)
         self.adc = S12AdController()

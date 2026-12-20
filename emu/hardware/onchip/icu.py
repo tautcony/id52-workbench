@@ -25,12 +25,12 @@ _CMT_IPR_MAP = {
     30: 6,
     31: 7,
 }
+_IPR_INDEX = tuple(_CMT_IPR_MAP.get(v, v) for v in range(256))
 
 
 def ipr_index(vector: int) -> int:
     """Return the IPR register index for an RX interrupt vector."""
-    v = vector & 0xFF
-    return _CMT_IPR_MAP.get(v, v)
+    return _IPR_INDEX[vector & 0xFF]
 
 
 class Icu:
@@ -167,9 +167,17 @@ class Icu:
     def _read_ir(self, addr: int, width: int) -> int:
         if self.before_ir_read is not None:
             self.before_ir_read()
+        if width == 1:
+            idx = addr - IR_BASE
+            return self.ir[idx] if 0 <= idx < 256 else 0
         return self._read_be(addr, width, self._read_ir_byte)
 
     def _write_ir(self, addr: int, width: int, val: int) -> None:
+        if width == 1:
+            idx = addr - IR_BASE
+            if 0 <= idx < 256 and (val & 1) == 0:
+                self.ir[idx] = 0
+            return
         self._write_be(addr, width, val, self._write_ir_byte)
 
     def _read_ier_byte(self, addr: int) -> int:
@@ -182,9 +190,17 @@ class Icu:
             self.ier[idx] = byte & 0xFF
 
     def _read_ier(self, addr: int, width: int) -> int:
+        if width == 1:
+            idx = addr - IER_BASE
+            return self.ier[idx] if 0 <= idx < 32 else 0
         return self._read_be(addr, width, self._read_ier_byte)
 
     def _write_ier(self, addr: int, width: int, val: int) -> None:
+        if width == 1:
+            idx = addr - IER_BASE
+            if 0 <= idx < 32:
+                self.ier[idx] = val & 0xFF
+            return
         self._write_be(addr, width, val, self._write_ier_byte)
 
     def _read_ipr_byte(self, addr: int) -> int:
@@ -197,9 +213,17 @@ class Icu:
             self.ipr[idx] = byte & 0x0F
 
     def _read_ipr(self, addr: int, width: int) -> int:
+        if width == 1:
+            idx = addr - IPR_BASE
+            return self.ipr[idx] if 0 <= idx < 256 else 0
         return self._read_be(addr, width, self._read_ipr_byte)
 
     def _write_ipr(self, addr: int, width: int, val: int) -> None:
+        if width == 1:
+            idx = addr - IPR_BASE
+            if 0 <= idx < 256:
+                self.ipr[idx] = val & 0x0F
+            return
         self._write_be(addr, width, val, self._write_ipr_byte)
 
     def _read_dmrsr_byte(self, addr: int) -> int:
@@ -291,19 +315,23 @@ class Icu:
         """Return ``(vector, priority)`` of the highest-priority deliverable IRQ."""
         if not (psw & PSW_I):
             return None
-        cpu_ipl = (psw >> 24) & 0x0F
-        best_vec: int | None = None
-        best_prio = cpu_ipl
-        for v in range(256):
-            if not self.ir[v]:
-                continue
-            if not (self.ier[v >> 3] & (1 << (v & 7))):
-                continue
-            prio = self.ipr[ipr_index(v)] & 0x0F
-            if prio > best_prio:
-                best_prio = prio
-                best_vec = v
-        if best_vec is None:
+        ir = self.ir
+        v = ir.find(1)
+        if v < 0:
+            return None
+        ier = self.ier
+        ipr = self.ipr
+        ipr_idx = _IPR_INDEX
+        best_vec = -1
+        best_prio = (psw >> 24) & 0x0F
+        while v >= 0:
+            if ier[v >> 3] & (1 << (v & 7)):
+                prio = ipr[ipr_idx[v]] & 0x0F
+                if prio > best_prio:
+                    best_prio = prio
+                    best_vec = v
+            v = ir.find(1, v + 1)
+        if best_vec < 0:
             return None
         return (best_vec, best_prio)
 

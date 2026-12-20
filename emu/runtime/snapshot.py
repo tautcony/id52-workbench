@@ -721,6 +721,7 @@ def apply_snapshot(
         "cmwicr0", "cmwicr1", "cmwocr0", "cmwocr1", "rem",
     ):
         setattr(timers._cmtw, field, int(cmtw_d[field]))
+    timers.rebuild_caches()
 
     # Apply GPIO (direct copy without firing watchers).
     if "utc_epoch" in manifest:

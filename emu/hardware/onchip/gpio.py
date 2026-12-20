@@ -50,6 +50,9 @@ class GpioController:
         self._watchers: dict[
             tuple[int, int], list[Callable[[int, int, int, int], None]]
         ] = {}
+        self._pin_watchers: list[tuple[Callable[[int, int, int, int], None], ...]] = [
+            () for _ in range(_NUM_PORTS * 8)
+        ]
         self._watched_ports: set[int] = set()
         self._watched_mask = bytearray(_NUM_PORTS)
 
@@ -120,6 +123,8 @@ class GpioController:
         callback: Callable[[int, int, int, int], None],
     ) -> None:
         self._watchers.setdefault((port, pin), []).append(callback)
+        slot = (port << 3) | pin
+        self._pin_watchers[slot] = self._pin_watchers[slot] + (callback,)
         self._watched_ports.add(port)
         self._watched_mask[port] |= 1 << pin
 
@@ -128,16 +133,17 @@ class GpioController:
         diff = (old_val ^ new_val) & self._watched_mask[port]
         if not diff:
             return
-        watchers = self._watchers
+        base = port << 3
+        pin_watchers = self._pin_watchers
         while diff:
             lsb = diff & -diff
             pin = lsb.bit_length() - 1
             diff ^= lsb
-            cbs = watchers.get((port, pin))
+            cbs = pin_watchers[base | pin]
             if cbs:
                 old_lvl = (old_val >> pin) & 1
                 new_lvl = (new_val >> pin) & 1
-                for cb in list(cbs):
+                for cb in cbs:
                     cb(port, pin, old_lvl, new_lvl)
 
     def _read_byte(self, offset: int) -> int:
@@ -159,9 +165,11 @@ class GpioController:
         val &= 0xFF
         if offset < 0x20:
             port = offset
-            if self.pdr[port] == val:
+            old_reg = self.pdr[port]
+            if old_reg == val:
                 return
-            if self._watched_mask[port]:
+            wmask = self._watched_mask[port]
+            if wmask and ((old_reg ^ val) & wmask):
                 old_val = self.read_port(port)
                 self.pdr[port] = val
                 self._notify_port_change(port, old_val)
@@ -169,9 +177,11 @@ class GpioController:
                 self.pdr[port] = val
         elif offset < 0x40:
             port = offset - 0x20
-            if self.podr[port] == val:
+            old_reg = self.podr[port]
+            if old_reg == val:
                 return
-            if self._watched_mask[port]:
+            wmask = self._watched_mask[port]
+            if wmask and ((old_reg ^ val) & wmask):
                 old_val = self.read_port(port)
                 self.podr[port] = val
                 self._notify_port_change(port, old_val)
@@ -200,9 +210,11 @@ class GpioController:
                 self._notify_port_change(port, old_val)
         elif offset < 0xE0:
             port = offset - 0xC0
-            if self.pcr[port] == val:
+            old_reg = self.pcr[port]
+            if old_reg == val:
                 return
-            if self._watched_mask[port]:
+            wmask = self._watched_mask[port]
+            if wmask and ((old_reg ^ val) & wmask):
                 old_val = self.read_port(port)
                 self.pcr[port] = val
                 self._notify_port_change(port, old_val)

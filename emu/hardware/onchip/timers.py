@@ -99,6 +99,8 @@ class TpuChannel:
     __slots__ = (
         "ch",
         "has_cd",
+        "_vec_a",
+        "_vec_b",
         "tcr",
         "tmdr",
         "tior",
@@ -117,6 +119,9 @@ class TpuChannel:
     def __init__(self, ch: int) -> None:
         self.ch = ch
         self.has_cd = ch in (0, 3)
+        vecs = TPU_VECTORS.get(ch)
+        self._vec_a = vecs.get("A", 0) if vecs else 0
+        self._vec_b = vecs.get("B", 0) if vecs else 0
         self.tcr = 0
         self.tmdr = 0
         self.tior = 0
@@ -224,25 +229,25 @@ class TpuChannel:
                 matched_b = True
             self.tcnt = (old_tcnt + ticks) & 0xFFFF
 
-        vecs = TPU_VECTORS.get(self.ch)
         if matched_a:
             self.tsr |= 0x01
-            if (self.tier & 0x01) and vecs and "A" in vecs:
-                icu.raise_irq(vecs["A"])
+            if (self.tier & 0x01) and self._vec_a:
+                icu.raise_irq(self._vec_a)
         if matched_b:
             self.tsr |= 0x02
-            if (self.tier & 0x02) and vecs and "B" in vecs:
-                icu.raise_irq(vecs["B"])
+            if (self.tier & 0x02) and self._vec_b:
+                icu.raise_irq(self._vec_b)
 
     def ticks_to_next_irq(self) -> int | None:
         if not self.running:
             return None
-        vecs = TPU_VECTORS.get(self.ch)
-        if not vecs:
+        vec_a = self._vec_a
+        vec_b = self._vec_b
+        if not (vec_a or vec_b):
             return None
         best: int | None = None
         cclr = (self.tcr >> 5) & 0x7
-        if (self.tier & 0x01) and "A" in vecs:
+        if (self.tier & 0x01) and vec_a:
             if cclr == 1:
                 d = (
                     (self.tgra - self.tcnt) + 1
@@ -252,7 +257,7 @@ class TpuChannel:
             else:
                 d = ((self.tgra - self.tcnt) & 0xFFFF) or 65536
             best = d if best is None or d < best else best
-        if (self.tier & 0x02) and "B" in vecs:
+        if (self.tier & 0x02) and vec_b:
             if cclr == 2:
                 d = (
                     (self.tgrb - self.tcnt) + 1
@@ -381,11 +386,26 @@ class TimerUnit:
         self._tsyr = 0
         self._tmr = TmrPair()
         self._cmtw = CmtwChannel()
+        self._active_cmt: tuple[CmtChannel, ...] = ()
+        self._active_tpu: tuple[TpuChannel, ...] = ()
+        self._tmr_active = False
+        self._cmtw_active = False
+        self._deadline_valid = False
+        self._cached_deadline: int | None = None
         self._cmt_start_cbs: dict[int, list[Callable[[bool], None]]] = {
             i: [] for i in range(4)
         }
 
+    def rebuild_caches(self) -> None:
+        self._active_cmt = tuple(ch for ch in self._cmt if ch.running)
+        self._active_tpu = tuple(ch for ch in self._tpu if ch.running)
+        self._tmr_active = self._tmr.running()
+        self._cmtw_active = bool(self._cmtw.cmwstr & 0x01)
+        self._deadline_valid = False
+        self._cached_deadline = None
+
     def _notify_deadline(self) -> None:
+        self._deadline_valid = False
         if self._on_deadline_changed is not None:
             self._on_deadline_changed()
 
@@ -405,6 +425,12 @@ class TimerUnit:
         self._tsyr = 0
         self._tmr = TmrPair()
         self._cmtw.reset()
+        self._active_cmt = ()
+        self._active_tpu = ()
+        self._tmr_active = False
+        self._cmtw_active = False
+        self._deadline_valid = False
+        self._cached_deadline = None
 
     def sync(self, current_steps: int | None = None) -> None:
         now = self._get_steps() if current_steps is None else current_steps
@@ -414,24 +440,42 @@ class TimerUnit:
         self._last_steps = now
         delta_cycles = delta_steps * CYCLES_PER_STEP
         icu = self._icu
-        self._tmr.advance(delta_cycles, icu)
-        for ch in self._cmt:
-            if ch.running:
-                ch.advance(delta_cycles, icu)
-        for ch in self._tpu:
-            if ch.running:
-                ch.advance(delta_cycles, icu)
-        if self._cmtw.cmwstr & 0x01:
+        if self._tmr_active:
+            self._tmr.advance(delta_cycles, icu)
+        for ch in self._active_cmt:
+            ch.advance(delta_cycles, icu)
+        for ch in self._active_tpu:
+            ch.advance(delta_cycles, icu)
+        if self._cmtw_active:
             self._cmtw.advance(delta_cycles)
+        if self._deadline_valid and self._cached_deadline is not None and now >= self._cached_deadline:
+            self._deadline_valid = False
+
+    def sync_irqs(self, current_steps: int | None = None) -> None:
+        """Fast sync for ICU IR polling: skip full sync before the next timer IRQ deadline."""
+        if self._deadline_valid:
+            deadline = self._cached_deadline
+            if deadline is None:
+                return
+            now = self._get_steps() if current_steps is None else current_steps
+            if now < deadline:
+                return
+            self.sync(now)
+            return
+        self.sync(current_steps)
 
     def next_event_steps(self, current_steps: int | None = None, *, sync_first: bool = True) -> int | None:
         now = self._get_steps() if current_steps is None else current_steps
         if sync_first:
             self.sync(now)
+        if self._deadline_valid:
+            deadline = self._cached_deadline
+            if deadline is None or now < deadline:
+                return deadline
         earliest: int | None = None
 
-        for ch in self._cmt:
-            if not ch.running or not (ch.cmcr & 0x40):
+        for ch in self._active_cmt:
+            if not (ch.cmcr & 0x40):
                 continue
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
@@ -443,9 +487,7 @@ class TimerUnit:
                 if earliest is None or cand < earliest:
                     earliest = cand
 
-        for ch in self._tpu:
-            if not ch.running:
-                continue
+        for ch in self._active_tpu:
             ticks = ch.ticks_to_next_irq()
             if ticks is not None:
                 cycles_needed = ticks * _TPU_PRESCALE_TUPLE[ch.tcr & 0x7] - ch.rem
@@ -456,11 +498,14 @@ class TimerUnit:
                 if earliest is None or cand < earliest:
                     earliest = cand
 
-        if self._tmr.running() and self._tmr.regs[0] & 0x40:
+        if self._tmr_active and self._tmr.regs[0] & 0x40:
             cycles = self._tmr.distance() * self._tmr.DIVISOR - self._tmr.rem
             deadline = now + (cycles + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
             if earliest is None or deadline < earliest:
                 earliest = deadline
+        if now == self._last_steps:
+            self._cached_deadline = earliest
+            self._deadline_valid = True
         return earliest
 
     # -- Register installation -----------------------------------------------
@@ -479,6 +524,7 @@ class TimerUnit:
             self.sync()
             offset = addr - TmrPair.BASE
             self._tmr.regs[offset:offset + size] = value.to_bytes(size, "big")
+            self._tmr_active = self._tmr.running()
             self._notify_deadline()
 
         mem.bind_region(TmrPair.BASE, 12, read=read_tmr, write=write_tmr, name="TMR0/1")
@@ -496,6 +542,7 @@ class TimerUnit:
 
             def _set(val: int) -> None:
                 self.sync()
+                changed = False
                 for offset in (0, 1):
                     idx = base_ch + offset
                     ch = self._cmt[idx]
@@ -503,8 +550,11 @@ class TimerUnit:
                     old_run = ch.running
                     ch.running = new_run
                     if new_run != old_run:
+                        changed = True
                         for cb in self._cmt_start_cbs[idx]:
                             cb(new_run)
+                if changed:
+                    self._active_cmt = tuple(c for c in self._cmt if c.running)
                 self._notify_deadline()
 
             mem.bind_register(addr, 2, _get, _set, name=name)
@@ -560,6 +610,7 @@ class TimerUnit:
             self._tstr = v & 0x3F
             for i, ch in enumerate(self._tpu):
                 ch.running = bool(self._tstr & (1 << i))
+            self._active_tpu = tuple(c for c in self._tpu if c.running)
             self._notify_deadline()
 
         def get_tsyr() -> int:
@@ -718,6 +769,7 @@ class TimerUnit:
         def set_cmwstr(v: int) -> None:
             self.sync()
             c.cmwstr = v & 0xFFFF
+            self._cmtw_active = bool(c.cmwstr & 0x01)
             self._notify_deadline()
 
         def get_cmwcr() -> int:
