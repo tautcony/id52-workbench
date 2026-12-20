@@ -141,7 +141,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 
 ### 2.2 SCI1 DSP 串口（`IC18`：`TI TMS320C5517AZCHA20`，`emu/hardware/board/dsp.py` / `dsp_id52.py` / `dsp_id50.py`）
 - `dsp.py` 提供公共基类 `DspDevice`：版本字段解析、SCI1 寄存器与 `RDRF`/`ORER` 中断、以及两机共用的时钟同步物理层——绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`，低有效）、`PORT3.4`（`DSP_REQ`，接收队列非空时拉高）与 `ICU.IR[60]`（`SCI1_RXI`）。复位时队列预置 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`）并拉高 `PORT3.4`；仅当 `CS#` 拉低且主控写 `TDR` 时按字节同步交换，队列排空后拉低 `PORT3.4`。
-- `DspSerial` 用于 ID-52：直接复用 `DspDevice` 的启动帧同步传输与快照逻辑。
+- `DspSerial` 用于 ID-52：复用 `DspDevice` 的启动帧同步传输，在运行期处理 DV 状态、呼号和慢速数据。见[音频与 DSP 固件验证](hardware-roadmap.md#probe-audio)。
 - `DspProtocol` 用于 ID-50：复用同一时钟同步传输层，在启动帧传输完成后将 `PORTJ.5`（DSP 就绪）和 `PORTJ.3`（语音帧发送就绪，`0xFFEB7A54` 轮询）同时拉高，不再由 `tick()` 异步推送 `RDR` 字节。
 - ID-50 更新 DAT 只提供 `0x00000..0x2FFFF` 的 DSP 应用镜像；主控还会校验 SPI Flash `0x3FFEE` 的 DSP 引导版本字段 `0.10-000`。`id52 runtime` 创建目录时通过模型声明的 `seed_dsp_flash` 钩子写入该出厂字段；已有目录应重新生成。
 - ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。`CS#` 拉低时主控写入 `TDR` 的字节进入请求解析器，请求/响应长度按 `0xFFEC473E` 的长度表实现：
@@ -161,7 +161,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - **可复用探测**：GPIO / Sub-CPU / ADC 端口扫描与主循环 IO 追踪见 `python -m tools.analysis.probe_hw`（[侧键验证](side-keys.md)）。
 
 ### 2.4 纯硬件语音与提示音（`IC25`：`TI TLV320AIC3105`，`emu/hardware/board/audio.py`）
-- **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲（ID-52）抽取 16-bit 音频帧，并与可选 DSP 语音队列（ID-50 经 `Ambe2400Decoder` 解码的 8 kHz 单声道 PCM，单声道混入左右声道）及提示音混音后输出至前端 Web Audio。
+- **语音 PCM**：`AudioSink.tick()` 按 8 kHz 从 `SSI` + `DMAC4` 环形缓冲（ID-52）抽取 16-bit 音频帧，并与可选 DSP 语音队列（ID-50 语音播报与 ID-52 DV 经 `Ambe2400Decoder` 解码的 8 kHz 单声道 PCM，单声道混入左右声道）及提示音混音后输出至前端 Web Audio。
 - **提示音合成**：绑定 `CMT1`、`DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），当 `CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000` 时按定时器频率合成方波提示音；固件切为单次排空（`0x1101`）后由 CPU ISR 停表。
 
 ## 3. 关联测试

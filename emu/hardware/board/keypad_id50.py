@@ -112,6 +112,8 @@ class KeypadId50(KeypadDevice):
         )
         self._drive_encoders()
         self._gpio.set_external_input(PORTB, 5, 0 if "PTT" in self.pressed_keys else 1)
+        mic_ptt = ("MIC_PTT" in self.pressed_keys) or self.external_mic_ptt
+        self._gpio.set_external_input(PORTB, 4, 1 if mic_ptt else 0)
         self._sync_matrix()
 
     def _sync_matrix(self) -> None:

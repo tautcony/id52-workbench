@@ -7,7 +7,7 @@ from typing import Any
 from emu.hardware.onchip.gpio import GpioController
 
 ALL_KEY_NAMES: frozenset[str] = frozenset({
-    "SQL", "PWR", "PTT",
+    "SQL", "PWR", "PTT", "MIC_PTT",
     "MODE", "LEFT", "MENU",
     "DOWN", "ENT", "UP",
     "M_CALL", "RIGHT", "V_MHZ",
@@ -30,8 +30,13 @@ class KeypadDevice:
 
     def __init__(self) -> None:
         self.pressed_keys: set[str] = set()
+        self.external_mic_ptt: bool = False
         self._gpio: GpioController | None = None
         self._subcpu: Any = None
+
+    def set_external_mic_ptt(self, pressed: bool) -> None:
+        self.external_mic_ptt = bool(pressed)
+        self._sync_outputs()
 
     def install(self, gpio: GpioController, subcpu: Any = None) -> None:
         self._gpio = gpio
