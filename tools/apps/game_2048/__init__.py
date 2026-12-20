@@ -169,7 +169,16 @@ class RxCode(Code):
             pack_into("<h", self.image, pc + 1, disp)
 
 
-def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
+def install(
+    rx: bytearray,
+    *,
+    code_off: int,
+    sprite_va: int,
+    startup_next: int | None = None,
+    lcd_cmp_next: int = 0x18BB06,
+    lcd_draw_next: int | None = None,
+    on_activity_fns: list[int] | None = None,
+) -> dict[str, int]:
     """Emit RX71M 2048 routines, dual-theme NOR renderer, Main MENU Page 2 & input hooks."""
     c = RxCode(rx, code_off)
     DIR_TABLE = BASE + DIR_TABLE_OFF
@@ -566,7 +575,8 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.call(0x89B03)
 
     c.label("kh_done_keys")
-    c.call(0x197300)
+    for fn_pc in on_activity_fns or ():
+        c.call(fn_pc)
     c.emit("6f15")
 
     c.label("kh_swallow")
@@ -574,7 +584,7 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.emit("6f6a 02")
 
     # =========================================================================
-    # 8. LCD compare & render hooks (chained ahead of Screen Saver)
+    # 8. LCD compare & render hooks (chained via generic next-handler vectors)
     # =========================================================================
     c.label("lcd_cmp_hook")
     lcd_cmp_pc = c.pc
@@ -582,11 +592,11 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.emit(mov(14, ACTIVE), "58ef 59e503 475f")
     c.jump(0x21, "lc_changed")
     c.emit("610f")
-    c.jump(0x20, "lc_chain_ss")
+    c.jump(0x20, "lc_chain_next")
     c.emit("59ef02 59e501 475f")
     c.jump(0x21, "lc_changed")
-    c.label("lc_chain_ss")
-    c.emit(branch(c.pc, 0x197380))
+    c.label("lc_chain_next")
+    c.emit(branch(c.pc, lcd_cmp_next))
     c.label("lc_changed")
     c.emit("6611 02")
 
@@ -596,12 +606,16 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     c.emit(mov(15, ACTIVE), "58ff 610f")
     c.jump(0x21, "ld_game")
     c.emit(mov(1, LAST_ACTIVE), "5812 6102")
-    c.jump(0x20, "ld_chain_ss")
+    c.jump(0x20, "ld_chain_next")
     c.emit("f81400", mov(8, 0xFFFF), "ef81")
     c.call(0x12D808)
     c.emit("5b7e")
-    c.label("ld_chain_ss")
-    c.emit(branch(c.pc, 0x197400))
+    c.label("ld_chain_next")
+    if lcd_draw_next is not None:
+        c.emit(branch(c.pc, lcd_draw_next))
+    else:
+        c.emit(mov(15, 0xFFE1B6AC))
+        c.emit(branch(c.pc, 0x12B738))
 
     c.label("ld_game")
     c.emit(mov(1, LAST_ACTIVE), "5812 6102")
@@ -622,15 +636,19 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
-    old_target = 0x197000 + int.from_bytes(rx[0x197001:0x197004], "little", signed=True)
-    rx[0x197000:0x197006] = branch(0x197000, startup_pc) + b"\x03\x03"
-    c.emit(mov(14, GSTATE), "660f")
-    for i in range(GSTATE_SIZE // 4):
-        if i == 0:
-            c.emit("e3ef")
-        else:
-            c.emit(bytes([0xE7, 0xEF, i]))
-    c.emit(branch(c.pc, old_target))
+    if startup_next is not None:
+        rx[0xA4BDB:0xA4BE1] = branch(0xA4BDB, startup_pc) + b"\x03\x03"
+        c.emit(mov(14, GSTATE), "660f")
+        for i in range(GSTATE_SIZE // 4):
+            c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
+        c.emit(branch(c.pc, startup_next))
+    else:
+        c.hook(0xA4BDB)
+        c.emit(mov(14, GSTATE), "660f")
+        for i in range(GSTATE_SIZE // 4):
+            c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
+        c.emit(mov(14, 0x4BA45))
+        c.emit(branch(c.pc, 0xA4BE1))
 
     c.finish()
     code_size = c.pc - code_off
@@ -642,11 +660,15 @@ def install(rx: bytearray, *, code_off: int, sprite_va: int) -> dict[str, int]:
         "init_pc": init_pc,
         "move_pc": move_pc,
         "render_pc": render_pc,
+        "startup_pc": startup_pc,
+        "lcd_cmp_pc": lcd_cmp_pc,
+        "lcd_draw_pc": lcd_draw_pc,
     }
 
 
 def install_bundle(ctx: hub.BundleContext) -> None:
     """Install dual-theme 2048 via App Hub: code in comp1, RGB565 sprites in comp4 NOR."""
+    app_id = ctx.alloc_app_id()
     code_off = ctx.alloc_code(GAME_CODE_RESERVE, "game_2048")
     ram_addr = ctx.alloc_ram_state(GSTATE_SIZE, "game_2048")
     assert ram_addr == GSTATE, f"Expected GSTATE {GSTATE:#x}, got {ram_addr:#x}"
@@ -654,7 +676,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     # Pack Light + Dark dual-theme RGB565 sprites with NorResHeader into component4.bin
     sprites = build_sprites()
     nor_blob = hub.pack_nor_resource(
-        APP_ID,
+        app_id,
         RES_VER,
         sprites,
         theme_stride=MENU_THEME_STRIDE,
@@ -682,12 +704,23 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         pack_into(">BbbB", ctx.comp1, DIR_TABLE_OFF + i * 4, s, rs, cs, p)
 
     rx = bytearray(dat.word_swap(ctx.comp1))
-    info = install(rx, code_off=code_off, sprite_va=sprite_va)
+    info = install(
+        rx,
+        code_off=code_off,
+        sprite_va=sprite_va,
+        startup_next=ctx.startup_next,
+        lcd_cmp_next=ctx.lcd_cmp_next,
+        lcd_draw_next=ctx.lcd_draw_next,
+        on_activity_fns=ctx.on_activity_fns,
+    )
+    ctx.startup_next = info["startup_pc"]
+    ctx.lcd_cmp_next = info["lcd_cmp_pc"]
+    ctx.lcd_draw_next = info["lcd_draw_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
     ctx.register_app(
         hub.AppDescriptor(
-            app_id=APP_ID,
+            app_id=app_id,
             flags=hub.FLAG_MAIN_MENU | hub.FLAG_DUAL_THEME,
             app_ver=APP_VER,
             slug="game_2048",

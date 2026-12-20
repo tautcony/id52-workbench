@@ -47,7 +47,7 @@ def _load_assets(assets_dir: Path = ASSETS_DIR) -> dict:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def install(rx, snippets: dict):
+def install(rx, snippets: dict, *, startup_next: int | None = None):
     def port(name: str, dest: int, calls: dict[int, int]):
         info = snippets[name]
         start = int(info["start"])
@@ -232,14 +232,21 @@ def install(rx, snippets: dict):
     c.call(MODE)
     c.emit("661e ef1b")
     c.emit(branch(c.pc, 0x1009DF))
-    # Clear per-band cache keys during startup.
+    # Clear per-band cache keys during startup via generic hook chain.
     c.pc = COUNT + 0x80
-    rx[0x197000:0x197006] = branch(0x197000, c.pc) + b"\x03\x03"
-    c.emit(mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601", mov(14, ss.STATE))
-    c.emit(branch(c.pc, 0x197006))
+    startup_pc = c.pc
+    if startup_next is not None:
+        rx[0xA4BDB:0xA4BE1] = branch(0xA4BDB, startup_pc) + b"\x03\x03"
+        c.emit(mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
+        c.emit(branch(c.pc, startup_next))
+    else:
+        c.hook(0xA4BDB)
+        c.emit(mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601", mov(14, 0x4BA45))
+        c.emit(branch(c.pc, 0xA4BE1))
+    return startup_pc
 
 
-def _apply_scope(image, assets: dict):
+def _apply_scope(image, assets: dict, *, startup_next: int | None = None):
     # Scope Mode (VFO/CALL) in the relocated settings descriptor.
     text = FREQ + 0xD00
     labels = assets["labels"]
@@ -251,24 +258,25 @@ def _apply_scope(image, assets: dict):
     quick = bytes.fromhex(labels["quick_hex"])
     image[FREQ + 0xE00 : FREQ + 0xE00 + len(quick)] = quick
     rx = bytearray(dat.word_swap(image))
-    install(rx, assets["rx_snippets"])
-    return dat.word_swap(rx)
+    startup_pc = install(rx, assets["rx_snippets"], startup_next=startup_next)
+    return dat.word_swap(rx), startup_pc
 
 
 def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
-    """Install Memory Scope via App Hub (requires Screen Saver relocated settings table)."""
+    """Install Memory Scope via App Hub (auto-relocates settings table if needed)."""
     from tools.apps import app_hub as hub
 
-    if not ctx.has_app(1):
-        raise ValueError("mem_scope requires screensaver (app_id=1) to be installed first")
+    hub.ensure_settings_table_relocated(ctx)
     ctx.reserve_comp1(FREQ, FREQ + 0x1000, "mem_scope")
     ctx.reserve_ram(STATE, STATE + 2 * STRIDE, "mem_scope")
 
     assets = _load_assets(assets_dir)
-    ctx.comp1[:] = _apply_scope(ctx.comp1, assets)
+    ctx.comp1[:], startup_pc = _apply_scope(ctx.comp1, assets, startup_next=ctx.startup_next)
+    ctx.startup_next = startup_pc
+    app_id = ctx.alloc_app_id()
     ctx.register_app(
         hub.AppDescriptor(
-            app_id=2,
+            app_id=app_id,
             flags=0,
             app_ver=0x00010000,
             slug="mem_scope",
@@ -286,7 +294,8 @@ def patch(rom, *, assets_dir: Path = ASSETS_DIR):
     if image[FREQ : FREQ + 0x1000].strip(b"\xff"):
         raise ValueError("Occupied scope code area")
     pack_into(">I", image, 0x51FF0, STATE + 2 * STRIDE)
-    return _apply_scope(image, _load_assets(assets_dir))
+    patched, _ = _apply_scope(image, _load_assets(assets_dir), startup_next=0x197000)
+    return patched
 
 
 if __name__ == "__main__":

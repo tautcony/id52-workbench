@@ -283,8 +283,9 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     ctx.reserve_comp1(TABLE, 0x198000, "screensaver")
     ctx.reserve_ram(STATE, STATE + 16, "screensaver")
 
+    app_id = ctx.alloc_app_id()
     pixel_blob, entries = load_logos_from_assets(assets_dir)
-    nor_blob = hub.pack_nor_resource(1, 1, pixel_blob, flags=hub.NOR_FLAG_RGB565_DIRECT)
+    nor_blob = hub.pack_nor_resource(app_id, 1, pixel_blob, flags=hub.NOR_FLAG_RGB565_DIRECT)
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "screensaver")
     pixel_base = nor_va + hub.NOR_RES_HDR_SIZE
     for idx, (w, h, rel_off) in enumerate(entries):
@@ -293,9 +294,14 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     ctx.comp1[:] = _apply_common(ctx.comp1, logos_table=LOGOS_NOR_TABLE)
     ctx.settings_table_relocated = True
     ctx.next_setting_idx = 312
+    # Register generic hook-chain targets for downstream apps
+    ctx.startup_next = 0x197000
+    ctx.lcd_cmp_next = 0x197380
+    ctx.lcd_draw_next = 0x197400
+    ctx.on_activity_fns.append(0x197300)
     ctx.register_app(
         hub.AppDescriptor(
-            app_id=1,
+            app_id=app_id,
             flags=hub.FLAG_DUAL_THEME | hub.FLAG_USES_EEPROM,
             app_ver=0x00020000,
             slug="screensaver",
