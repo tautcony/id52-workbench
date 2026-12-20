@@ -625,6 +625,8 @@ class RxCpu:
         ram_low_size = mem.RAM_LOW_SIZE
         ram_low_u32_limit = ram_low_size - 4
         is_batch_op = _IS_BATCH_OP
+        pushm_trace = self.pushm_trace
+        nop_ends = self._nop_ends
 
         while remaining > 0:
             if breakpoints and pc in breakpoints:
@@ -688,16 +690,32 @@ class RxCpu:
 
                 # Binary-split hot-opcode fast path (zero method calls on hot ops).
                 if op >= 0x60:
-                    if op == 0xFB:  # MOV.L #imm32, Rd (li=0 form)
+                    if op == 0xFB:  # MOV.L #imm, Rd
                         b1 = code[off + 1]
-                        if (b1 & 0x0F) == 0x02:
-                            r[b1 >> 4] = (
-                                code[off + 2]
-                                | (code[off + 3] << 8)
-                                | (code[off + 4] << 16)
-                                | (code[off + 5] << 24)
-                            )
-                            pc = (pc + 6) & 0xFFFFFFFF
+                        if (b1 & 0x03) == 0x02:
+                            li = (b1 >> 2) & 0x03
+                            if li == 0:
+                                r[b1 >> 4] = (
+                                    code[off + 2]
+                                    | (code[off + 3] << 8)
+                                    | (code[off + 4] << 16)
+                                    | (code[off + 5] << 24)
+                                )
+                                pc = (pc + 6) & 0xFFFFFFFF
+                                continue
+                            if li == 1:
+                                v = code[off + 2]
+                                r[b1 >> 4] = (v - 0x100) & 0xFFFFFFFF if (v & 0x80) else v
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if li == 2:
+                                v = code[off + 2] | (code[off + 3] << 8)
+                                r[b1 >> 4] = (v - 0x10000) & 0xFFFFFFFF if (v & 0x8000) else v
+                                pc = (pc + 4) & 0xFFFFFFFF
+                                continue
+                            v = code[off + 2] | (code[off + 3] << 8) | (code[off + 4] << 16)
+                            r[b1 >> 4] = (v - 0x1000000) & 0xFFFFFFFF if (v & 0x800000) else v
+                            pc = (pc + 5) & 0xFFFFFFFF
                             continue
                     elif op == 0x61:  # CMP #uimm4, Rd
                         b1 = code[off + 1]
@@ -865,7 +883,7 @@ class RxCpu:
                         b1 = code[off + 1]
                         hi = b1 >> 4
                         lo = b1 & 0xF
-                        if not self.pushm_trace:
+                        if not pushm_trace or pc not in pushm_trace:
                             sp = r[0] & 0xFFFFFFFF
                             nbytes = (lo - hi + 1) * 4
                             if nbytes > 0 and sp >= nbytes and sp <= ram_low_size:
@@ -950,6 +968,133 @@ class RxCpu:
                         psw = self.psw
                         steps = self.steps
                         continue
+                    elif op == 0xFD:  # hot 0xFD sub-ops (BMCnd, ROTR/ROTL, MOVU.B [Rs+], MVFC PSW)
+                        b1 = code[off + 1]
+                        b2 = code[off + 2]
+                        if 0xE0 <= b1 <= 0xFF:
+                            cc = b2 >> 4
+                            rd = b2 & 0xF
+                            mask = 1 << (b1 & 0x1F)
+                            if cc == 0xF:
+                                r[rd] = (r[rd] ^ mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x2:
+                                r[rd] = (r[rd] | mask) & 0xFFFFFFFF if (psw & PSW_C) else (r[rd] & ~mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x3:
+                                r[rd] = (r[rd] & ~mask) & 0xFFFFFFFF if (psw & PSW_C) else (r[rd] | mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x0:
+                                r[rd] = (r[rd] | mask) & 0xFFFFFFFF if (psw & PSW_Z) else (r[rd] & ~mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x1:
+                                r[rd] = (r[rd] & ~mask) & 0xFFFFFFFF if (psw & PSW_Z) else (r[rd] | mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif 0x6C <= b1 <= 0x6F:
+                            cnt = ((b1 & 1) << 4) | (b2 >> 4)
+                            rd = b2 & 0xF
+                            val = r[rd] & 0xFFFFFFFF
+                            if cnt == 0:
+                                res = val
+                                c = psw & PSW_C
+                            elif b1 < 0x6E:
+                                res = ((val >> cnt) | (val << (32 - cnt))) & 0xFFFFFFFF
+                                c = (res >> 31) & 1
+                            else:
+                                res = ((val << cnt) | (val >> (32 - cnt))) & 0xFFFFFFFF
+                                c = res & 1
+                            r[rd] = res
+                            psw &= ~(PSW_C | PSW_Z | PSW_S)
+                            if c:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            elif res & 0x80000000:
+                                psw |= PSW_S
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        elif b1 == 0x38:
+                            rs = b2 >> 4
+                            ea = r[rs] & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                r[b2 & 0xF] = ram_low[ea]
+                                r[rs] = (ea + 1) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif b1 == 0x6A and (b2 >> 4) == 0:
+                            r[b2 & 0xF] = psw
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xFE:  # MOV/MOVU [Ri, Rb]
+                        b1 = code[off + 1]
+                        b2 = code[off + 2]
+                        sub = b1 >> 4
+                        if sub == 0xC:
+                            ea = (r[b1 & 0xF] + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                r[b2 & 0xF] = ram_low[ea]
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x0:
+                            ea = (r[b1 & 0xF] + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                ram_low[ea] = r[b2 & 0xF] & 0xFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x6:
+                            ea = ((r[b1 & 0xF] << 2) + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea <= ram_low_u32_limit:
+                                r[b2 & 0xF] = (
+                                    (ram_low[ea] << 24)
+                                    | (ram_low[ea + 1] << 16)
+                                    | (ram_low[ea + 2] << 8)
+                                    | ram_low[ea + 3]
+                                )
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x2:
+                            ea = ((r[b1 & 0xF] << 2) + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea <= ram_low_u32_limit:
+                                v = r[b2 & 0xF] & 0xFFFFFFFF
+                                ram_low[ea] = v >> 24
+                                ram_low[ea + 1] = (v >> 16) & 0xFF
+                                ram_low[ea + 2] = (v >> 8) & 0xFF
+                                ram_low[ea + 3] = v & 0xFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                    elif op == 0x71:  # ADD #imm8, Rs, Rd
+                        b1 = code[off + 1]
+                        a = r[b1 >> 4] & 0xFFFFFFFF
+                        b = code[off + 2]
+                        if b & 0x80:
+                            b = (b - 0x100) & 0xFFFFFFFF
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[b1 & 0xF] = res
+                        pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif 0xB0 <= op <= 0xB7:  # MOVU.B dsp5[Rs], Rd
+                        b1 = code[off + 1]
+                        dsp = ((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0x7] = ram_low[ea]
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
                 else:
                     if op == 0x58:  # MOVU.B [Rs], Rd
                         b1 = code[off + 1]
@@ -1035,9 +1180,14 @@ class RxCpu:
                             return "reschedule"
                         continue
                     elif op == 0x03:  # NOP
-                        if not breakpoints and not hook_map and code[off + 1] != 0x03:
-                            pc = (pc + 1) & 0xFFFFFFFF
-                            continue
+                        if not breakpoints and not hook_map:
+                            if code[off + 1] != 0x03:
+                                pc = (pc + 1) & 0xFFFFFFFF
+                                continue
+                            cached = nop_ends.get(pc)
+                            if cached is not None:
+                                pc = cached
+                                continue
                     elif op == 0x39:  # BSR.W disp16
                         disp = code[off + 1] | (code[off + 2] << 8)
                         if disp & 0x8000:
@@ -1169,6 +1319,24 @@ class RxCpu:
                             )
                             r[0] = (sp + 4) & 0xFFFFFFFF
                             continue
+                    elif op == 0x3B:  # BNE.W disp16
+                        if not (psw & PSW_Z):
+                            disp = code[off + 1] | (code[off + 2] << 8)
+                            pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x3A:  # BEQ.W disp16
+                        if psw & PSW_Z:
+                            disp = code[off + 1] | (code[off + 2] << 8)
+                            pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x38:  # BRA.W disp16
+                        disp = code[off + 1] | (code[off + 2] << 8)
+                        pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        continue
 
                 # Sync state and fall back to general decoder for remaining opcodes.
                 self.pc = pc
