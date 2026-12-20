@@ -244,6 +244,7 @@ class UsbController:
         self._control_in_data = bytearray()
         self._control_transfers = 0
         self._bulk_in_packets: deque[tuple[int, bytes]] = deque()
+        self._traffic: deque[dict[str, Any]] = deque(maxlen=8)
         self._bulk_in_total = 0
         self._bulk_out_total = 0
         self._irq_count = 0
@@ -419,6 +420,7 @@ class UsbController:
         maxp = max(1, p.maxp & 0x07FF)
         for off in range(0, len(raw), maxp):
             p.rx_queue.append(raw[off : off + maxp])
+        self._record_bulk(target, "OUT", raw)
         self._bulk_out_total += len(raw)
         self._load_next_rx_packet(target)
         self._brdysts |= 1 << target
@@ -428,6 +430,9 @@ class UsbController:
     def inject_civ(self, frame: bytes | str) -> int:
         """Inject a CI-V command frame over the USB bulk OUT endpoint."""
         return self.inject_bulk_out(frame)
+
+    def _record_bulk(self, pipe: int, direction: str, data: bytes) -> None:
+        self._traffic.append(dict(pipe=pipe, direction=direction, size=len(data), hex=data[:64].hex(" ")))
 
     def take_bulk_in(self) -> list[tuple[int, bytes]]:
         """Drain device-to-host bulk IN packets captured from firmware."""
@@ -484,6 +489,7 @@ class UsbController:
             payload = bytes(p.tx_buf)
             p.tx_buf.clear()
             self._bulk_in_packets.append((pipe_idx, payload))
+            self._record_bulk(pipe_idx, "IN", payload)
             self._bulk_in_total += len(payload)
             self._bempsts |= 1 << pipe_idx
             self._update_irq()
@@ -825,9 +831,11 @@ class UsbController:
                 "dir": "IN" if p.is_in else "OUT",
                 "maxp": p.maxp & 0x07FF,
                 "pid": p.pid,
+                "rx_bytes": len(p.rx_current) + sum(map(len, p.rx_queue)),
+                "tx_bytes": len(p.tx_buf),
             }
             for i, p in enumerate(self._pipes)
-            if i > 0 and p.cfg != 0
+            if i > 0 and (p.cfg or p.rx_current or p.rx_queue or p.tx_buf)
         ]
         return {
             "ic23_p71": self._gpio.read_pin(PORT7, 1) if self._gpio else None,
@@ -840,6 +848,8 @@ class UsbController:
             "control_transfers": self._control_transfers,
             "bulk_in_bytes": self._bulk_in_total,
             "bulk_out_bytes": self._bulk_out_total,
+            "traffic": list(self._traffic),
+            "fifo_pipes": [sel & 15 for sel in (self._cfifosel, self._d0fifosel, self._d1fifosel)],
             "bulk_in_pending": len(self._bulk_in_packets),
             "pipes": active_pipes,
         }
@@ -878,6 +888,7 @@ class UsbController:
             "pipes": [p.snapshot() for p in self._pipes],
             "control_in_data": self._control_in_data.hex(),
             "control_transfers": self._control_transfers,
+            "traffic": list(self._traffic),
             "bulk_in_packets": [[idx, pkt.hex()] for idx, pkt in self._bulk_in_packets],
             "bulk_in_total": self._bulk_in_total,
             "bulk_out_total": self._bulk_out_total,
@@ -922,6 +933,7 @@ class UsbController:
             self._pipes[idx].restore(pdata)
         self._control_in_data = bytearray.fromhex(data.get("control_in_data", ""))
         self._control_transfers = int(data.get("control_transfers", 0))
+        self._traffic = deque(data.get("traffic", []), maxlen=8)
         self._bulk_in_packets = deque(
             (int(idx), bytes.fromhex(raw)) for idx, raw in data.get("bulk_in_packets", [])
         )

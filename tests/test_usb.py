@@ -87,6 +87,16 @@ class UsbControllerTests(unittest.TestCase):
         self.assertEqual(self.r16(REG_CFIFOCTR), FIFOCTR_FRDY)
         self.assertEqual(self.r16(REG_BRDYSTS), 0)
 
+    def test_bulk_history_is_bounded_and_non_destructive(self):
+        for i in range(10):
+            self.usb.inject_bulk_out(bytes([i]) * 100, pipe=2)
+        diag = self.usb.diagnostics()
+        self.assertEqual(len(diag["traffic"]), 8)
+        self.assertEqual(diag["traffic"][0]["hex"], (b"\x02" * 64).hex(" "))
+        self.assertEqual(diag["pipes"][0]["rx_bytes"], 1000)
+        self.w16(REG_CFIFOSEL, 2)
+        self.assertEqual(self.r16(REG_CFIFOCTR) & 0xFFF, 64)
+
     def test_independent_big_endian_dma_fifos(self):
         self.w16(REG_D0FIFOSEL, 0x102)
         self.w16(REG_D1FIFOSEL, 0x101)
@@ -214,6 +224,10 @@ class UsbControllerTests(unittest.TestCase):
         self.w16(REG_CFIFOCTR, FIFOCTR_BVAL)
         self.w16(REG_PIPE1CTR, PID_BUF)
         self.assertTrue(self.r16(REG_BEMPSTS) & (1 << 1))
+        traffic = self.usb.diagnostics()["traffic"]
+        self.assertEqual([t["direction"] for t in traffic], ["OUT", "IN"])
+        self.assertEqual(traffic[-1]["hex"], civ_rsp.hex(" "))
+        self.assertEqual(self.usb.diagnostics()["fifo_pipes"], [1, 0, 0])
         pkts = self.usb.take_bulk_in()
         self.assertEqual(pkts, [(1, civ_rsp)])
 
@@ -222,6 +236,7 @@ class UsbControllerTests(unittest.TestCase):
         self.usb.reset()
         self.assertEqual(self.usb.diagnostics()["bulk_out_bytes"], 0)
         self.usb.restore(snap)
+        self.assertEqual(self.usb.diagnostics()["traffic"], traffic)
         self.assertEqual(self.usb.diagnostics()["bulk_out_bytes"], len(civ_req))
         self.assertEqual(self.usb.diagnostics()["bulk_in_bytes"], len(civ_rsp))
         self.assertEqual(len(self.usb.diagnostics()["pipes"]), 2)

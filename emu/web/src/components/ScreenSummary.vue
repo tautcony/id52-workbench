@@ -23,7 +23,7 @@ defineProps<{ screen: NonNullable<EmulatorState['devices']['screen']> }>()
       <div v-for="(line, i) in screen.lines" :key="i">{{ line }}</div>
     </div>
     <div v-if="screen.kind === 'main'" class="text">
-      接收调谐　{{ screen.tuned_hz.map(hz => hz ? (hz / 1e6).toFixed(5) + ' MHz' : '—').join('　') }}
+      接收调谐&#x3000;{{ screen.tuned_hz.map(hz => hz ? (hz / 1e6).toFixed(5) + ' MHz' : '—').join('\u3000') }}
     </div>
   </section>
 </template>

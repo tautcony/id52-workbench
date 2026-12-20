@@ -9,6 +9,7 @@ import { useSnapshots } from './useSnapshots'
 export function useEmulator() {
   const state = ref<EmulatorState | null>(null)
   const running = ref(false)
+  const inputEpoch = ref(0)
   const busy = ref(false)
   const note = ref('')
   const noteType = ref<'error' | 'info'>('info')
@@ -91,7 +92,10 @@ export function useEmulator() {
         const marker = bytes[0]
         const payload = bytes.subarray(1)
         if (marker === 2) feedAudio(payload)
-        else if (marker === 3) flushAudio()
+        else if (marker === 3) {
+          inputEpoch.value++
+          flushAudio()
+        }
         else if (marker === 1) enqueue(() => renderRawFrame(payload))
         else if (marker === 4) enqueue(async () => renderRawFrame(await inflate(payload)))
         return
@@ -162,6 +166,7 @@ export function useEmulator() {
   }
 
   async function doReset() {
+    inputEpoch.value++
     cancelPress()
     busy.value = true
     try {
@@ -220,10 +225,15 @@ export function useEmulator() {
     toggleRun,
     tick,
     keyBindings,
+    cancelMicPress: () => { if (pressed.value?.key === 'MIC_PTT') cancelPress() },
     sendEncoder,
     setPower,
     doReset,
     downloadSnapshot,
-    uploadSnapshot,
+    inputEpoch,
+    uploadSnapshot(file: File) {
+      inputEpoch.value++
+      return uploadSnapshot(file)
+    },
   }
 }

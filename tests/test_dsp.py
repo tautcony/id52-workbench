@@ -212,7 +212,9 @@ class DspSerialTests(unittest.TestCase):
             + b"ID52"
         )
         self.send_frame(0x03, tx_hdr)
+        self.send_frame(0x07, b"abc")
         diag = self.dsp.diagnostics()
+        self.assertEqual(diag["dv_tx_slow_data"], ["616263"])
         self.assertEqual(diag["dv_tx_header"]["my"], "BG1XYZ")
         self.assertEqual(diag["dv_tx_header"]["my_ext"], "ID52")
 

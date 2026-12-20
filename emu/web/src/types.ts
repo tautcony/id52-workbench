@@ -53,7 +53,82 @@ export interface AdcUnitSpec {
 }
 interface Timer { running: boolean; counter: number; compare: number }
 interface ScreenItem { label: string | null }
+interface DvHeader {
+  my: string
+  my_ext: string
+  ur: string
+  rpt1: string
+  rpt2: string
+  message?: string
+  crc_error?: boolean
+}
+type CodecPath = 'left_adc' | 'right_adc' | 'left_dac' | 'right_dac'
 interface Devices {
+  dsp?: {
+    version: string
+    protocol: string
+    ready: boolean
+    requests: number
+    responses: number
+    pending: number
+    last_command: number | null
+    dv_rx_active?: boolean[]
+    dv_rx_remaining_ms: number[]
+    dv_rx_headers: (DvHeader | null)[]
+    dv_tx_header: DvHeader | null
+    dv_tx_slow_data: string[]
+    dv_voice_queued: number
+    ambe_decoder: string
+    ambe_frames_decoded: number
+  }
+  usb?: {
+    vbus: boolean
+    enabled: boolean
+    pullup: boolean
+    ic23_p71: number
+    state: string
+    address: number
+    irq_count: number
+    control_transfers: number
+    bulk_in_bytes: number
+    bulk_out_bytes: number
+    bulk_in_pending: number
+    fifo_pipes: number[]
+    pipes: { pipe: number; ep: number; dir: string; maxp: number; pid: number; rx_bytes: number; tx_bytes: number }[]
+    traffic: { pipe: number; direction: string; size: number; hex: string }[]
+  }
+  audio?: {
+    receiving: boolean
+    transmitting: boolean
+    ssi_cr: number
+    ssi_sr: number
+    dmac5_destination: number
+    dmac5_enabled: boolean
+    rx_frames_produced: number
+    rx_mic_frames_consumed: number
+    rx_frames_dropped: number
+    rx_pending_frames: number
+    apply_codec_gain: boolean
+    dsp_frames_consumed: number
+  }
+  codec?: Record<`${CodecPath}_gain_db`, number> & Record<`${CodecPath}_power` | `${CodecPath}_mute`, boolean> & {
+    left_input: string
+    right_input: string
+    i2c_writes: number
+    i2c_reads: number
+    initialized: boolean
+  }
+  accessory?: {
+    preset: string
+    sp_plugged: boolean
+    mic_plugged: boolean
+    mic_ptt: boolean
+    internal_speaker_muted: boolean
+    earphone_antenna: boolean
+    speaker_route: string
+    mic_route: string
+    ic37_ic38: (Record<string, boolean | number> & { raw: number }) | null
+  }
   screen?: {
     kind: string
     visible: boolean
