@@ -36,12 +36,12 @@
   - [x] 逆向 ID-52 1.27 固件 `SCI1` DSP 帧格式、命令集、就绪/状态引脚与 D-STAR DV 收发路径（`0xFFED9480..0xFFED9CD4`）
   - [x] 实现 `DspSerial` 运行期请求/响应协议与 DV 模式状态机（`0x02` 状态、`0x04` 42B DV 接收头+CRC-16、`0x08` 慢速数据、`0x03`/`0x07` 发射捕获）
   - [x] 接入 `pymbelib` 9 字节 D-STAR AMBE 解码与 `AudioSink` 混音，支持注入 DV 帧并在 模拟器中的 ID-52 1.27 原厂固件上验证 RAM 呼号/短消息解析与 PCM 输出
-  - [x] 补齐单元测试与回归验证（`tests/test_dsp.py` + `tests/test_ambe.py`）
+  - [x] 补齐单元测试与回归验证（`tests/peripherals/test_dsp.py` + `tests/peripherals/test_ambe.py`）
 - [/] **阶段 2：片上 USB 控制器（`USBa` `0x000D0400`）与 CI-V / 大容量存储链路**
   - [x] 逆向 ID-52 1.27 固件 USB 初始化（`0xFFF7AD69`）、V94 中断（`0xFFEADE24 -> 0xFFF7A51D`）、大端 FIFO（`CFIFO+3` 等）与 `IC23` 切换引脚（`PORT7.1`）
   - [x] 实现 RX71M/RX64M `UsbController`（`emu/hardware/onchip/usb.py`）寄存器、管道/FIFO、VBUS 插拔、总线复位、控制传输与批量 IN/OUT 桥接，并接入 `machine.py`/`monitor.py`/`snapshot.py`
   - [ ] 进一步定位并联动外部 VBUS 检测触发器与固件内 USB 菜单（CI-V / SD Card 大容量存储）端到端实机联调
-  - [x] 补齐 `USBa` 单元测试（`tests/test_usb.py`）与文档更新
+  - [x] 补齐 `USBa` 单元测试（`tests/peripherals/test_usb.py`）与文档更新
 - [ ] **阶段 3：蓝牙 CI-V 桥接、配对连接状态机与 RF 解调音频/亚音**
   - [ ] 蓝牙扫描/配对/连接状态机与宿主机 CI-V 桥接
   - [ ] `rf.py` 扩展解调音频注入 `AudioSink` 与 `ADC0 ch4/5` CTCSS/DTCS 亚音仿真

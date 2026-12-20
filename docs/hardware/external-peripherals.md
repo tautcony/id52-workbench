@@ -165,7 +165,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - **提示音合成**：绑定 `CMT1`、`DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），当 `CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000` 时按定时器频率合成方波提示音；固件切为单次排空（`0x1101`）后由 CPU ISR 停表。
 
 ## 3. 关联测试
-- `tests/test_p3_bitbang.py`、`tests/test_p4_peripherals.py`、`tests/test_emu_audio.py`、`tests/test_dsp.py`、`tests/test_ambe.py`。
+- `tests/peripherals/test_p3_bitbang.py`、`tests/peripherals/test_p4_peripherals.py`、`tests/peripherals/test_emu_audio.py`、`tests/peripherals/test_dsp.py`、`tests/peripherals/test_ambe.py`。
 
 ### ID-50 J1.05 板级回归
 
