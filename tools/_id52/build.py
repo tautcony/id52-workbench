@@ -229,7 +229,8 @@ def load_pointer_overrides(path: Path, catalog: dict) -> dict[int, dict]:
 
 
 def split_display_language(component1: bytearray, catalog: dict, labels: dict,
-                           overrides: dict[int, dict]) -> dict:
+                           overrides: dict[int, dict],
+                           dest: int = C1_ALLOC_START) -> dict:
     """复制四个语言选项，仅重定向显示设置，不改变语言枚举或默认值。"""
     if not isinstance(labels, dict) or not all(isinstance(labels.get(k), str) and labels[k]
                                                for k in ("en", "zh")):
@@ -247,7 +248,6 @@ def split_display_language(component1: bytearray, catalog: dict, labels: dict,
         off = catalog_tool.pointer_at(component1, ptr)
         if off is None or catalog_tool.read_cstr(component1, off) != expected.encode("cp932") or ptr in overrides:
             raise BuildError(f"语言选项槽位 {ptr:#x} 原文不符或存在冲突覆盖")
-    dest = C1_ALLOC_START
     if component1[dest:dest + 16] != b"\xff" * 16:
         raise BuildError("显示语言选项表分配区非空")
     component1[dest:dest + 16] = component1[table:table + 16]
@@ -871,6 +871,102 @@ def print_summary(report: dict) -> None:
         print("\n装包：")
         for line in tail:
             print("  " + line)
+
+
+def patch_in_memory(
+    comp1: bytearray,
+    comp4: bytearray,
+    *,
+    dat_path: Path = Path("52E127.dat"),
+    dat_sha256: str,
+    words_path: Path = ROOT / "wordlists/zh_cn_menu.json",
+    c1_alloc_start: int = C1_ALLOC_START,
+    c1_alloc_end: int = C1_ALLOC_END,
+) -> dict:
+    """Apply full Simplified Chinese localization directly to in-memory comp1/comp4 buffers.
+
+    Returns exact allocation bounds so App Hub can record & guard both regions.
+    """
+    orig_c1 = bytes(comp1)
+    orig_c4 = bytes(comp4)
+    catalog = catalog_tool.build_catalog(orig_c1, dat_path, dat_sha256, component4=orig_c4)
+    translations = load_translations(words_path)
+    targets = collect_targets(catalog, translations)
+    overrides = collect_shared_targets(catalog, translations)
+    overrides.update(load_pointer_overrides(words_path, catalog))
+
+    word_data = json.loads(words_path.read_text(encoding="utf-8"))
+    labels = word_data.get("display_language")
+    language = (
+        split_display_language(comp1, catalog, labels, overrides, dest=c1_alloc_start)
+        if labels is not None
+        else None
+    )
+    bitmap_labels = menu_tiles.translations(catalog, word_data)
+    tiles = [bitmap_labels.get(str(i)) for i in range(347, 357)]
+    render_tiles = any(tiles)
+
+    texts = sorted(
+        {value[1] if isinstance(value, tuple) else value for value in translations.values()}
+        | {record["zh"] for record in overrides.values() if record["zh"]}
+    )
+    if render_tiles:
+        texts.extend(label for label in tiles if label)
+    hanzi = sorted({ch for t in texts for ch in t if firmware_text.is_hanzi(ch)})
+
+    fonts = [f for f in core.read_fonts(orig_c1, orig_c4) if f["index"] in TARGET_FONTS]
+    if len(fonts) != len(TARGET_FONTS):
+        raise BuildError("字库目录里找不到字体 0/3/4")
+
+    patched_c4, glyphs = firmware_text.inject(
+        hanzi, fonts, orig_c4, str(ROOT / "assets/fonts/NotoSansSC-Regular.otf"), redraw_hanzi=True
+    )
+    mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
+    if render_tiles:
+        patched_c4 = menu_tiles.render(patched_c4, next(f for f in fonts if f["index"] == 3), mapping, tiles)
+    if bitmap_labels:
+        patched_c4 = menu_tiles.render_badges(
+            patched_c4, catalog, bitmap_labels, ROOT / "assets/fonts/NotoSansSC-Regular.otf"
+        )
+    comp4[:] = patched_c4
+
+    ptr_words = pointer_table_words(catalog)
+    str_start = c1_alloc_start + (16 if language else 0)
+    ov_written, ov_skipped = apply_pointer_overrides(comp1, overrides, mapping, str_start, c1_alloc_end)
+    if language and any(
+        c1_alloc_start <= int(row["pointer_offset"], 16) < str_start for row in ov_skipped
+    ):
+        raise BuildError("无法写入显示语言标签")
+    written, skipped = apply_patches(comp1, targets, mapping, ptr_words)
+    lengths = {
+        item["offset"]: item["length_offset"]
+        for item in catalog["ascii_strings"]
+        if "length_offset" in item
+    }
+    for entry in written:
+        if entry["offset"] in lengths:
+            entry["length_offset"] = lengths[entry["offset"]]
+            comp1[int(entry["length_offset"], 16)] = entry["bytes_written"] - 1
+
+    reloc_end = str_start
+    for entry in ov_written:
+        off = int(entry["offset"], 16)
+        if c1_alloc_start <= off < c1_alloc_end:
+            reloc_end = max(reloc_end, off + entry["size"])
+
+    return {
+        "comp1_start": c1_alloc_start,
+        "comp1_end": reloc_end,
+        "comp4_font_start": glyphs["alloc_base"],
+        "comp4_font_end": glyphs["alloc_end"],
+        "comp4_font_bytes": glyphs["bytes_added"],
+        "hanzi_count": len(hanzi),
+        "written": len(ov_written) + len(written),
+        "skipped": len(ov_skipped) + len(skipped),
+        "tiles_redrawn": sum(1 for t in tiles if t),
+        "badges_redrawn": len(bitmap_labels),
+        "zh_mapping": mapping,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

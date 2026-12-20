@@ -13,10 +13,10 @@ from struct import pack, pack_into
 from PIL import Image, ImageDraw, ImageFont
 
 from tools._id52 import dat
-from tools.analysis import app_hub as hub
-from tools.analysis import screensaver as ss
+from tools.apps import app_hub as hub
+from tools.apps import screensaver as ss
 from tools.analysis.paths import PROBES
-from tools.analysis.screensaver import BASE, Code, branch, mov
+from tools.apps.screensaver import BASE, Code, branch, mov
 
 # App identity & migrated four-tier layout:
 #   - component1.bin : RX code in Code Pool (0x1AC000, ~1.64 KiB) + small tables in HUB_DATA_OFF (0x1AA800)
@@ -921,4 +921,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
 
 if __name__ == "__main__":
-    hub.build_bundle_dat(OUT / "game2048.dat", [install_bundle])
+    hub.build_bundle_dat(
+        OUT / "game2048.dat",
+        hub.resolve_modules(["screensaver", "mem_scope", "game_2048"]),
+    )

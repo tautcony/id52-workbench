@@ -9,8 +9,8 @@ sys.path.append(".venv/lib/python3.12/site-packages")
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
-from tools.analysis import app_hub as hub
-from tools.analysis import game_2048 as g
+from tools.apps import app_hub as hub
+from tools.apps import game_2048 as g
 from tools.analysis.paths import DEFAULT_EEPROM
 
 OUT = g.OUT
@@ -33,7 +33,10 @@ def fmt_board(cells: list[int]) -> str:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     dat_path = OUT / "game2048.dat"
-    stats = hub.build_bundle_dat(dat_path, [g.install_bundle])
+    stats = hub.build_bundle_dat(
+        dat_path,
+        hub.resolve_modules(["screensaver", "mem_scope", "game_2048"]),
+    )
     apps = hub.inspect_dat(dat_path)
     print(f"  [inspect_dat] Verified {len(apps)} apps (CRC32 OK):")
     for a in apps:
@@ -45,7 +48,9 @@ def main() -> None:
         )
     assert stats["code_free"] >= 315 * 1024, f"Expected >=315 KiB comp1 code free, got {stats['code_free']}"
     g_desc = next(a for a in apps if a.app_id == g.APP_ID)
-    assert g_desc.nor_res_addr == hub.NOR_BASE + hub.NOR_POOL_START
+    assert g_desc.nor_res_addr >= hub.NOR_BASE + hub.NOR_POOL_START
+    ss_desc = next(a for a in apps if a.app_id == 1)
+    assert ss_desc.nor_res_addr == hub.NOR_BASE + hub.NOR_POOL_START
 
     components, _ = unpack(dat_path.read_bytes())
     rom, _, dsp, flash = [data for _, data in components]
