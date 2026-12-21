@@ -271,12 +271,15 @@ class BundleContext:
 
     def preview_bank1_version(self) -> str:
         """Compute the final Bank 1 version string based on current comp4 changes."""
+        payload = bytes(self.comp4[update_tool.BANK1_START : update_tool.BANK1_RESOURCE_MARKER])
         bank1_changed = (
-            self.comp4[update_tool.BANK1_START : update_tool.BANK1_END]
-            != self._stock_comp4[update_tool.BANK1_START : update_tool.BANK1_END]
+            payload != self._stock_comp4[update_tool.BANK1_START : update_tool.BANK1_RESOURCE_MARKER]
         )
         return update_tool.resolve_bank1_version(
-            self._base_bank1_version, self._bank1_version_override, bank1_changed
+            self._base_bank1_version,
+            self._bank1_version_override,
+            bank1_changed,
+            bank1_payload=payload,
         )
 
     def _record(self, region: str, start: int, end: int, owner: str) -> None:

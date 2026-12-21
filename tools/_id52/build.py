@@ -712,6 +712,8 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
                    | {record["zh"] for record in overrides.values() if record["zh"]})
     if render_tiles:
         texts.extend(label for label in tiles if label)
+    apps = app_translations(word_data)
+    texts.extend(text for labels in apps.values() for text in labels.values())
     hanzi = sorted({char for translation in texts for char in translation if firmware_text.is_hanzi(char)})
 
     fonts = [font for font in core.read_fonts(component1, component4)
@@ -747,9 +749,10 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
     skipped = ov_skipped + skipped
 
     base_bank1 = stock["header_versions"][update_tool.BANK1_FIELD]
-    bank1_changed = (patched_c4[update_tool.BANK1_START:update_tool.BANK1_END]
-                     != component4[update_tool.BANK1_START:update_tool.BANK1_END])
-    target_bank1 = update_tool.resolve_bank1_version(base_bank1, bank1_version, bank1_changed)
+    bank1_payload = patched_c4[update_tool.BANK1_START:update_tool.BANK1_RESOURCE_MARKER]
+    bank1_changed = bank1_payload != component4[update_tool.BANK1_START:update_tool.BANK1_RESOURCE_MARKER]
+    target_bank1 = update_tool.resolve_bank1_version(
+        base_bank1, bank1_version, bank1_changed, bank1_payload=bank1_payload)
     if target_bank1 != base_bank1 or bank1_version is not None:
         [patched_c1_bytes, _, _, patched_c4], _ = update_tool.with_bank1_version(
             [bytes(patched_c1), images["component2.bin"], images["component3.bin"], patched_c4],

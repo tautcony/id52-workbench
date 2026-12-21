@@ -129,7 +129,7 @@ def main() -> None:
     stats = hub.build_bundle_dat(dat_path, hub.resolve_modules(names), base_dat=base)
     apps = hub.inspect_dat(dat_path)
     assert [a.slug for a in apps] == names
-    assert stats["bank1_version"] == "3.31.01"
+    assert stats["bank1_version"].startswith("3.31.") and stats["bank1_version"] != "3.31"
     print(f"[bundle] inspect_dat OK: {[a.slug for a in apps]} (Bank1={stats['bank1_version']})", flush=True)
 
     components, _ = unpack(dat_path.read_bytes())

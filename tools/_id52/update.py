@@ -43,11 +43,35 @@ def next_bank1_version(current: str) -> str:
     return validate_bank1_version(candidate)
 
 
+def bank1_content_version(base_version: str, bank1_payload: bytes) -> str:
+    """Derive a deterministic <=8-char Bank 1 version from payload content.
+
+    Ensures any change to Bank 1 (glyph table, bitmaps, NOR assets) produces a
+    distinct version tag (e.g. ``3.31.a7f``) so the radio updater never skips
+    flashing component4 when updating from an older custom build.
+    """
+    match = BANK1_NUMERIC_RE.fullmatch(base_version.strip())
+    if not match:
+        raise ValueError(
+            f"无法自动生成 Bank 1 版本号 {base_version!r}，请通过 --bank1-version 显式指定")
+    base = match.group(1)
+    avail = 8 - len(base) - 1
+    if avail < 2:
+        return next_bank1_version(base_version)
+    digest = hashlib.sha256(bank1_payload).hexdigest()[:avail]
+    return validate_bank1_version(f"{base}.{digest}")
+
+
 def resolve_bank1_version(base_version: str, requested: str | None,
-                          bank1_changed: bool) -> str:
+                          bank1_changed: bool, *,
+                          bank1_payload: bytes | None = None) -> str:
     if requested is not None:
         return validate_bank1_version(requested)
-    return next_bank1_version(base_version) if bank1_changed else base_version
+    if not bank1_changed:
+        return base_version
+    if bank1_payload is not None:
+        return bank1_content_version(base_version, bank1_payload)
+    return next_bank1_version(base_version)
 
 
 def marker(version: str) -> bytes:
