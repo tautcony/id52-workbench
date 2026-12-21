@@ -527,6 +527,7 @@ def install(
     c.emit("6e15")
     c.call(init_pc)
     c.call(p.fn_89b03)
+    c.call(p.ss_backlight)
     c.emit("6f15")
     c.jw("bra", "kh_swallow")
 
@@ -538,6 +539,12 @@ def install(
     c.emit(mov(6, RNG), "ec6e 621e e36e")
     c.emit("6e15")
     c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS))
+
+    # Any front-panel key rising edge refreshes the LCD backlight auto-off timer.
+    c.emit("ec61 ec72 7e02 5321 6101")
+    c.jump(0x20, "kh_no_bl_wake")
+    c.call(p.ss_backlight)
+    c.label("kh_no_bl_wake")
 
     # Row 1: LEFT (bit 1), MENU (bit 2 -> New game)
     c.emit("5861 5872 c371 7e02 5321")
