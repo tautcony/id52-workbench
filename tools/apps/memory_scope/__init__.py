@@ -15,9 +15,10 @@ from tools._id52 import dat
 from tools.analysis.paths import PROBES
 from tools.apps import fw_resolve, screensaver as ss
 from tools.apps.memory_scope.extract_assets import ASSETS_DIR
-from tools.apps.screensaver import BASE, Code, branch, mov
+from tools.apps.rx_asm import BASE, Code, branch, mov, near
 
 STATE = 0x5F310
+RX_SWEEP = STATE + 8  # Two physical RX flags in the unused cache header before SLOTS.
 STRIDE = 0xF8
 SLOTS = 0x16
 FREQ = 0x1A8000
@@ -31,9 +32,6 @@ COUNT = FREQ + 0xA00
 SCOPE = 0x40118
 OUT = PROBES / "127/memory-scope"
 
-
-def near(pc, target):
-    return b"\x39" + pack("<h", target - pc)
 
 
 def _load_assets(assets_dir: Path = ASSETS_DIR) -> dict:
@@ -143,6 +141,7 @@ def install(
     c.emit("c7b806 6c28 4b8b 71b116 3f6b06")
     c.label("skip")
     c.emit("6601 3f6b06")
+    update_end_pc = c.pc
 
     # Frequency and modulation share the native sweep cursor.
     for start, original, read, center, grouped, linear in [
@@ -254,7 +253,7 @@ def install(
     # Clear per-band cache keys during startup via generic hook chain.
     c.pc = COUNT + 0x80
     startup_pc = c.pc
-    c.startup(p, startup_next, mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
+    c.startup(p, startup_next, mov(14, STATE), "e7e601 e7e602", mov(14, STATE + STRIDE), "e7e601")
     # Match PLUS 1.13 Memory Scope squelch gating (0xFFEC51F4..0xFFEC5213) and
     # dwell timing (0xFFEC518A..0xFFEC519E, 0xFFEC5254..0xFFEC526E).
     c.pc = FREQ + 0xB00
@@ -308,6 +307,305 @@ def install(
     c.label("dset_store")
     c.emit("c3a1 586e 02")
     c.finish()
+
+    # Match PLUS 1.13 Memory Scope MR/DR channel-shift and clear-guard behavior.
+    c.pc = FREQ + 0xE60
+    is_ms_pc = c.pc
+    c.call(p.fn_98693)
+    c.emit("6101")
+    c.jump(0x20, "is_ms_yes")
+    c.emit("6121")
+    c.jump(0x20, "is_ms_yes")
+    c.emit("6601 02")
+    c.label("is_ms_yes")
+    c.emit("6611 02")
+
+    # Force Center scope mode (return 0) in MR/DR for all FIX/Scroll checks.
+    is_fix_pc = c.pc
+    rx[p.scope_is_fix_ui : p.scope_is_fix_ui + 6] = branch(p.scope_is_fix_ui, is_fix_pc) + b"\x03\x03"
+    rx[p.scope_is_fix : p.scope_is_fix + 6] = branch(p.scope_is_fix, is_fix_pc) + b"\x03\x03"
+    c.emit("7ea1")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "mode_ret0")
+    c.emit("7eb1", mov(14, p.settings_base))
+    c.emit(branch(c.pc, p.scope_is_fix + 6))
+
+    is_scroll_ui_pc = c.pc
+    rx[p.scope_is_scroll_ui : p.scope_is_scroll_ui + 6] = branch(p.scope_is_scroll_ui, is_scroll_ui_pc) + b"\x03\x03"
+    c.emit("7ea1")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "mode_ret0")
+    c.emit("7eb1", mov(14, p.settings_base))
+    c.emit(branch(c.pc, p.scope_is_scroll_ui + 6))
+
+    is_scroll_pc = c.pc
+    rx[p.scope_is_scroll : p.scope_is_scroll + 6] = branch(p.scope_is_scroll, is_scroll_pc) + b"\x03\x03"
+    c.emit("7ea1")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "mode_ret0")
+    c.emit("7eb1", mov(14, p.settings_base))
+    c.emit(branch(c.pc, p.scope_is_scroll + 6))
+
+    c.label("mode_ret0")
+    c.emit("7eb1 6601 02")
+
+    # Suppress band-boundary clear in MR/DR (matches PLUS 0xFFEC50BB).
+    bchk_pc = c.pc
+    rx[p.scope_band_chk : p.scope_band_chk + 4] = branch(p.scope_band_chk, bchk_pc, 5)
+    c.emit("6e13")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "bchk_zero")
+    c.emit("6f13")
+    c.emit(branch(c.pc, p.fn_band_chk))
+    c.label("bchk_zero")
+    c.emit("6f13 6601 02")
+
+    # Suppress tuning-step-change clears in MR/DR after initial cold-boot init
+    # (0xFFEB5D18 seeds 17[scope]=0xFF so first Scope start still clears 0x00FF9471).
+    sinit_pc = c.pc
+    rx[p.scope_step_init - 2 : p.scope_step_init + 5] = branch(p.scope_step_init - 2, sinit_pc, 5) + b"\x03\x03\x03"
+    c.emit("58fe c3f1 755eff")
+    c.jump(0x20, "sinit_clear")
+    c.emit("5b71")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "sinit_skip")
+    c.label("sinit_clear")
+    c.emit("5b71")
+    c.emit(branch(c.pc, p.fn_scope_clear_all))
+    c.label("sinit_skip")
+    c.emit("02")
+
+    sloop_pc = c.pc
+    rx[p.scope_step_loop : p.scope_step_loop + 4] = branch(p.scope_step_loop, sloop_pc, 5)
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "sloop_keep")
+    c.emit("efb1")
+    c.emit(branch(c.pc, p.fn_get_step))
+    c.label("sloop_keep")
+    c.emit("ef71 02")
+
+    # Suppress single-band receiver-swap clear in MR/DR while preserving mode_changed (R14).
+    sb_pc = c.pc
+    rx[p.scope_sb_clear : p.scope_sb_clear + 6] = branch(p.scope_sb_clear, sb_pc) + b"\x03\x03"
+    c.emit("7eae efb1")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "sb_skip")
+    c.emit("7ebe", mov(1, p.ram_sb_swap))
+    c.emit(branch(c.pc, p.scope_sb_clear + 6))
+    c.label("sb_skip")
+    c.emit("7ebe", mov(1, p.ram_sb_swap), "5812 801a")
+    c.emit(branch(c.pc, p.scope_sb_clear + 12))
+
+    # Allow MR/DR channel shifting whenever the scope is visible (incl. Single Sweep / Stop).
+    sgate_pc = c.pc
+    rx[p.scope_shift_gate : p.scope_shift_gate + 5] = branch(p.scope_shift_gate, sgate_pc, 5) + b"\x03"
+    c.emit("ef61")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "sgate_ms")
+    c.emit("ef61")
+    c.emit(branch(c.pc, p.fn_b5983))
+    c.label("sgate_ms")
+    c.emit("ef61")
+    c.emit(branch(c.pc, p.fn_b593c))
+
+    # Channel-index shift in MR/DR (matches PLUS 0xFFEC4A9B..0xFFEC4B85).
+    shift_pc = c.pc
+    rx[p.scope_shift_entry : p.scope_shift_entry + 4] = branch(p.scope_shift_entry, shift_pc)
+    c.emit("7eae efc1")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "shift_ms")
+    c.emit("7ebe a889 efc6")
+    c.emit(branch(c.pc, p.scope_shift_entry + 4))
+    c.label("shift_ms")
+    c.emit("7ebe efc6 75164c 4bd6 716b04")
+    c.call(p.fn_b5830)
+    c.emit("ef19 efc1")
+    c.call(CENTER)
+    c.emit("ef14 efc3 7613f800", mov(2, STATE), "4b23 ec35 4745")
+    c.jump(0x20, "shift_noop")
+    c.emit("593205 4792")
+    c.jump(0x21, "shift_clear")
+    c.emit("713316 6602")
+    c.label("shift_scan")
+    c.emit("4792")
+    c.jump(0x22, "shift_clear")
+    c.emit("ec35 6243 7425ffff00ff 4745")
+    c.jump(0x20, "shift_found")
+    c.emit("6212")
+    c.jump(0x2E, "shift_scan")
+    c.label("shift_found")
+    c.emit("ef95 6815 4752")
+    c.jump(0x20, "shift_noop")
+    c.jump(0x23, "shift_right")
+    c.emit("ff0852 661a")
+    c.jump(0x2E, "shift_do")
+    c.label("shift_right")
+    c.emit("ff0825 660a")
+    c.jump(0x2E, "shift_do")
+    c.label("shift_clear")
+    c.emit("754864 660a")
+    c.label("shift_do")
+    c.emit("efc1")
+    c.call(UPDATE)
+    c.emit("719eff")
+    c.emit(branch(c.pc, p.scope_shift_apply))
+    c.label("shift_noop")
+    c.emit(branch(c.pc, p.scope_redraw + 4))
+    c.finish()
+    if c.pc > FREQ + 0x1000:
+        raise ValueError(f"Memory Scope hooks overflowed reserved area: {c.pc:#x} > {FREQ + 0x1000:#x}")
+
+    # Remaining PLUS 1.13 parity hooks in the free cave after UPDATE (0x1A828C..0x1A8400):
+    # 1. Force Center Scope Mode (0) in MR/DR at the 4 remaining direct-read sites.
+    # 2. Allow empty MR channels, bypass TSQL/DTCS, and use tuned-slot mode in squelch eval.
+    c.pc = update_end_pc
+    is_ms_sweeping_pc = c.pc
+    c.emit("7ea6 ef16")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x20, "ms_sw_no")
+    c.emit("ef61")
+    c.call(p.fn_b5983)
+    c.emit("6101 fcdb11 3f6601")
+    c.label("ms_sw_no")
+    c.emit("6601 3f6601")
+
+    # PLUS FFEC40FC: keep the stock A path (including receiver swap).
+    # B needs the same slot's modulation and frequency, in R2 and R3.
+    rx[p.scope_validate : p.scope_validate + 4] = branch(p.scope_validate, c.pc)
+    c.emit("7ea6 ef16 6106")
+    c.jump(0x21, "validate_b")
+    c.emit(branch(c.pc, p.scope_validate + 4))
+    c.label("validate_b")
+    c.call(FREQ)
+    c.emit("7ea1 ef61")
+    c.call(MODE)
+    c.emit("ef12 ef61 7eb3")
+    c.call(p.fn_validate_mode_freq)
+    c.emit("6101 fcdb10 3f6601")
+
+    # Latch the physical receiver's sweep state at the same point as PLUS
+    # FFF19A18. The original call still supplies rx_state[41] (PLUS [45]).
+    rx[p.scope_rx_latch : p.scope_rx_latch + 4] = branch(p.scope_rx_latch, c.pc, 5)
+    c.emit("ef81")
+    c.call(is_ms_sweeping_pc)
+    c.emit(mov(14, RX_SWEEP), "4b8e c3e1")
+    c.emit(branch(c.pc, p.fn_scope_swap_active))
+
+    # R6 = physical RX. Return the latch in R1 and rx_state in R14.
+    latched_pc = c.pc
+    c.emit(mov(14, RX_SWEEP), "4b6e 58e1 ef6e 751e30", mov(15, p.ram_rx_base), "4bfe 6101 02")
+
+    mode_r14_common = c.pc
+    c.emit("7eae")
+    c.call(is_ms_pc)
+    c.emit("6101")
+    c.jump(0x21, "mode_r14_zero")
+    c.emit("7ebe 5aee451b 02")
+    c.label("mode_r14_zero")
+    c.emit("7ebe 660e 02")
+
+    mode_ui_line_pc = c.pc
+    rx[p.scope_mode_ui_line : p.scope_mode_ui_line + 4] = branch(p.scope_mode_ui_line, mode_ui_line_pc, 5)
+    c.emit("6e13 ef31")
+    c.call(mode_r14_common)
+    c.emit("6f13 02")
+
+    mode_r6_pc = c.pc
+    rx[p.scope_mode_cursor_src : p.scope_mode_cursor_src + 4] = branch(p.scope_mode_cursor_src, mode_r6_pc, 5)
+    rx[p.scope_mode_cursor_wr : p.scope_mode_cursor_wr + 4] = branch(p.scope_mode_cursor_wr, mode_r6_pc, 5)
+    c.emit("ef61")
+    c.emit(branch(c.pc, mode_r14_common))
+
+    mode_r1_pc = c.pc
+    rx[p.scope_mode_band_clr : p.scope_mode_band_clr + 4] = branch(p.scope_mode_band_clr, mode_r1_pc, 5)
+    c.emit("7ea1")
+    c.call(mode_r14_common)
+    c.emit("7eb1 02")
+
+    empty_rf_pc = c.pc
+    rx[p.scope_empty_rf_guard : p.scope_empty_rf_guard + 5] = branch(p.scope_empty_rf_guard, empty_rf_pc) + b"\x03"
+    c.emit("6109")
+    c.jump(0x21, "empty_rf_ok")
+    c.emit("ef81")
+    c.call(is_ms_sweeping_pc)
+    c.emit("6101")
+    c.jump(0x21, "empty_rf_ok")
+    c.emit("660b")
+    c.emit(branch(c.pc, p.scope_empty_rf_guard + 5))
+    c.label("empty_rf_ok")
+    c.emit(branch(c.pc, p.scope_empty_rf_guard + 10))
+
+    tone_hw_pc = c.pc
+    rx[p.scope_tone_hw_bypass : p.scope_tone_hw_bypass + 4] = branch(p.scope_tone_hw_bypass, tone_hw_pc, 5)
+    c.call(p.fn_ef9da3)
+    # PLUS FFF19B65: suppress hardware bypass during single-band swap.
+    c.call(p.fn_scope_swap_active)
+    c.emit("6101")
+    c.jump(0x21, "tone_hw_done")
+    c.call(p.fn_dual_band)
+    c.emit("6101")
+    c.jump(0x21, "tone_hw_same")
+    c.call(p.fn_af503)
+    c.emit("4716")
+    c.jump(0x20, "tone_hw_same")
+    c.emit("ef61 fde0f1")
+    c.jump(0x2E, "tone_hw_check")
+    c.label("tone_hw_same")
+    c.emit("ef61")
+    c.label("tone_hw_check")
+    c.emit("7ea1")
+    c.call(is_ms_sweeping_pc)
+    c.emit("6101 7eb1")
+    c.jump(0x20, "tone_hw_done")
+    c.call(p.fn_rx_flag32)
+    c.emit("6101")
+    c.jump(0x21, "tone_hw_done")
+    c.emit("3c0a00")
+    c.label("tone_hw_done")
+    c.emit("02")
+
+    sq_empty_pc = c.pc
+    rx[p.scope_sq_empty_ch : p.scope_sq_empty_ch + 4] = branch(p.scope_sq_empty_ch, sq_empty_pc, 5)
+    c.call(latched_pc)
+    c.jump(0x20, "sq_empty_orig")
+    c.emit("59ef20 610f")
+    c.jump(0x21, "sq_empty_orig")
+    c.emit("ece1 6101")
+    c.jump(0x20, "sq_empty_orig")
+    c.emit("02")
+    c.label("sq_empty_orig")
+    c.emit("ef61")
+    c.emit(branch(c.pc, p.fn_98a2b))
+
+    sq_tone_pc = c.pc
+    rx[p.scope_sq_tone_bypass : p.scope_sq_tone_bypass + 4] = branch(p.scope_sq_tone_bypass, sq_tone_pc, 5)
+    c.call(latched_pc)
+    c.jump(0x20, "sq_tone_orig")
+    for field in (41, 32):
+        c.emit("59ef", bytes([field]), "610f")
+        c.jump(0x21, "sq_tone_orig")
+    c.emit("6601 02")
+    c.label("sq_tone_orig")
+    c.emit("ef61")
+    c.emit(branch(c.pc, p.fn_988d0))
+
+    sq_mode_pc = c.pc
+    rx[p.scope_sq_mode_chk : p.scope_sq_mode_chk + 7] = branch(p.scope_sq_mode_chk, sq_mode_pc, 5) + b"\x03\x03\x03"
+    # PLUS FFF13BD2 always evaluates the actual tuned modulation.
+    c.emit("f0ee ef61 751130", mov(14, p.ram_rx_base), "4be1 591109 02")
+    c.finish()
+    if c.pc > CENTER:
+        raise ValueError(f"Memory Scope parity hooks overflowed UPDATE cave: {c.pc:#x} > {CENTER:#x}")
     return startup_pc
 
 
@@ -340,7 +638,7 @@ def _apply_scope(
         text += len(label)
     quick = bytes.fromhex(labels["quick_hex"])
     # The QUICK hook skips the 13-byte English string for the second language.
-    quick = quick[:13] + localized(quick[13:], 0x200 - 13)
+    quick = quick[:13] + localized(quick[13:], 0x60 - 13)
     image[FREQ + 0xE00 : FREQ + 0xE00 + len(quick)] = quick
     rx = bytearray(dat.word_swap(image))
     startup_pc = install(rx, assets["rx_snippets"], profile=profile, startup_next=startup_next)

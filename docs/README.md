@@ -21,6 +21,7 @@
 - [hardware-roadmap.md](hardware/hardware-roadmap.md) — 尚未实现的硬件抽象组件分析、缺失功能与分阶段实施路线图
 - [sd-card.md](hardware/sd-card.md) — SDHI 模型与写回行为、总线定位实验、镜像与快照验收、[开机图与并行 NOR](hardware/sd-card.md#opening-picture)
 - [external-peripherals.md](hardware/external-peripherals.md) — 外部外设与板级总线协议（I2C EEPROM、外部 RTC、SCIFA10 SPI Flash、SCI1 DSP、按键、ADC、音频）
+- [anti-brick-design.md](hardware/anti-brick-design.md) — ID-52A/E 防刷死可行性分析、三档方案对比与 Phase 0 全存储 Dump 规划
 
 ## 二、证据类（`docs/evidence/`）
 

@@ -16,9 +16,9 @@ from PIL import Image
 
 from tools._id52 import dat
 from tools.analysis.paths import PROBES
+from tools.apps.rx_asm import BASE, Code, branch, mov
 from tools.apps.screensaver.extract_assets import ASSETS_DIR, image_to_rgb565_be
 
-BASE = 0xFFE00000
 TABLE = 0x190000
 MENU = 0x196000
 OPTIONS = MENU + 0x80
@@ -31,61 +31,6 @@ STATE = 0x5F300
 IDLE, SHIFT, ACTIVE, PENDING, SEED = (STATE + n for n in (0, 2, 4, 5, 6))
 SETTING = 0x3BBD4 + 6984
 ROM_HASH = "75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad"
-
-
-def mov(reg, value):
-    return bytes((0xFB, reg * 16 + 2)) + pack("<I", value)
-
-
-def branch(pc, target, opcode=4):
-    return bytes([opcode]) + (target - pc).to_bytes(3, "little", signed=True)
-
-
-class Code:
-    """Emit RX fetch-order bytes at component1 offsets, resolving local BRA.B labels."""
-
-    def __init__(self, image, pc):
-        self.image = image
-        self.pc = pc
-        self.labels = {}
-        self.fixups = []
-
-    def emit(self, *parts):
-        for part in parts:
-            data = bytes.fromhex(part) if isinstance(part, str) else part
-            self.image[self.pc : self.pc + len(data)] = data
-            self.pc += len(data)
-
-    def label(self, name):
-        self.labels[name] = self.pc
-
-    def jump(self, opcode, label):
-        self.fixups.append((self.pc, label))
-        self.emit(bytes([opcode, 0]))
-
-    def call(self, target):
-        self.emit(branch(self.pc, target, 5))
-
-    def hook(self, pc):
-        self.image[pc : pc + 6] = branch(pc, self.pc) + b"\x03\x03"
-
-    def startup(self, profile, next_pc, *clear_state):
-        self.hook(profile.ss_startup)
-        # MOV.L #imm,R1 leaves R14 live for the following MOV.B R6,[R14].
-        preserve = profile.ss_startup_op == b"\xfb\x12"
-        if preserve:
-            self.emit("6eef")
-        self.emit(*clear_state)
-        if preserve:
-            self.emit("6fef")
-        if next_pc is None:
-            self.emit(profile.ss_startup_op + pack("<I", profile.ss_startup_ram))
-            next_pc = profile.ss_startup + 6
-        self.emit(branch(self.pc, next_pc))
-
-    def finish(self):
-        for pc, label in self.fixups:
-            self.image[pc + 1] = pack("b", self.labels[label] - pc)[0]
 
 
 def install(code, *, logos_table=LOGOS, profile=None):
