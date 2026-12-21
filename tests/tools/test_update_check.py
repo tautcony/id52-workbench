@@ -56,6 +56,15 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(update_check.resolve_bank1_version("3.31", None, False), "3.31")
         self.assertEqual(update_check.resolve_bank1_version("3.31", "3.31.05", True), "3.31.05")
         self.assertEqual(update_check.resolve_bank1_version("3.31", "3.31", True), "3.31")
+        v_a = update_check.resolve_bank1_version("3.31", None, True, bank1_payload=b"payload-a")
+        v_a2 = update_check.resolve_bank1_version("3.31", None, True, bank1_payload=b"payload-a")
+        v_b = update_check.resolve_bank1_version("3.31", None, True, bank1_payload=b"payload-b")
+        self.assertEqual(v_a, v_a2)
+        self.assertNotEqual(v_a, v_b)
+        self.assertTrue(v_a.startswith("3.31.") and len(v_a) == 8)
+        self.assertLess("3.31".ljust(8), v_a.ljust(8))
+        self.assertLess(v_a.ljust(8), "3.32".ljust(8))
+        self.assertEqual(update_check.resolve_bank1_version("3.31", None, False, bank1_payload=b"payload-a"), "3.31")
         for bad in ("", "3.31 ", "3 31", "123456789", "中文"):
             with self.assertRaises(ValueError):
                 update_check.validate_bank1_version(bad)
