@@ -1,10 +1,10 @@
 """Interactive TUI & formatted table reporter for `id52 bundle`.
 
-Zero external dependencies (Python stdlib only: `curses`, `unicodedata`, ANSI).
+Uses Python stdlib only (`curses`, `unicodedata`, ANSI).
 Provides:
   - CJK-width-aware Unicode box-drawing tables & memory usage progress bars
   - Interactive module selector TUI (`run_bundle_tui`) with live dependency propagation
-  - Graceful fallback to numbered prompt when `curses` is unavailable
+  - Numbered prompt fallback when `curses` is unavailable
 """
 
 from __future__ import annotations
@@ -30,16 +30,7 @@ _DIM = "\x1b[2m"
 _RED = "\x1b[31m"
 _GREEN = "\x1b[32m"
 _YELLOW = "\x1b[33m"
-_BLUE = "\x1b[34m"
-_MAGENTA = "\x1b[35m"
 _CYAN = "\x1b[36m"
-
-# AppDescriptor flag bits (mirrored from app_hub.py to avoid circular imports)
-_FLAG_MAIN_MENU = 1 << 0
-_FLAG_DUAL_THEME = 1 << 1
-_FLAG_USES_EEPROM = 1 << 2
-_FLAG_SYSTEM_LAYER = 1 << 4
-_FLAG_RAW_NOR_RANGE = 1 << 5
 
 
 @dataclass
@@ -115,23 +106,6 @@ def _fmt_ver(ver: int) -> str:
     return f"{(ver >> 16) & 0xFF}.{(ver >> 8) & 0xFF}.{ver & 0xFF}"
 
 
-def _fmt_flags(flags: int, *, color: bool) -> str:
-    tags: list[tuple[str, str]] = []
-    if flags & _FLAG_SYSTEM_LAYER:
-        tags.append(("SYS", _MAGENTA))
-    if flags & _FLAG_MAIN_MENU:
-        tags.append(("MENU", _CYAN))
-    if flags & _FLAG_DUAL_THEME:
-        tags.append(("2THEME", _BLUE))
-    if flags & _FLAG_USES_EEPROM:
-        tags.append(("EEPROM", _YELLOW))
-    if flags & _FLAG_RAW_NOR_RANGE:
-        tags.append(("RAW_NOR", _DIM))
-    if not tags:
-        return _c("-", _DIM, color=color)
-    return " ".join(_c(label, col, color=color) for label, col in tags)
-
-
 def _draw_table(
     headers: list[str],
     rows: list[list[str]],
@@ -183,18 +157,19 @@ def _progress_bar(used: int, total: int, *, width: int = 22, color: bool = False
 
 def render_modules_table(registry: dict[str, ModuleSpec], *, color: bool = False) -> str:
     specs = sorted(registry.values(), key=lambda s: s.priority)
-    headers = ["ID", "模块", "依赖", "说明"]
+    headers = ["ID", "模块", "类型", "依赖", "说明"]
     rows = [
         [
             str(s.app_id),
             _c(s.name, _BOLD, color=color),
+            _c("必装", _CYAN, color=color) if s.required else "可选",
             ", ".join(s.deps) if s.deps else _c("-", _DIM, color=color),
             s.summary,
         ]
         for s in specs
     ]
-    lines = [_c("ID-52E App Hub · 可选模块", _BOLD + _CYAN, color=color)]
-    lines.extend(_draw_table(headers, rows, aligns=["right", "left", "left", "left"], color=color))
+    lines = [_c("ID-52E App Hub · 模块列表", _BOLD + _CYAN, color=color)]
+    lines.extend(_draw_table(headers, rows, aligns=["right", "left", "center", "left", "left"], color=color))
     return "\n".join(lines)
 
 
@@ -246,7 +221,7 @@ def render_bundle_report(
     # 2. Installed modules table
     lines.append("")
     lines.append(_c("已安装模块", _BOLD, color=color))
-    headers = ["ID", "模块", "版本", "comp1 区域", "comp4 NOR 区域", "RAM 状态", "特性"]
+    headers = ["ID", "模块", "版本", "comp1 区域", "comp4 NOR 区域", "RAM 状态"]
     rows: list[list[str]] = []
     for d in apps:
         c1_str = f"{d.code_start:#010x} ({_fmt_size_compact(d.code_size)})" if d.code_size else _c("-", _DIM, color=color)
@@ -259,9 +234,8 @@ def render_bundle_report(
             c1_str,
             c4_str,
             ram_str,
-            _fmt_flags(d.flags, color=color),
         ])
-    lines.extend(_draw_table(headers, rows, aligns=["right", "left", "left", "left", "left", "left", "left"], color=color))
+    lines.extend(_draw_table(headers, rows, aligns=["right", "left", "left", "left", "left", "left"], color=color))
 
     # 3. Storage usage bars
     if pools:
@@ -298,6 +272,9 @@ def _apply_toggle(
     registry: dict[str, ModuleSpec],
 ) -> str:
     """Toggle module `target` on/off with automatic dependency propagation."""
+    if registry[target].required:
+        selected.add(target)
+        return f"{target} 为必装模块，无法取消"
     if target not in selected:
         added: list[str] = []
         queue = [target]
@@ -319,7 +296,7 @@ def _apply_toggle(
     queue = [target]
     while queue:
         cur = queue.pop(0)
-        if cur not in selected:
+        if cur not in selected or registry[cur].required:
             continue
         selected.remove(cur)
         removed.append(cur)
@@ -330,6 +307,29 @@ def _apply_toggle(
     if extra:
         return f"已取消 {target}，并自动取消依赖项: {', '.join(extra)}"
     return f"已取消 {target}"
+
+
+def _read_base_bank1(path_str: str) -> tuple[str | None, str | None]:
+    """Read Bank 1 version from an ID-52 DAT header and compute its next auto version."""
+    from tools._id52 import dat as id52_dat
+    from tools._id52 import update as update_tool
+
+    try:
+        with Path(path_str).open("rb") as f:
+            hdr = f.read(id52_dat.HEADER_SIZE)
+        if len(hdr) < id52_dat.HEADER_SIZE or not hdr.startswith(id52_dat.MAGIC):
+            return None, None
+        off = 4 + update_tool.BANK1_FIELD * id52_dat.FIELD_SIZE
+        cur = hdr[off : off + id52_dat.FIELD_SIZE].decode("ascii").strip()
+        if not cur:
+            return None, None
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    try:
+        nxt = update_tool.next_bank1_version(cur)
+    except ValueError:
+        nxt = None
+    return cur, nxt
 
 
 def _prompt_line(stdscr: curses.window, row: int, label: str, initial: str) -> str | None:
@@ -345,7 +345,8 @@ def _prompt_line(stdscr: curses.window, row: int, label: str, initial: str) -> s
         prompt = f"{label} [{initial}]: "
         stdscr.addnstr(row, 0, prompt, max_x - 1)
         stdscr.refresh()
-        raw = stdscr.getstr(row, min(_display_width(prompt), max_x - 2), max(1, max_x - len(prompt) - 2))
+        prompt_w = _display_width(prompt)
+        raw = stdscr.getstr(row, min(prompt_w, max_x - 2), max(1, max_x - prompt_w - 2))
         text = raw.decode("utf-8", errors="ignore").strip()
         return text if text else None
     except Exception:
@@ -365,9 +366,12 @@ def _curses_selector(
     default_bank1: str | None,
 ) -> TuiSelection | None:
     specs = sorted(registry.values(), key=lambda s: s.priority)
-    selected = set(default_selected)
+    required_names = {s.name for s in specs if s.required}
+    optional_names = {s.name for s in specs if not s.required}
+    selected = set(default_selected) | required_names
     out_path = str(default_out)
     base_dat = str(default_base)
+    base_bank1_cur, base_bank1_next = _read_base_bank1(base_dat)
     bank1_ver = default_bank1 or ""
     cursor = 0
     status = "按 Space 开关模块，Enter 开始构建，q 退出"
@@ -380,11 +384,13 @@ def _curses_selector(
         curses.init_pair(2, curses.COLOR_GREEN, -1)    # checked / success
         curses.init_pair(3, curses.COLOR_YELLOW, -1)   # warning / status
         curses.init_pair(4, curses.COLOR_BLACK, curses.COLOR_CYAN)  # active row
+        curses.init_pair(5, curses.COLOR_RED, -1)      # required module
 
     c_title = curses.color_pair(1) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     c_on = curses.color_pair(2) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     c_warn = curses.color_pair(3) if curses.has_colors() else curses.A_NORMAL
     c_sel = curses.color_pair(4) | curses.A_BOLD if curses.has_colors() else curses.A_REVERSE
+    c_req = curses.color_pair(5) | curses.A_BOLD if curses.has_colors() else curses.A_BOLD
     c_dim = curses.A_DIM
 
     while True:
@@ -403,27 +409,49 @@ def _curses_selector(
         safe_add(0, 1, "ID-52E App Hub · 交互式模块打包", c_title)
         safe_add(1, 1, "─" * max(10, max_x - 3), c_dim)
 
-        # Column header
-        safe_add(2, 1, f" {'状态':<4} {'ID':>2}  {'模块':<12} {'依赖':<14} 说明", curses.A_BOLD)
+        # Column header & rows (use display-width padding so CJK and selected rows stay aligned)
+        w_status = 4
+        w_id = max(2, max((len(str(s.app_id)) for s in specs), default=2))
+        w_name = max(12, max((_display_width(s.name) for s in specs), default=12))
+        w_deps = max(14, max((_display_width(",".join(s.deps) if s.deps else "-") for s in specs), default=14))
+        header = (
+            f" {_pad('状态', w_status)}  {_pad('ID', w_id, 'right')}  "
+            f"{_pad('模块', w_name)}  {_pad('依赖', w_deps)}  说明"
+        )
+        safe_add(2, 1, header, curses.A_BOLD)
         y = 3
         for idx, spec in enumerate(specs):
             is_on = spec.name in selected
-            check = "[✓]" if is_on else "[ ]"
+            check = "[✓]" if (spec.required or is_on) else "[ ]"
             deps = ",".join(spec.deps) if spec.deps else "-"
-            line = f" {check:<4} {spec.app_id:>2}  {spec.name:<12} {deps:<14} {spec.summary}"
+            status_cell = f" {_pad(check, w_status)}"
+            rest = (
+                f"  {_pad(str(spec.app_id), w_id, 'right')}  "
+                f"{_pad(spec.name, w_name)}  {_pad(deps, w_deps)}  {spec.summary}"
+            )
             if idx == cursor:
-                safe_add(y, 1, _pad(line, max(20, max_x - 3)), c_sel)
+                safe_add(y, 1, _pad(status_cell + rest, max(20, max_x - 3)), c_sel)
             else:
-                safe_add(y, 1, f" {check:<4}", c_on if is_on else c_dim)
-                safe_add(y, 7, f" {spec.app_id:>2}  {spec.name:<12} {deps:<14} {spec.summary}")
+                status_attr = c_req if spec.required else (c_on if is_on else c_dim)
+                safe_add(y, 1, status_cell, status_attr)
+                safe_add(y, 1 + _display_width(status_cell), rest)
             y += 1
 
         # Config section
         y += 1
         safe_add(y, 1, "─" * max(10, max_x - 3), c_dim)
         y += 1
-        ver_disp = bank1_ver if bank1_ver else "自动递增"
-        safe_add(y, 1, f"已选模块 : {len(selected)}/{len(specs)}", c_on if selected else c_warn)
+        if bank1_ver:
+            ver_disp = f"{bank1_ver} (底包 {base_bank1_cur})" if base_bank1_cur else bank1_ver
+        elif base_bank1_cur and base_bank1_next:
+            ver_disp = f"自动递增 (当前 {base_bank1_cur} -> {base_bank1_next})"
+        elif base_bank1_cur:
+            ver_disp = f"当前 {base_bank1_cur} (无法自动递增，请手动指定)"
+        else:
+            ver_disp = "自动递增"
+        opt_count = len(selected & optional_names)
+        sel_summary = f"{len(selected)}/{len(specs)} (可选 {opt_count}/{len(optional_names)}，必装 {len(required_names)})"
+        safe_add(y, 1, f"已选模块 : {sel_summary}", c_on if opt_count else c_warn)
         y += 1
         safe_add(y, 1, f"输出路径 : {out_path}   (按 o 修改)")
         y += 1
@@ -457,8 +485,8 @@ def _curses_selector(
             selected = set(registry)
             status = f"已全选全部 {len(selected)} 个模块"
         elif ch in (ord("n"), ord("N")):
-            selected.clear()
-            status = "已清空选择（至少选择 1 个模块后再构建）"
+            selected = set(required_names)
+            status = "已清空可选模块（除必装模块外，至少选择 1 个模块后再构建）"
         elif ch in (ord("o"), ord("O")):
             val = _prompt_line(stdscr, max_y - 1, "输出 .dat 路径", out_path)
             if val is not None:
@@ -468,15 +496,34 @@ def _curses_selector(
             val = _prompt_line(stdscr, max_y - 1, "基础底包路径", base_dat)
             if val is not None:
                 base_dat = val
+                base_bank1_cur, base_bank1_next = _read_base_bank1(base_dat)
                 status = f"基础底包已设为 {base_dat}"
         elif ch in (ord("v"), ord("V")):
-            val = _prompt_line(stdscr, max_y - 1, "Bank 1 版本（输入 auto 恢复自动）", bank1_ver or "auto")
+            from tools._id52 import update as update_tool
+
+            prompt_lbl = (
+                f"Bank 1 版本（当前 {base_bank1_cur}，输入 auto 恢复自动）"
+                if base_bank1_cur
+                else "Bank 1 版本（输入 auto 恢复自动）"
+            )
+            val = _prompt_line(stdscr, max_y - 1, prompt_lbl, bank1_ver or base_bank1_next or "auto")
             if val is not None:
-                bank1_ver = "" if val.lower() == "auto" else val
-                status = f"Bank 1 版本已设为 {bank1_ver or '自动递增'}"
+                if val.lower() == "auto":
+                    bank1_ver = ""
+                    status = (
+                        f"Bank 1 版本已恢复自动递增 ({base_bank1_cur} -> {base_bank1_next})"
+                        if base_bank1_cur and base_bank1_next
+                        else "Bank 1 版本已恢复自动递增"
+                    )
+                else:
+                    try:
+                        bank1_ver = update_tool.validate_bank1_version(val)
+                        status = f"Bank 1 版本已设为 {bank1_ver}"
+                    except ValueError as exc:
+                        status = str(exc)
         elif ch in (curses.KEY_ENTER, 10, 13):
-            if not selected:
-                status = "请至少选择 1 个模块后再按 Enter 构建"
+            if not (selected & optional_names):
+                status = "除必装模块外，请至少选择 1 个可选模块后再按 Enter 构建"
                 continue
             ordered = [s.name for s in specs if s.name in selected]
             return TuiSelection(
@@ -499,24 +546,30 @@ def _fallback_prompt(
     """Simple numbered interactive prompt if curses is unavailable."""
     print(render_modules_table(registry, color=color))
     specs = sorted(registry.values(), key=lambda s: s.priority)
-    default_ids = ",".join(str(s.app_id) for s in specs if s.name in default_selected)
-    raw_sel = input(f"\n输入要安装的模块 ID 或名称（逗号分隔，回车默认 [{default_ids}]，q 退出）: ").strip()
+    required_names = {s.name for s in specs if s.required}
+    optional_names = {s.name for s in specs if not s.required}
+    default_ids = ",".join(str(s.app_id) for s in specs if s.name in default_selected and not s.required)
+    raw_sel = input(f"\n输入要安装的可选模块 ID 或名称（逗号分隔，回车默认 [{default_ids}]，q 退出）: ").strip()
     if raw_sel.lower() == "q":
         return None
     if not raw_sel:
-        chosen = [s.name for s in specs if s.name in default_selected]
+        chosen_set = (set(default_selected) & optional_names) | required_names
     else:
         by_id = {str(s.app_id): s.name for s in specs}
-        chosen = []
+        chosen_set = set(required_names)
         for token in raw_sel.split(","):
             tok = token.strip()
             if tok in by_id:
-                chosen.append(by_id[tok])
+                chosen_set.add(by_id[tok])
             elif tok in registry:
-                chosen.append(tok)
+                chosen_set.add(tok)
             elif tok:
                 print(f"未知模块: {tok}")
                 return None
+    if not (chosen_set & optional_names):
+        print("除必装模块外，请至少选择 1 个可选模块。")
+        return None
+    chosen = [s.name for s in specs if s.name in chosen_set]
     out_raw = input(f"输出路径 [{default_out}]: ").strip()
     return TuiSelection(
         modules=chosen,

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from functools import lru_cache
 
+from emu.utils import glyph_map
+
 from . import dat as core
 from .dat import GLYPH_RECORD, RESOURCE_BASE
 
@@ -360,6 +362,14 @@ def inject(chars: list[str], fonts: list[dict], c4: bytes, font_path: str,
               "bytes_added": total, "alloc_base": GLYPH_ALLOC, "records": records}
     if redraw_hanzi:
         result["redrawn_native"] = sorted(native)
-    if any(font["pixel_format"] == "gray2" for font in fonts):
-        result.update({"alloc_end": cursor, "slot_intersection_count": len(shared)})
+    if mapping:
+        table = glyph_map.encode(mapping)
+        start = (cursor + 3) & ~3
+        end = start + len(table)
+        if end > allocation_end or patched[cursor:end] != b"\xff" * (end - cursor):
+            raise ValueError("Unicode 映射表超出字形分配区或覆盖已有资源")
+        patched[start:end] = table
+        result["unicode_map"] = {"offset": start, "size": len(table), "count": len(mapping)}
+        cursor = end
+    result.update({"alloc_end": cursor, "slot_intersection_count": len(shared)})
     return bytes(patched), result

@@ -18,7 +18,10 @@ from emu.hardware.onchip.gpio import PORTC
 #   offset 20     (B) : Band A PLL control (0x00 = active, 0x02 = powered down)
 #   offset 21     (B) : Band B PLL control (0x00 = active, 0x02 = powered down)
 SCAN_INTERVAL = 50
-SQUELCH_TICKS = 60
+# Keep the panel stable across PLL writes. The receiver's noise output must
+# settle within a Memory Scope dwell, independently of the panel indicator.
+ACTIVITY_HOLD_TICKS = 60
+SQUELCH_TICKS = 5
 SUBCPU_PLL_OFFSET = 8
 SUBCPU_PLL_LENGTH = 14
 _BAND_FREQ_OFF = (0, 4)
@@ -121,7 +124,7 @@ class RadioEnvironment:
     def activity(self, band):
         if not self.tuned[band]:
             return "off"
-        if self._ticks() - self.changed[band] < SQUELCH_TICKS:
+        if self._ticks() - self.changed[band] < ACTIVITY_HOLD_TICKS:
             return "scanning" if self.steps[band] >= 3 else "tuning"
         return "receiving" if self.gpio.read_pin(PORTC, band) == 0 else "monitoring"
 

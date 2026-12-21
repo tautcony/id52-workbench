@@ -1,10 +1,9 @@
-"""Standalone asset extractor for Memory Scope (ID-52 PLUS code snippets & labels).
+"""Asset extractor for Memory Scope (ID-52 PLUS code snippets & labels).
 
-Run manually only if re-extracting snippets from 52PLUSE113.dat:
+Re-extracts snippets from `52PLUSE113.dat`:
     python3 -m tools.apps.memory_scope.extract_assets
 
-Normal firmware builds (`id52 bundle`) read directly from `assets/plus_snippets.json`
-with ZERO dependency on 52PLUSE113.dat.
+`id52 bundle` reads `assets/plus_snippets.json` directly.
 """
 
 from __future__ import annotations

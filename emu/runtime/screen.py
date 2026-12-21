@@ -1,7 +1,7 @@
 """Universal semantic screen state from LCD layout and optional text capture."""
 
 from emu.runtime.display_text import join_row
-from emu.runtime.screen_layout import classify
+from emu.runtime.screen_layout import classify, dialog_bounds
 
 
 def screen_state(session, frame=None):
@@ -38,6 +38,13 @@ def screen_state(session, frame=None):
 
     live_frame = frame if session.lcd.total_frames > 0 else None
     rows = session.display_text.rows(live_frame)
+
+    bounds = dialog_bounds(frame) if session.model.lcd_kind == "st7796s" else None
+    if bounds:
+        left, top, right, bottom = bounds
+        result.update(kind="dialog", cursor=None, title=None)
+        rows = {y: parts if y in (3, 19) else [(x, t) for x, t in parts if left <= x < right]
+                for y, parts in rows.items() if top <= y <= bottom or y in (3, 19)}
 
     if result["kind"] == "grid":
         if labels is not None:

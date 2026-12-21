@@ -345,6 +345,27 @@ class StreamTests(unittest.TestCase):
         session.handle_action.assert_not_called()
         self.assertEqual([c.args[0]["encoder"] for c in session.schedule_encoder.call_args_list], ["DIAL", "VOL"])
 
+    @patch("emu.server.stream.time.monotonic_ns")
+    def test_tick_rollback_reanchors_run_metrics_and_committer(self, now):
+        session = Mock(ticks=142_975, lock=threading.RLock(), status="max_steps")
+        stream = EmulatorStream(session)
+        now.return_value = 10_000_000_000
+        stream._start_clock()
+        now.return_value = 12_000_000_000
+        stream._measure(7_548)
+        self.assertEqual(stream.run_ticks, 0)
+        self.assertEqual(stream.run_elapsed_ns, 0)
+        self.assertIsNone(stream.run_ratio)
+        now.return_value = 12_500_000_000
+        stream._measure(8_048)
+        self.assertEqual(stream.run_ticks, 500)
+        self.assertAlmostEqual(stream.run_ratio, 1.0)
+
+        frames = FrameCommitter()
+        self.assertIsNone(frames.observe(b"A", 142_975, True))
+        self.assertIsNone(frames.observe(b"A", 10, True))
+        self.assertEqual(frames.observe(b"A", 25, True), b"A")
+
 
 class FrameEncoderTests(unittest.TestCase):
     WIDTH = 320

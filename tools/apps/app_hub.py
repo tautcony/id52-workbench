@@ -11,7 +11,7 @@ integrates all firmware mods under one optional-module installer & resource mana
 Address Map (ID-52E v1.27):
   - component1.bin (VA 0xFFE00000):
       0x190000..0x197FFF (32 KiB) : Relocated settings table (311+ items), Screen Saver menu & RX code
-      0x198000..0x1A7FFF (64 KiB) : Relocatable Data / String Pool (freed by moving SS logos to NOR)
+      0x198000..0x1A7FFF (64 KiB) : Relocatable Data / String Pool
       0x1A8000..0x1A8FFF (4 KiB)  : Memory Scope code & labels
       0x1AA000..0x1AA7FF (2 KiB)  : AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors
       0x1AA800..0x1AAFFF (2 KiB)  : Hub shared data (relocated Main MENU table, direction table)
@@ -56,7 +56,7 @@ from tools.apps.screensaver import BASE, TABLE as SETTINGS_TABLE_OFF
 NOR_BASE = 0x05000000
 
 # component1.bin offsets
-DATA_POOL_START = 0x198000       # 64 KiB freed by migrating Screen Saver logos to NOR
+DATA_POOL_START = 0x198000       # 64 KiB relocatable data/string pool
 DATA_POOL_END = 0x1A8000
 APP_TABLE_OFF = 0x1AA000
 APP_TABLE_LIMIT = 0x1AA800       # 2 KiB for AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors
@@ -82,7 +82,7 @@ STOCK_HEAP_START = SCRATCHPAD_ADDR + SCRATCHPAD_SIZE  # 0x67D40 (~85.7 KiB left 
 # Metadata Header Constants
 APP_TABLE_MAGIC = b"ID52APPS"
 APP_TABLE_VER = 1
-HUB_VER = 0x00010200             # v1.2.0 (optional modules + native-menu app_info)
+HUB_VER = 0x00010200             # v1.2.0
 APP_TABLE_HDR_FMT = ">8sHHIIIII"
 APP_TABLE_HDR_SIZE = 32
 
@@ -120,6 +120,7 @@ class ModuleSpec:
     deps: tuple[str, ...]
     summary: str
     installer: Callable[["BundleContext"], None]
+    required: bool = False
 
 
 @dataclass
@@ -242,6 +243,7 @@ class BundleContext:
         self.allocations: list[tuple[str, int, int, str]] = []
         self.descriptors: list[AppDescriptor] = []
         self.zh_mapping: dict[str, int] | None = None
+        self.app_labels: dict[str, dict[bytes, bytes]] = {}
         self.profile: fw_resolve.FirmwareProfile = fw_resolve.resolve_profile(self.comp1)
         self.settings_table_relocated = False
         self.next_setting_idx = self.profile.settings_count
@@ -252,7 +254,7 @@ class BundleContext:
         self.next_menu_id = 173
         self.next_app_id = 0
 
-        # Generic runtime hook-chaining state (apps chain onto these without knowing each other)
+        # Runtime hook-chaining state
         self.startup_next: int | None = None
         self.lcd_cmp_next: int = self.profile.ss_lcd_cmp_target
         self.lcd_draw_next: int | None = None
@@ -303,7 +305,7 @@ class BundleContext:
         self._record("comp4", start, end, owner)
 
     def reserve_ram(self, start: int, end: int, owner: str) -> None:
-        """Reserve a fixed internal RAM range (e.g. legacy 0x5F300..0x5F4FF) with overlap guard."""
+        """Reserve a fixed internal RAM range (e.g. 0x5F300..0x5F4FF) with overlap guard."""
         self._record("ram", start, end, owner)
 
     def alloc_data(self, size: int, owner: str, *, align: int = 16) -> int:
@@ -419,15 +421,11 @@ def ensure_settings_table_relocated(ctx: BundleContext) -> None:
     ctx.next_setting_idx = p.settings_count
 
 
-EXTRA_SCREEN_SLOTS = 16  # sid 274..289 (16 brand-new native screens for homebrew apps)
+EXTRA_SCREEN_SLOTS = 16  # sid 274..289
 
 
 def ensure_screen_tables_relocated(ctx: BundleContext) -> None:
-    """Relocate NODE_TBL and SCR_TBL into DATA_POOL using dynamically resolved offsets.
-
-    Allocates 16 extra native screen IDs (sid 274..289) without touching any stock screen
-    (such as sid=271 SD Card Mode, sid=272 Charging, or sid=273 LCD Check).
-    """
+    """Relocate NODE_TBL and SCR_TBL into DATA_POOL and allocate 16 extra screen IDs (sid 274..289)."""
     if ctx.screen_tables_relocated:
         return
     p = ctx.profile
@@ -503,6 +501,7 @@ def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None
     ctx.reserve_comp1(c1_start, c1_end, "zh_cn", require_empty=False)
     ctx.data_cursor = c1_end
     ctx.zh_mapping = info["zh_mapping"]
+    ctx.app_labels = info["app_labels"]
 
     font_start, font_end = info["comp4_font_start"], info["comp4_font_end"]
     if font_end > NOR_POOL_START:
@@ -536,11 +535,19 @@ def get_module_registry() -> dict[str, ModuleSpec]:
     from tools.apps import app_info, game_2048, memory_scope, screensaver
 
     specs = [
-        ModuleSpec("zh_cn", 0, 0, (), "简体中文界面与 559 字库汉化", install_zh_cn),
-        ModuleSpec("screensaver", 1, 10, (), "PLUS 屏幕保护（NOR 徽标，释放 64 KiB comp1）", screensaver.install_bundle),
+        ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn),
+        ModuleSpec("screensaver", 1, 10, (), "PLUS 屏幕保护", screensaver.install_bundle),
         ModuleSpec("mem_scope", 2, 20, (), "PLUS 存储频道频谱", memory_scope.install_bundle),
-        ModuleSpec("game_2048", 3, 30, (), "主菜单第 2 页双主题 2048 游戏", game_2048.install_bundle),
-        ModuleSpec("app_info", 4, 90, (), "原生菜单模块状态页（SET->Others->Information->App Hub）", app_info.install_bundle),
+        ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
+        ModuleSpec(
+            "app_info",
+            4,
+            90,
+            (),
+            "应用安装状态页（SET->Others->Information->App Hub）",
+            app_info.install_bundle,
+            required=True,
+        ),
     ]
     return {s.name: s for s in specs}
 
@@ -550,8 +557,10 @@ def resolve_modules(
     *,
     skip: list[str] | None = None,
 ) -> list[Callable[[BundleContext], None]]:
-    """Resolve optional module selection (`names` + `skip`), expand deps, and sort by priority.
+    """Resolve module selection (`names` + `skip`), expand deps, and sort by priority.
 
+    - Required modules (e.g. `app_info`) are always included and cannot be skipped.
+    - At least one optional module must be selected in addition to required modules.
     - If `names` is None or contains `"all"`, starts from all registered modules; skipping a
       module that other implicitly-included modules depend on automatically cascade-skips those
       dependents (printing a notice).
@@ -559,10 +568,15 @@ def resolve_modules(
       `skip`, raises ValueError with a clear dependency conflict message.
     """
     registry = get_module_registry()
+    required_mods = {name for name, spec in registry.items() if spec.required}
     skip_set = set(skip or ())
     unknown_skip = skip_set - set(registry)
     if unknown_skip:
         raise ValueError(f"Unknown skipped module(s) {sorted(unknown_skip)}; available: {', '.join(registry)}")
+
+    skipped_required = skip_set & required_mods
+    if skipped_required:
+        raise ValueError(f"Cannot skip required module(s): {', '.join(sorted(skipped_required))}")
 
     implicit_all = names is None or "all" in names
     explicit_req = set() if implicit_all else set(names)
@@ -603,6 +617,13 @@ def resolve_modules(
                 if dep not in selected:
                     queue.append(dep)
 
+    selected |= required_mods
+    if not (selected - required_mods):
+        raise ValueError(
+            f"At least one optional module must be selected in addition to required module(s): "
+            f"{', '.join(sorted(required_mods))}"
+        )
+
     ordered = sorted(selected, key=lambda k: registry[k].priority)
     return [registry[k].installer for k in ordered]
 
@@ -616,7 +637,7 @@ def build_bundle_dat(
     quiet: bool = False,
     capture_logs: bool = False,
 ) -> dict[str, int | str | list[str]]:
-    """Rebuild a unified multi-app ID-52E .dat from clean stock 52E127.dat (comp1 + comp4)."""
+    """Rebuild a unified multi-app ID-52E .dat from a supported stock DAT (comp1 + comp4)."""
     raw = base_dat.read_bytes()
     actual_sha = sha256(raw).hexdigest()
     components, report = dat.unpack(raw)
@@ -696,8 +717,8 @@ def build_bundle_dat(
 
 
 def inspect_dat(dat_path: Path) -> list[AppDescriptor]:
-    """Verify AppTableHeader + NorResHeader CRCs & NOR non-overlap in any .dat."""
-    components, _ = dat.unpack(dat_path.read_bytes())
+    """Verify boot markers, AppTableHeader and NorResHeader CRCs, and NOR ranges."""
+    components, report = dat.unpack(dat_path.read_bytes())
     comp1, comp4 = components[0][1], components[3][1]
 
     magic, tbl_ver, count, hub_ver, ts, code_end, nor_end, stored_crc = unpack_from(
@@ -705,6 +726,11 @@ def inspect_dat(dat_path: Path) -> list[AppDescriptor]:
     )
     if magic != APP_TABLE_MAGIC:
         raise ValueError(f"No AppTableHeader found at {APP_TABLE_OFF:#x} (got {magic!r})")
+
+    expected = update_tool.marker(report["header_versions"][update_tool.BANK1_FIELD])
+    offset = update_tool.BANK1_RESOURCE_MARKER
+    if update_tool.main_bank_marker(comp1) != expected or comp4[offset:offset + 16] != expected:
+        raise ValueError("Bank 1 boot markers disagree with DAT header")
 
     total_len = APP_TABLE_HDR_SIZE + count * APP_DESC_SIZE
     desc_blob = comp1[APP_TABLE_OFF + APP_TABLE_HDR_SIZE : APP_TABLE_OFF + total_len]
@@ -844,7 +870,7 @@ def _parse_csv_arg(values: list[str] | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="id52 bundle",
-        description="ID-52E 统一可选模块安装与打包入口（支持交互式 TUI 勾选及结构化表格报告）",
+        description="ID-52E 模块打包与安装工具",
     )
     ap.add_argument("-i", "--tui", action="store_true", help="启动交互式 TUI 勾选模块与配置路径")
     ap.add_argument("--list", "--list-modules", dest="list_modules", action="store_true", help="列出全部可选模块及依赖关系")

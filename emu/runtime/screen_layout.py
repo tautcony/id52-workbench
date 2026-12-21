@@ -77,6 +77,37 @@ def _grid(frame: bytes, cursor: int) -> dict:
     return dict(kind="grid", title="MENU", cursor=cursor, labels=labels)
 
 
+def dialog_bounds(frame: bytes) -> tuple[int, int, int, int] | None:
+    """Find the full-width inset double frame used by modal messages."""
+    if len(frame) != _ST7796S_W * _ST7796S_H * 2:
+        return None
+    stride = _ST7796S_W * 2
+    left, right = 10, _ST7796S_W - 10
+    middle = (_ST7796S_H // 2) * stride + left * 2
+    edge = frame[middle:middle + 2]
+    # Two outer pixels, a contrasting gap and the inner rule on both sides.
+    if frame[middle + 4:middle + 6] == edge:
+        return None
+
+    def sides(y):
+        row = y * stride
+        return (frame[row + left * 2:row + left * 2 + 4] == edge * 2
+                and frame[row + right * 2 - 4:row + right * 2] == edge * 2)
+
+    top = bottom = _ST7796S_H // 2
+    if not sides(top):
+        return None
+    while top > 0 and sides(top - 1):
+        top -= 1
+    while bottom < _ST7796S_H - 1 and sides(bottom + 1):
+        bottom += 1
+    if bottom - top < 40 or top < 1 or bottom == _ST7796S_H - 1:
+        return None
+    if not all(_bar(frame, y, left, right) for y in (top, top + 1, bottom - 1, bottom)):
+        return None
+    return left + 5, top + 5, right - 5, bottom - 5
+
+
 def _classify_st7796s(frame: bytes) -> dict:
     if len(frame) != _ST7796S_W * _ST7796S_H * 2:
         return {}

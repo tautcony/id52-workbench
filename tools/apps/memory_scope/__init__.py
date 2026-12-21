@@ -1,9 +1,8 @@
-"""ID-52E Memory Channel Scope app (dynamically resolved across v1.22 / v1.25 / v1.27+).
+"""ID-52E Memory Channel Scope app (supports v1.22 / v1.23 / v1.25 / v1.26 / v1.27).
 
-Loads its pre-extracted PLUS RX code snippets & menu labels directly from
-`tools/apps/memory_scope/assets/plus_snippets.json` (with ZERO runtime
-dependency on `52PLUSE113.dat`). To re-extract from `52PLUSE113.dat`, run
-`python3 -m tools.apps.memory_scope.extract_assets`.
+Loads pre-extracted PLUS RX code snippets and menu labels from
+`tools/apps/memory_scope/assets/plus_snippets.json`. To re-extract from
+`52PLUSE113.dat`, run `python3 -m tools.apps.memory_scope.extract_assets`.
 """
 
 from __future__ import annotations
@@ -255,15 +254,60 @@ def install(
     # Clear per-band cache keys during startup via generic hook chain.
     c.pc = COUNT + 0x80
     startup_pc = c.pc
-    if startup_next is not None:
-        rx[p.ss_startup : p.ss_startup + 6] = branch(p.ss_startup, startup_pc) + b"\x03\x03"
-        c.emit(mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
-        c.emit(branch(c.pc, startup_next))
-    else:
-        c.hook(p.ss_startup)
-        c.emit(mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
-        c.emit(p.ss_startup_op + pack("<I", p.ss_startup_ram))
-        c.emit(branch(c.pc, p.ss_startup + 6))
+    c.startup(p, startup_next, mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
+    # Match PLUS 1.13 Memory Scope squelch gating (0xFFEC51F4..0xFFEC5213) and
+    # dwell timing (0xFFEC518A..0xFFEC519E, 0xFFEC5254..0xFFEC526E).
+    c.pc = FREQ + 0xB00
+    gate_pc = c.pc
+    rx[p.scope_gate : p.scope_gate + 6] = branch(p.scope_gate, gate_pc, 5) + b"\x61\x09"
+    c.emit("efb1")
+    c.call(p.fn_98693)
+    c.emit("6101")
+    c.jump(0x20, "gate_ms")
+    c.emit("6121")
+    c.jump(0x21, "gate_done")
+    c.label("gate_ms")
+    c.emit(mov(14, p.ram_single_band), "58ee efb1 610e")
+    c.jump(0x20, "gate_noswap")
+    c.emit("6411 fde0f1")
+    c.label("gate_noswap")
+    c.emit("751118", mov(14, p.ram_rx_base), "4b1e 5aee", pack("<H", p.rx_sq_off), "610e")
+    c.jump(0x21, "gate_done")
+    c.emit("660d 660c")
+    c.label("gate_done")
+    c.emit("a901 5b19 02")
+    dwell_call_pc = c.pc
+    rx[p.scope_dwell_call : p.scope_dwell_call + 4] = branch(p.scope_dwell_call, dwell_call_pc, 5)
+    c.emit("6e13 ef31")
+    c.call(p.fn_98693)
+    c.emit("ef1e 6f13 610e")
+    c.jump(0x20, "dwell_ms")
+    c.emit("612e")
+    c.jump(0x21, "dwell_go")
+    c.label("dwell_ms")
+    c.emit("6512")
+    c.label("dwell_go")
+    c.emit(branch(c.pc, p.fn_dwell))
+    dwell_set_pc = c.pc
+    rx[p.scope_dwell_set : p.scope_dwell_set + 8] = branch(p.scope_dwell_set, dwell_set_pc, 5) + b"\x61\x0e\x03\x03"
+    c.emit("6101")
+    c.jump(0x21, "dset_slow")
+    c.emit("efb1")
+    c.call(p.fn_98693)
+    c.emit("6101")
+    c.jump(0x20, "dset_ms")
+    c.emit("6121")
+    c.jump(0x20, "dset_ms")
+    c.emit("6601")
+    c.jump(0x2E, "dset_store")
+    c.label("dset_ms")
+    c.emit("6611")
+    c.jump(0x2E, "dset_store")
+    c.label("dset_slow")
+    c.emit("6621")
+    c.label("dset_store")
+    c.emit("c3a1 586e 02")
+    c.finish()
     return startup_pc
 
 
@@ -273,16 +317,30 @@ def _apply_scope(
     *,
     profile: fw_resolve.FirmwareProfile,
     startup_next: int | None = None,
+    translations: dict[bytes, bytes] | None = None,
 ):
+    def localized(raw: bytes, limit: int) -> bytes:
+        if not translations:
+            return raw
+        source = raw.split(b"\0", 1)[0]
+        label = translations.get(source, source) + b"\0"
+        if len(label) > limit:
+            raise ValueError(f"Memory Scope label exceeds reserved space: {source!r}")
+        return label
+
     # Scope Mode (VFO/CALL) in the relocated settings descriptor.
     text = FREQ + 0xD00
     labels = assets["labels"]
     for offset, key in [(44, "en_hex"), (56, "jp_hex")]:
         label = bytes.fromhex(labels[key])
+        if key == "jp_hex":
+            label = localized(label, FREQ + 0xE00 - text)
         image[text : text + len(label)] = label
         pack_into(">I", image, ss.TABLE + 14 * 68 + offset, BASE + text)
         text += len(label)
     quick = bytes.fromhex(labels["quick_hex"])
+    # The QUICK hook skips the 13-byte English string for the second language.
+    quick = quick[:13] + localized(quick[13:], 0x200 - 13)
     image[FREQ + 0xE00 : FREQ + 0xE00 + len(quick)] = quick
     rx = bytearray(dat.word_swap(image))
     startup_pc = install(rx, assets["rx_snippets"], profile=profile, startup_next=startup_next)
@@ -303,6 +361,7 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
         assets,
         profile=ctx.profile,
         startup_next=ctx.startup_next,
+        translations=ctx.app_labels.get("mem_scope"),
     )
     ctx.startup_next = startup_pc
     app_id = ctx.alloc_app_id()

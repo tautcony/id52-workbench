@@ -1,11 +1,9 @@
-"""Standalone PNG asset generator for 2048 (Light & Dark 4x-supersampled sprites).
+"""PNG asset generator for 2048 (Light & Dark 4x-supersampled sprites).
 
-Run manually only when regenerating or tweaking the 2048 artwork:
+Regenerates 2048 artwork:
     python3 -m tools.apps.game_2048.generate_assets
 
-Normal firmware builds (`id52 bundle`) load all icons, tiles, digits, and cards
-directly from `assets/light/*.png` and `assets/dark/*.png` — so you can freely
-inspect or edit any PNG in place without re-running font rendering.
+`id52 bundle` reads icons, tiles, digits, and cards from `assets/light/*.png` and `assets/dark/*.png`.
 """
 
 from __future__ import annotations
@@ -145,6 +143,28 @@ def _make_menu_label(dark: bool, selected: bool) -> Image.Image:
     return _down(im, MENU_LBL_W, MENU_LBL_H)
 
 
+def localized_sidebar(labels: dict[str, str], font_path: Path):
+    """Render only the four translated light-theme sidebar sprites."""
+    for source, height, bg, fg in (
+        ("SCORE", CARD_H, (187, 173, 160), (255, 255, 255)),
+        ("BEST", CARD_H, (187, 173, 160), (255, 255, 255)),
+        ("MENU New", BTN_H, (143, 122, 102), (249, 246, 242)),
+        ("VFO Exit", HINT_H, None, (119, 110, 101)),
+    ):
+        text = labels.get(source, source)
+        width = CARD_W
+        im = Image.new("RGB", (width * SS, height * SS), (250, 248, 239))
+        d = ImageDraw.Draw(im)
+        if bg:
+            d.rounded_rectangle((0, 0, im.width - 1, im.height - 1), radius=6 * SS, fill=bg)
+        box = (0, 3 * SS, im.width, 19 * SS) if height == CARD_H else (0, 0, im.width, im.height)
+        font = ImageFont.truetype(str(font_path), 12 * SS)
+        if d.textlength(text, font=font) > im.width - 4 * SS:
+            raise ValueError(f"2048 sidebar label too wide: {text!r}")
+        _draw_centered(d, box, text, font, fg)
+        yield _down(im, width, height)
+
+
 def generate_theme(dark: bool, out_dir: Path) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     if not dark:
@@ -234,7 +254,7 @@ def generate_theme(dark: bool, out_dir: Path) -> int:
     save("brd_left.png", full_brd.crop((0, 6, 6, 214)))
     save("brd_right.png", full_brd.crop((214, 6, 220, 214)))
 
-    # 4. Title, SCORE/BEST cards, ENT New pill, MENU Exit hint
+    # 4. Title, SCORE/BEST cards, MENU New pill, VFO Exit hint
     im = Image.new("RGB", (TITLE_W * SS, TITLE_H * SS), canvas_bg)
     _draw_centered(ImageDraw.Draw(im), (0, 0, TITLE_W * SS, TITLE_H * SS), "2048", _load_font(27 * SS, bold=True), title_fg)
     save("title.png", _down(im, TITLE_W, TITLE_H))
@@ -249,11 +269,11 @@ def generate_theme(dark: bool, out_dir: Path) -> int:
     im = Image.new("RGB", (BTN_W * SS, BTN_H * SS), canvas_bg)
     d = ImageDraw.Draw(im)
     d.rounded_rectangle([0, 0, BTN_W * SS - 1, BTN_H * SS - 1], radius=6 * SS, fill=btn_bg)
-    _draw_centered(d, (0, 0, BTN_W * SS, BTN_H * SS), "ENT  New", _load_font(11 * SS, bold=True), btn_fg)
+    _draw_centered(d, (0, 0, BTN_W * SS, BTN_H * SS), "MENU New", _load_font(10 * SS, bold=True), btn_fg)
     save("new_btn.png", _down(im, BTN_W, BTN_H))
 
     im = Image.new("RGB", (HINT_W * SS, HINT_H * SS), canvas_bg)
-    _draw_centered(ImageDraw.Draw(im), (0, 0, HINT_W * SS, HINT_H * SS), "MENU Exit", _load_font(10 * SS, bold=True), hint_fg)
+    _draw_centered(ImageDraw.Draw(im), (0, 0, HINT_W * SS, HINT_H * SS), "VFO Exit", _load_font(10 * SS, bold=True), hint_fg)
     save("exit_hint.png", _down(im, HINT_W, HINT_H))
 
     # 5. Main MENU icons & labels

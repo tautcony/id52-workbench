@@ -1,8 +1,7 @@
-"""ID-52E native RX71M dual-theme 2048 game (dynamically resolved across v1.22 / v1.25 / v1.27+).
+"""ID-52E RX71M 2048 game (supports v1.22 / v1.23 / v1.25 / v1.26 / v1.27).
 
-Loads all Light & Dark PNG icons, tiles, digits, and UI cards directly from
-`tools/apps/game_2048/assets/{light,dark}/*.png` (with ZERO runtime font
-rendering). To regenerate PNGs from scratch, run:
+Loads Light & Dark PNG icons, tiles, digits, and UI cards from
+`tools/apps/game_2048/assets/{light,dark}/*.png`. To regenerate PNGs, run:
     python3 -m tools.apps.game_2048.generate_assets
 """
 
@@ -13,18 +12,18 @@ from struct import pack, pack_into
 
 from PIL import Image
 
-from tools._id52 import dat
+from tools._id52 import dat, text as firmware_text
 from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
 from tools.apps import screensaver as ss
-from tools.apps.game_2048.generate_assets import ASSETS_DIR
+from tools.apps.game_2048.generate_assets import ASSETS_DIR, localized_sidebar
 from tools.apps.screensaver import BASE, Code, branch, mov
 from tools.apps.screensaver.extract_assets import image_to_rgb565_be
 
-# App identity & migrated four-tier layout:
+# App identity & memory layout:
 APP_ID = 3
-APP_VER = 0x00020000        # v2.0.0 (NOR-migrated dual-theme)
+APP_VER = 0x00020000        # v2.0.0
 RES_VER = 2
 
 GAME_CODE = hub.CODE_POOL_START        # 0x1AC000 (code only, ~1.64 KiB)
@@ -173,6 +172,7 @@ def install(
     *,
     code_off: int,
     sprite_va: int,
+    localized: bool = False,
     profile: fw_resolve.FirmwareProfile | None = None,
     startup_next: int | None = None,
     lcd_cmp_next: int | None = None,
@@ -372,7 +372,7 @@ def install(
     c.emit("6e6a")                          # PUSHM R6-R10
     c.emit("6040")                          # SUB #4, R0 (Point {u16 x, u16 y})
 
-    # In-game UI is Light-only (saves ~116 KiB NOR); Main MENU icon still adapts to Light/Dark.
+    # In-game UI uses Light sprites; Main MENU icon adapts to Light/Dark.
     c.emit(mov(10, SPRITE_BASE))
 
     # 1) Fill 320x280 canvas using 14 strips of 320x20 (y = 0, 20, ..., 260)
@@ -385,7 +385,7 @@ def install(
     c.emit("716614 fb1a1801 4716")          # R6 += 20 ; CMP #280 (0x0118), R6
     c.jump(0x23, "rd_bg_loop")
 
-    # 2) Left sidebar static cards (Title, SCORE card, BEST card, ENT New pill, MENU Exit hint)
+    # 2) Left sidebar static cards (Title, SCORE card, BEST card, MENU New pill, VFO Exit hint)
     def blit_const(x: int, y: int, w: int, h: int, rel_off: int) -> None:
         # Set Point.x and Point.y
         c.emit(mov(1, x) if x >= 16 else f"66{x:x}1", "d301")
@@ -396,10 +396,18 @@ def install(
         c.call(p.fn_11023d)
 
     blit_const(6, 30, TITLE_W, TITLE_H, TH_TITLE)
+    if localized:
+        c.emit(mov(1, p.settings_base + 0x1AAF), "5811 6101")
+        c.jump(0x20, "sidebar_ready")
+        c.emit(mov(10, SPRITE_BASE + TOTAL_SPRITE_BYTES - TH_SCORE_CARD))
+        c.label("sidebar_ready")
     blit_const(8, 76, CARD_W, CARD_H, TH_SCORE_CARD)
     blit_const(8, 130, CARD_W, CARD_H, TH_BEST_CARD)
     blit_const(8, 188, BTN_W, BTN_H, TH_NEW_BTN)
     blit_const(8, 224, HINT_W, HINT_H, TH_EXIT_HINT)
+
+    if localized:
+        c.emit(mov(10, SPRITE_BASE))
 
     # 3) Draw SCORE & BEST 5-digit numbers inside their cards
     c.emit(mov(6, SCORE), "ec66 754761")    # R6 = SCORE, R7 = y = 97 (0x61)
@@ -531,11 +539,11 @@ def install(
     c.emit("6e15")
     c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS))
 
-    # Row 1: LEFT (bit 1), MENU (bit 2)
+    # Row 1: LEFT (bit 1), MENU (bit 2 -> New game)
     c.emit("5861 5872 c371 7e02 5321")
     c.emit("7c21")
     c.jump(0x20, "kh_chk_left")
-    c.emit(mov(6, ACTIVE), "f86400")
+    c.call(init_pc)
     c.call(p.fn_89b03)
     c.jw("bra", "kh_done_keys")
 
@@ -547,7 +555,7 @@ def install(
     c.call(p.fn_89b03)
     c.jw("bra", "kh_done_keys")
 
-    # Row 2: DOWN (bit 0), ENT (bit 1), UP (bit 2)
+    # Row 2: DOWN (bit 0), UP (bit 2)
     c.label("kh_row2")
     c.emit("596101 597201 c77101 7e02 5321")
     c.emit("7c01")
@@ -559,22 +567,22 @@ def install(
 
     c.label("kh_chk_up")
     c.emit("7c21")
-    c.jump(0x20, "kh_chk_ent")
+    c.jump(0x20, "kh_row3")
     c.emit("6621")
     c.call(move_pc)
     c.call(p.fn_89b03)
     c.jump(0x2E, "kh_done_keys")
 
-    c.label("kh_chk_ent")
-    c.emit("7c11")
-    c.jump(0x20, "kh_row3")
-    c.call(init_pc)
+    # Row 3: RIGHT (bit 1), V_MHZ / VFO (bit 2 -> Exit)
+    c.label("kh_row3")
+    c.emit("596102 597202 c77102 7e02 5321")
+    c.emit("7c21")
+    c.jump(0x20, "kh_chk_right")
+    c.emit(mov(6, ACTIVE), "f86400")
     c.call(p.fn_89b03)
     c.jump(0x2E, "kh_done_keys")
 
-    # Row 3: RIGHT (bit 1)
-    c.label("kh_row3")
-    c.emit("596102 597202 c77102 7e02 5321")
+    c.label("kh_chk_right")
     c.emit("7c11")
     c.jump(0x20, "kh_done_keys")
     c.emit("6611")
@@ -643,19 +651,8 @@ def install(
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
-    if startup_next is not None:
-        rx[p.ss_startup : p.ss_startup + 6] = branch(p.ss_startup, startup_pc) + b"\x03\x03"
-        c.emit(mov(14, GSTATE), "660f")
-        for i in range(GSTATE_SIZE // 4):
-            c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
-        c.emit(branch(c.pc, startup_next))
-    else:
-        c.hook(p.ss_startup)
-        c.emit(mov(14, GSTATE), "660f")
-        for i in range(GSTATE_SIZE // 4):
-            c.emit("e3ef" if i == 0 else bytes([0xE7, 0xEF, i]))
-        c.emit(p.ss_startup_op + pack("<I", p.ss_startup_ram))
-        c.emit(branch(c.pc, p.ss_startup + 6))
+    stores = [bytes([0xE7, 0xEF, i]) for i in range(1, GSTATE_SIZE // 4)]
+    c.startup(p, startup_next, mov(14, GSTATE), "660f e3ef", *stores)
 
     c.finish()
     code_size = c.pc - code_off
@@ -683,6 +680,13 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
     # Pack Light + Dark dual-theme RGB565 sprites with NorResHeader into component4.bin
     sprites = build_sprites()
+    labels = ctx.app_labels.get("game_2048")
+    if labels:
+        translated = {k.decode("ascii"): firmware_text.decode_text(v, ctx.zh_mapping) for k, v in labels.items()}
+        font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
+        sidebar = b"".join(image_to_rgb565_be(im) for im in localized_sidebar(translated, font_path))
+        assert len(sidebar) == TH_MENU_ICO_NORM - TH_SCORE_CARD
+        sprites += sidebar
     nor_blob = hub.pack_nor_resource(
         app_id,
         RES_VER,
@@ -716,6 +720,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         rx,
         code_off=code_off,
         sprite_va=sprite_va,
+        localized=bool(labels),
         profile=p,
         startup_next=ctx.startup_next,
         lcd_cmp_next=ctx.lcd_cmp_next,
@@ -744,7 +749,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         )
     )
     print(
-        f"2048 migrated (App Hub + NOR): comp1 code={info['code_bytes']} B @ {BASE + code_off:#010x}, "
+        f"2048 (App Hub): comp1 code={info['code_bytes']} B @ {BASE + code_off:#010x}, "
         f"comp4 NOR={nor_size} B @ {nor_va:#010x} (sprites @ {sprite_va:#010x}), "
         f"RAM state={GSTATE_SIZE} B @ {ram_addr:#x}"
     )

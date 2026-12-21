@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from emu.utils import glyph_map
+
 from . import bitmaps, menu_tiles
 from . import catalog as catalog_tool
 from . import dat as core
@@ -579,6 +581,8 @@ def verify(out: Path) -> dict:
     component4 = (out / "component4.patched.bin").read_bytes()
     glyphs = json.loads((out / "glyphs.json").read_text(encoding="utf-8"))
     mapping = {char: int(code, 0) for char, code in glyphs["mapping"].items()}
+    if glyphs.get("unicode_map") and glyph_map.read(component4) != {v: k for k, v in mapping.items()}:
+        raise BuildError("component4 内嵌 Unicode 映射表与构建字形不一致")
     mapping.update({c: int(v, 0) for c, v in glyphs.get("stock_mapping", {}).items()})
     build_report = json.loads((out / "build.json").read_text(encoding="utf-8"))
     fonts = core.read_fonts(component1, component4)
@@ -589,8 +593,9 @@ def verify(out: Path) -> dict:
         failures.append({"offset": "component4", "reason": "字形或位图资源回读哈希不符"})
     if bank1_info := build_report.get("bank1_version"):
         expected_marker = update_tool.marker(bank1_info["after"])
-        if component1[update_tool.BANK1_MAIN_MARKER:update_tool.BANK1_MAIN_MARKER + 16] != expected_marker:
-            failures.append({"offset": hex(update_tool.BANK1_MAIN_MARKER),
+        main_offset = update_tool.bank1_main_offset(component1)
+        if component1[main_offset:main_offset + 16] != expected_marker:
+            failures.append({"offset": hex(main_offset),
                              "reason": f"component1 Bank 1 版本标记不符（期望 {bank1_info['after']}）"})
         if component4[update_tool.BANK1_RESOURCE_MARKER:update_tool.BANK1_RESOURCE_MARKER + 16] != expected_marker:
             failures.append({"offset": hex(update_tool.BANK1_RESOURCE_MARKER),
@@ -873,6 +878,39 @@ def print_summary(report: dict) -> None:
             print("  " + line)
 
 
+def app_translations(word_data: dict) -> dict[str, dict[bytes, str]]:
+    """Plugin labels have stable source strings but no stock ROM offsets."""
+    apps = word_data.get("app_translations", {})
+    if not isinstance(apps, dict):
+        raise BuildError("app_translations 须为按模块名分组的字典")
+    result = {}
+    for slug, labels in apps.items():
+        if not isinstance(labels, dict):
+            raise BuildError(f"app_translations.{slug} 须为原文到译文的字典")
+        result[slug] = {}
+        for source, target in labels.items():
+            if not source or not isinstance(target, str) or "\0" in source + target:
+                raise BuildError(f"无效的模块译文 {slug}: {source!r}")
+            if target:
+                try:
+                    result[slug][source.encode("shift_jis")] = target
+                except UnicodeEncodeError as exc:
+                    raise BuildError(f"模块原文无法编码 {slug}: {source!r}") from exc
+    return result
+
+
+def encode_app_labels(apps, mapping):
+    result = {}
+    for slug, labels in apps.items():
+        result[slug] = {}
+        for source, target in labels.items():
+            encoded, missing = firmware_text.encode_zh(target, mapping)
+            if missing:
+                raise BuildError(f"模块译文缺字 {slug}: {''.join(missing)}")
+            result[slug][source] = encoded
+    return result
+
+
 def patch_in_memory(
     comp1: bytearray,
     comp4: bytearray,
@@ -912,6 +950,8 @@ def patch_in_memory(
     )
     if render_tiles:
         texts.extend(label for label in tiles if label)
+    apps = app_translations(word_data)
+    texts.extend(text for labels in apps.values() for text in labels.values())
     hanzi = sorted({ch for t in texts for ch in t if firmware_text.is_hanzi(ch)})
 
     fonts = [f for f in core.read_fonts(orig_c1, orig_c4) if f["index"] in TARGET_FONTS]
@@ -928,6 +968,8 @@ def patch_in_memory(
         patched_c4 = menu_tiles.render_badges(
             patched_c4, catalog, bitmap_labels, ROOT / "assets/fonts/NotoSansSC-Regular.otf"
         )
+    if glyph_map.read(patched_c4) != {v: k for k, v in mapping.items()}:
+        raise BuildError("component4 内嵌 Unicode 映射表回读失败")
     comp4[:] = patched_c4
 
     ptr_words = pointer_table_words(catalog)
@@ -966,6 +1008,7 @@ def patch_in_memory(
         "tiles_redrawn": sum(1 for t in tiles if t),
         "badges_redrawn": len(bitmap_labels),
         "zh_mapping": mapping,
+        "app_labels": encode_app_labels(apps, mapping),
     }
 
 

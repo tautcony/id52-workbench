@@ -1,10 +1,9 @@
-"""Standalone asset extractor for Screen Saver (ID-52 PLUS logos -> local PNGs).
+"""Asset extractor for Screen Saver (ID-52 PLUS logos -> local PNGs).
 
-Run manually only if re-extracting assets from 52PLUSE113.dat:
+Re-extracts assets from `52PLUSE113.dat`:
     python3 -m tools.apps.screensaver.extract_assets
 
-Normal firmware builds (`id52 bundle`) read directly from `assets/manifest.json`
-and `assets/*.png` with ZERO dependency on 52PLUSE113.dat.
+`id52 bundle` reads `assets/manifest.json` and `assets/*.png` directly.
 """
 
 from __future__ import annotations

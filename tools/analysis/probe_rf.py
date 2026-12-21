@@ -100,8 +100,15 @@ def main(fw):
             if key == "scope":
                 band = int(case in ("single", "dual_b"))
                 assert s.rf.activity(band) == "scanning"
-                if not direct or case.startswith("single"):
+                if case.startswith("single"):
                     assert not any(e[1] == "busy" for e in events)
+                elif not direct:
+                    # A self-sweep can open squelch briefly on an injected signal.
+                    # Each rising edge must follow an in-band PLL write within one dwell.
+                    for e in events:
+                        if e[1] == "busy" and e[-1]:
+                            assert any(0 <= e[0] - w[0] <= 50 and w[2 + band] == idle[band] + offset
+                                       for w in writes), e
                 target = idle[1] if case.endswith("_b") else idle[0]
                 if direct:
                     # Waking the idle PLL briefly restores its previous channel before slot zero.

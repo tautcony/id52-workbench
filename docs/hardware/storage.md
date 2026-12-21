@@ -15,6 +15,29 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 - 从现有目录启动不会重新应用 DAT。另建目录可并行保存多台设备。不要让两个实例同时写入同一套文件。升级包转换是离线初始化，不执行电台升级程序。
 - 兼容旧解包目录的 `--dir`，可自动选用 patched 组件和旧式 `--nor` 开机图文件。发现运行目录标记或任一固定芯片文件时，按完整运行目录加载，缺件或长度错误会报错。
 
+## App Hub 的 Bank 1 启动校验
+
+ID-52E 1.22、1.23、1.25、1.26、1.27 的原厂 component1 都有多份 `DX3867 V3.31`。启动检查使用夹在 `1.00` 与 `1.80` 之间的 16 字节标记。其文件偏移在 1.22 为 `0x54377`，在 1.23 为 `0x543AB`，在 1.25、1.26 和 1.27 为 `0x5444F`。写包和检查都按上下文定位，并将这个值与 DAT 头和 component4 的 `0xEFFFF0` 比对。
+
+1.22 使用旧偏移写入 `3.31.01` 会覆盖 `PLAYER SET` 文本，启动标记仍是 `3.31`。同一份 ICF 转换的 EEPROM、对应版本的 DSP、冷启动 6500 ticks，原厂包停在主界面，错误包进入页面 182，提示重新更新固件。App 表和 NOR 资源 CRC 均可通过。修正后四模块包可正常启动。另一个独立问题是 1.22 的 `0xFFEA4402` 写 R1，随后 `MOV.B R6,[R14]` 仍需原始 R14。启动链必须保存它。用 `uv run --locked python -m unittest tests.tools.test_app_startup tests.tools.test_update_check` 对照原厂指令和标记。
+
+在仓库根目录运行以下命令复测 1.22，将两处版本号换为 123、125、126 或 127 可复测对应版本。第一条命令生成四模块 DAT（1.27 还包含 `zh_cn`） 并验证屏保、2048 和 App Hub。第二条从同一包冷启动，对比 VFO 与 MR，检查旋钮移动、单次与连续扫描。截图保存在 `build/probes/<版本>/bundle/`。模拟器直接加载组件，未覆盖实机升级和掉电恢复。
+
+```sh
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 122
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 122
+```
+
+五版均通过了相同的 Memory Scope 对照。在 `scope_disp1 + 4` 采集返回值，VFO 模式从 145.935 MHz 起按 5 kHz 步进，覆盖槽位 0 至 30。MR 模式返回 146.010 MHz 和 440.000 MHz，DIAL +1 后从槽位 15、16 移到 14、15。启动扫描后再观察 2000 ticks，单次模式没有新采样，连续模式仍返回这两个频道。若第一条命令用 `--out` 指定了独立目录，第二条命令要同时传入 `--dat 目录/id52-bundle.dat`。
+
+## 在 App Hub 查看空间使用
+
+安装 `app_info` 后，在 `SET → Others → Information → App Hub → Pool Usage`（中文界面为「本机信息 → 扩展模块 → 空间使用」）按 ENT。第 1 页列出已用字节，第 2 页列出剩余字节。按上下键翻页，按左键返回。选中任一已安装模块按 ENT 可查看版本，以及该模块在片内 Flash、外部 NOR 和 RAM 中的预留字节数。未安装的模块只有状态行。
+
+数据取自打包时的分配记录，包含对齐空间。Code 和 Data 分别对应动态代码池和数据池，数据池含重定位表和统计界面本身。NOR 仅统计外部资源池。模块 RAM 是 2 KiB 状态池，固定 RAM 是屏保与存储频谱共用的 512 B 预留区。32 KiB 共享工作区、固件堆和运行时 CPU 负载不在统计范围内。
+
+模块详情按分配归属统计，含池外固定区。例如中文字体在 NOR 池外，屏保占用的片内固定区包含重定位设置表。公共节点表、屏幕表由 Hub 分配，未重复分摊到各模块。因此各模块的数字之和可能与池用量不同。可用 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out build/probes/127/hub-usage` 对照中英文完整包和双模块包。探针仅在模拟器内同时设置系统与显示语言字节来验证中文分支。
+
 ## 文件和芯片
 
 网页进入「存储 → 存储拓扑」。色块表示固件或资源在完整镜像内的范围，文件名表示当前挂载。导出得到当前会话的整片数据，并行 NOR 按完整 32 MiB 展示，切换 PG4 不改变拓扑或导出范围。`runtime.json` 记录初始化来源、版本、组件偏移和长度，启动时不从清单解析外部路径。

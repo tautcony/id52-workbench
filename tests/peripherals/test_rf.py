@@ -228,6 +228,30 @@ class RadioEnvironmentTest(unittest.TestCase):
         session.send_subcpu_tx(20, b"\x01\x02")
         self.assertEqual(session.rf.tuned, [146035000, 0])
 
+    def test_memory_scope_squelch_within_one_dwell(self):
+        for model in (ID52_MODEL, ID52_PLUS_MODEL):
+            with self.subTest(model=model.name):
+                session = _FakeSession(model=model)
+                configure(session, {"type": "rf", "signals": [
+                    dict(frequency_hz=146010000, bandwidth_hz=4000, strength=100)
+                ]})
+                # Single-band A stays on the selected memory while B sweeps.
+                session.send_subcpu_tx(8, struct.pack(">II", 146010000, 440000000))
+                for hz in (146010000, 440000000, 146010000, 440000000, 146010000):
+                    session.ticks += 12
+                    session.rf.tick(session.ticks)
+                    session.send_subcpu_tx(12, struct.pack(">I", hz))
+                    self.assertEqual(session.gpio.read_pin(PORTC, 0), 0)
+                    self.assertEqual(session.gpio.read_pin(PORTC, 1), 1)
+                    hit = hz == 146010000
+                    self.assertEqual(session.adc.get_channel(0, 7), 328 if hit else 0)
+                    session.ticks += 10
+                    session.rf.tick(session.ticks)
+                    self.assertEqual(session.gpio.read_pin(PORTC, 1), 0 if hit else 1)
+                self.assertEqual(session.rf.state()["activity"], ["receiving", "scanning"])
+                session.rf.configure([])
+                self.assertEqual(session.gpio.read_pin(PORTC, 1), 1)
+
     def test_per_band_adc_offsets(self) -> None:
         session = _FakeSession()
         configure(session, {

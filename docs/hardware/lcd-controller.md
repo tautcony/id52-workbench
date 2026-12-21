@@ -98,3 +98,17 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
   - `0x25` bit0..1 → `PB11 / PB10`
   - `0x26` bit0..3 → `PB13 / PB1 / PB0 / pin10`
   - `0x27` bit0..3 → 打包后交由 `0x08003DF8`
+
+## 文字解码与弹窗
+
+汉化构建在 Shift-JIS 外字区分配双字节码，尾字节可能是 ASCII 标点。一次 1.27 全量词表构建中，“级”“请”“钟”分别为 `E3 2B`、`E4 28`、`E4 3D`。直接按 CP932 解码会产生替代字符和多余的 `+`、`(`、`=`。不同构建的码位分配可以变化。
+
+普通构建、App Hub 和原型共用 `tools/_id52/text.py` 的字形注入流程。构建时将本次的 Unicode 映射紧跟最后一个点阵写入 component4，起点按 4 字节对齐。分配器检查全 FF 空间和 Bank 1 边界，`alloc_end` 包含表尾，`bytes_added` 仍只计算字形点阵。`glyphs.json` 的 `unicode_map` 记录偏移、字节数和条目数，供离线回读校验使用。
+
+[映射格式](../../emu/utils/glyph_map.py) 使用大端字节序。16 字节头依次包含 8 字节标识 `ID52UMAP`、u16 格式版本 1、u16 条目数、u32 正文 CRC32。每条记录由 u16 固件字形码和 u32 Unicode 标量组成，按字形码排序。本次 1.27 全量词表构建包含 559 条，映射区间为 `[0xD7A660, 0xD7B38A)`，共 3370 字节。偏移随字形变化，运行时无需固定地址。
+
+文字观察器在当前 NOR 页首次遇到非 ASCII 文字时查找映射，按页缓存。芯片写入后重新读取，恢复快照时清空缓存。先按固件前导字节规则拆分，再查询对应字符。未命中的字符走 CP932。表缺失、重复、截断、版本未知或校验失败时仍可读取普通日文和画面布局。旧汉化镜像的私有码需重新构建并更新资源后才能可靠显示。运行时无需词表、原厂 DAT 或构建目录。
+
+离线复现可运行 `uv run --locked id52 build --out build/probes/127/unicode-map/full --verify` 和 `uv run --locked id52 bundle --with zh_cn --out build/probes/127/unicode-map/ID52-BUN.dat`。模拟更新已装过汉化的设备时，应检查 Bank 1 版本是否与已安装版本相同。同版本会跳过资源写入，可用 `--bank1-version` 指定不同的版本。
+
+320×280 彩屏的升级弹窗左右边缘在 x=10 和 309，示例上下边缘在 y=61 和 217。观察器沿两侧查找连续双线并核对上下边框，只保留页头、页码和框内起笔的文字。不同宽度及样式的遮罩尚未验证。运行 `uv run --locked python -m unittest tests.runtime.test_screen_text` 验证码位交换、日文回退和文件列表遮挡。

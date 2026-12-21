@@ -1,5 +1,52 @@
 {
     "schema": "id52-zh-menu-v2",
+    "app_translations": {
+        "screensaver": {
+            "Screen Saver": "屏幕保护",
+            "OFF": "关",
+            "1min": "1分钟",
+            "2min": "2分钟",
+            "5min": "5分钟",
+            "15min": "15分钟",
+            "30min": "30分钟",
+            "60min": "60分钟"
+        },
+        "game_2048": {
+            "SCORE": "得分",
+            "BEST": "最高分",
+            "MENU New": "MENU 新局",
+            "VFO Exit": "VFO 退出"
+        },
+        "app_info": {
+            "App Hub": "扩展模块",
+            "Pool Usage": "空间使用",
+            "Modules": "已装模块",
+            "ZH-CN": "中文界面",
+            "Saver": "屏幕保护",
+            "Scope": "记忆频谱",
+            "AppInfo": "模块信息",
+            "ON": "已装",
+            "OFF": "未装",
+            "About": "关于",
+            "Used (bytes)": "已用空间 (B)",
+            "Free (bytes)": "剩余空间 (B)",
+            "Code": "代码",
+            "Data": "数据",
+            "State RAM": "模块RAM",
+            "Fixed RAM": "固定RAM",
+            "Version": "版本",
+            "Author": "作者",
+            "Flash": "闪存",
+            "Owner": "所有者",
+            "Host": "地址",
+            "Repo": "仓库",
+            "Hub": "版本"
+        },
+        "mem_scope": {
+            "ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)": "频谱模式(VFO/CALL)",
+            "メモリースコープ": "记忆频谱"
+        }
+    },
     "bitmap_translations": {
         "347": ["ボイス送信", "语音发送"],
         "348": ["音声メモ", "语音备忘"],

@@ -76,6 +76,17 @@ uv run --locked id52 build --out build/probes/127/catalog-v6 --verify
 
 运行 `uv run --locked id52 catalog` 可从原厂 DAT 重建 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。[简体中文译文](../../wordlists/zh_cn_menu.json) 采用 `id52-zh-menu-v2` 格式，在 `translations` 中以 `component1` 十六进制偏移为键、值为 `[原文, 译文]`，支持同一日文词在不同语境下独立翻译，当前有 1,524 条启用的地址译文。
 
+App Hub 插件新增的字符串没有原厂 DAT 偏移，统一放在同一词表的 `app_translations` 中。按模块名分组，以英文或日文原文为键、简体中文译文为值。日文保留半角假名和标点。安装 `zh_cn` 时，构建器将插件译文纳入字形收集，按生成的码表编码。未安装汉化、词条缺失或译文为空时沿用原文。英文显示分支始终保留。
+
+| 资源组 | 翻译范围 | 未安装中文模块时的原文 |
+|---|---|---|
+| `app_info` | 扩展模块、已装状态、空间使用、详情、关于。版本、数量和字节数由构建器拼接 | 英文 |
+| `screensaver` | 屏幕保护标题、关闭及六档时长。语言切换只改变显示文字，索引与定时表共用 | 英文 |
+| `mem_scope` | SET 的 `ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)` 与 QUICK 的 `メモリースコープ` | PLUS 日文或英文 |
+| `game_2048` | 得分、最高分、新局和退出。中文包追加四张侧栏图片，共 20,976 字节，由显示语言决定使用哪组图片 | 英文原图 |
+
+用 `uv run --locked python -m unittest tests.core.test_memory_scope tests.tools.test_app_info` 验证词表、自定义字形、原文回退、两套屏保指针与 2048 图片。1.27 模拟器使用 `52_JPN_250909.icf` 生成的测试 EEPROM，启动 6500 ticks 后，中文包和无中文包均将系统与显示语言设为 1，再将中文包显示语言切到 0。检查 SET → Display 的屏保、SET → Scope、MR → QUICK、SET → Others → Information 的扩展模块，以及主菜单第二页 2048。三组分别核对中文、插件原文与英文，2048 另验证移动、MENU 新局和 VFO 退出。
+
 修改文字时，在清单中按 `text_offset` 定位对应条目，核对原文和 `slot_bytes`（含结尾 `NUL`）。译文留空或缺失时沿用日文原文。重复键或清单以外的偏移会导致构建失败。图标文字单独维护在 `bitmap_translations` 中，见[位图标签与倒影](#九宫格位图标签与倒影)。
 
 修改后运行 `uv run --locked id52 build --dat firmware.dat --verify`，将 `firmware.dat` 换成原厂 1.27 固件路径。检查 `build/zh/menu/wordlist.md` 中的原文、译文和写回状态，跳过原因见同目录的 `build.json`。
