@@ -16,9 +16,8 @@ from tools._id52 import dat, text as firmware_text
 from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
-from tools.apps import screensaver as ss
 from tools.apps.game_2048.generate_assets import ASSETS_DIR, localized_sidebar
-from tools.apps.screensaver import BASE, Code, branch, mov
+from tools.apps.rx_asm import BASE, RxCode, branch, mov
 from tools.apps.screensaver.extract_assets import image_to_rgb565_be
 
 # App identity & memory layout:
@@ -147,25 +146,6 @@ def build_sprites(assets_dir: Path = ASSETS_DIR) -> bytes:
     return data
 
 
-class RxCode(Code):
-    """Small readable RXv1/v2 emitter with 16-bit relative branch support."""
-
-    def __init__(self, image: bytearray, pc: int) -> None:
-        super().__init__(image, pc)
-        self.wfixups: list[tuple[int, str]] = []
-
-    def jw(self, cond: str, label: str) -> None:
-        """Emit 3-byte 16-bit PC-relative branch (BEQ.W=0x3A, BNE.W=0x3B, BRA.W=0x38)."""
-        op = {"beq": 0x3A, "bne": 0x3B, "bra": 0x38}[cond]
-        self.wfixups.append((self.pc, label))
-        self.emit(bytes([op, 0, 0]))
-
-    def finish(self) -> None:
-        super().finish()
-        for pc, label in self.wfixups:
-            disp = self.labels[label] - pc
-            pack_into("<h", self.image, pc + 1, disp)
-
 
 def install(
     rx: bytearray,
@@ -177,6 +157,7 @@ def install(
     startup_next: int | None = None,
     lcd_cmp_next: int | None = None,
     lcd_draw_next: int | None = None,
+    key_hook_next: int | None = None,
     on_activity_fns: list[int] | None = None,
 ) -> dict[str, int]:
     """Emit RX71M 2048 routines, dual-theme NOR renderer, Main MENU Page 2 & input hooks."""
@@ -508,6 +489,7 @@ def install(
     # 7. Hook keypad scan loop
     # =========================================================================
     c.label("key_hook")
+    key_hook_pc = c.pc
     c.hook(p.g2048_key_hook)
     c.emit(mov(6, ACTIVE), "586e 610e")
     c.jw("bne", "kh_playing")
@@ -532,8 +514,11 @@ def install(
     c.jw("bra", "kh_swallow")
 
     c.label("kh_normal")
-    c.emit(mov(6, p.g2048_key_ram))
-    c.emit(branch(c.pc, p.g2048_key_hook + 6))
+    if key_hook_next is not None:
+        c.emit(branch(c.pc, key_hook_next))
+    else:
+        c.emit(mov(6, p.g2048_key_ram))
+        c.emit(branch(c.pc, p.g2048_key_hook + 6))
 
     c.label("kh_playing")
     c.emit(mov(6, RNG), "ec6e 621e e36e")
@@ -674,6 +659,7 @@ def install(
         "startup_pc": startup_pc,
         "lcd_cmp_pc": lcd_cmp_pc,
         "lcd_draw_pc": lcd_draw_pc,
+        "key_hook_pc": key_hook_pc,
     }
 
 
@@ -732,11 +718,13 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         startup_next=ctx.startup_next,
         lcd_cmp_next=ctx.lcd_cmp_next,
         lcd_draw_next=ctx.lcd_draw_next,
+        key_hook_next=ctx.key_hook_next,
         on_activity_fns=ctx.on_activity_fns,
     )
     ctx.startup_next = info["startup_pc"]
     ctx.lcd_cmp_next = info["lcd_cmp_pc"]
     ctx.lcd_draw_next = info["lcd_draw_pc"]
+    ctx.key_hook_next = info["key_hook_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
     ctx.register_app(

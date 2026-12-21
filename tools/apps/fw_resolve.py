@@ -98,6 +98,7 @@ class FirmwareProfile:
     ram_ss_busy: int
     ram_menu_idx: int
     ram_single_band: int
+    ram_sb_swap: int
     ram_rx_base: int
     rx_sq_off: int
     data_159a8: int
@@ -134,6 +135,11 @@ class FirmwareProfile:
     fn_9b309: int
     fn_ed30e: int
     fn_dwell: int
+    fn_band_chk: int
+    fn_get_step: int
+    fn_scope_clear_all: int
+    fn_ef9da3: int
+    fn_988d0: int
 
     # Screen Saver hooks & displaced operands
     ss_startup: int
@@ -151,12 +157,39 @@ class FirmwareProfile:
     # Memory Scope hooks
     scope_quick: int
     scope_hide_mode: int
+    scope_validate: int
+    scope_rx_latch: int
+    fn_scope_swap_active: int
+    fn_validate_mode_freq: int
+    fn_rx_flag32: int
+    fn_dual_band: int
     scope_freq: int
     scope_disp1: int
     scope_disp2: int
     scope_gate: int
     scope_dwell_call: int
     scope_dwell_set: int
+    scope_is_fix_ui: int
+    scope_is_scroll_ui: int
+    scope_is_fix: int
+    scope_is_scroll: int
+    scope_step_init: int
+    scope_shift_gate: int
+    scope_shift_entry: int
+    scope_shift_apply: int
+    scope_redraw: int
+    scope_band_chk: int
+    scope_sb_clear: int
+    scope_step_loop: int
+    scope_mode_ui_line: int
+    scope_mode_cursor_src: int
+    scope_mode_band_clr: int
+    scope_mode_cursor_wr: int
+    scope_empty_rf_guard: int
+    scope_tone_hw_bypass: int
+    scope_sq_empty_ch: int
+    scope_sq_tone_bypass: int
+    scope_sq_mode_chk: int
 
     # 2048 hooks & displaced operand
     g2048_menu_cnt: int
@@ -166,6 +199,19 @@ class FirmwareProfile:
     g2048_menu_ico_hook: int
     g2048_key_hook: int
     g2048_key_ram: int
+
+    # Storage & GRP_FS synchronous file APIs (for storage_dump)
+    fn_fs_wait: int
+    fn_fs_open: int
+    fn_fs_close: int
+    fn_fs_write: int
+    fn_fs_mkdir_submit: int
+    fn_eeprom_read: int
+    fn_spi_init: int
+    fn_spi_reset: int
+    fn_spi_read: int
+    fn_spi_pin_a: int
+    fn_spi_pin_b: int
 
 
 def _find_cstr(c1: bytes | bytearray, text: bytes) -> int:
@@ -344,6 +390,26 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         offset=8,
     )
     scope_freq = find_unique(rx, "6e 68 71 00 f0", name="scope_freq", lo=0xA0000, hi=0xD0000)
+    scope_validate = find_unique(
+        rx, "7e a6 ef 16 39 ?? ?? fb e2 ?? ?? 04 00 58 ee 61 0e 13 66 16 5b 62 66 03 ef 34 05",
+        name="scope_validate", lo=scope_freq, hi=scope_freq + 0x800,
+    )
+    scope_rx_latch = find_unique(
+        rx, "c5 0a 07 28 05 ?? ?? ?? fb e2 ?? ?? 03 00 c7 a1 29 ef 81",
+        name="scope_rx_latch", lo=0xF0000, hi=0x120000, offset=4,
+    )
+    fn_scope_swap_active = _read_branch24_target(rx, scope_rx_latch)
+    fn_dual_band = _read_branch24_target(rx, fn_scope_swap_active + 2)
+    validate_call = find_unique(
+        rx, "b2 7a a0 7b 05 ?? ?? ?? 85 ?? 3f 6b 08",
+        name="validate_call", lo=scope_rx_latch, hi=scope_rx_latch + 0x200, offset=4,
+    )
+    fn_validate_mode_freq = _read_branch24_target(rx, validate_call)
+    flag_call = find_unique(
+        rx, "85 f1 ef d1 05 ?? ?? ?? c7 71 20 ef d1 05 ?? ?? ?? c7 71 21",
+        name="flag_call", lo=validate_call, hi=validate_call + 0x200, offset=4,
+    )
+    fn_rx_flag32 = _read_branch24_target(rx, flag_call)
     scope_disp1 = find_unique(
         rx,
         "e9 75 4e ff 2e 3c ef 81 05 ?? ?? ?? 66 1e ef 19 2e 30 fb e2",
@@ -409,6 +475,168 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         hi=0x115000,
     )
     rx_sq_off = unpack_from("<H", rx, sq_fn + 7)[0]
+    scope_is_scroll = find_unique(
+        rx,
+        "fb e2 ?? ?? 03 00 4b 1e 5a ee 45 1b 61 2e 1c 66 11 02 61 3e fc db 10 02",
+        name="scope_is_scroll",
+        lo=0xB0000,
+        hi=0xC0000,
+    )
+    scope_is_fix = find_unique(
+        rx,
+        "fb e2 ?? ?? 03 00 4b 1e 5a ee 45 1b 61 0e 1c 66 01 02 61 2e fc db 11 02",
+        name="scope_is_fix",
+        lo=scope_is_scroll - 0x20,
+        hi=scope_is_scroll,
+    )
+    scope_is_fix_ui = find_unique(
+        rx,
+        "fb e2 ?? ?? 03 00 4b 1e 5a ee 45 1b 61 0e 1c 66 01 02 61 2e fc db 11 02",
+        name="scope_is_fix_ui",
+        lo=0xB0000,
+        hi=scope_is_fix,
+    )
+    scope_is_scroll_ui = scope_is_fix_ui + 0x18
+    scope_step_init = find_unique(
+        rx,
+        "45 e1 11 10 c3 f1 5b 71 39 ?? ?? ef 79 66 0b 75 19 4c",
+        name="scope_step_init",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=6,
+    )
+    fn_scope_clear_all = scope_step_init + 2 + int.from_bytes(
+        rx[scope_step_init + 3 : scope_step_init + 5], "little", signed=True
+    )
+    scope_shift_gate = find_unique(
+        rx,
+        "ef 61 39 ?? ?? 61 01 fb d2 ?? ?? 04 00 3a",
+        name="scope_shift_gate",
+        lo=0xB0000,
+        hi=0xC0000,
+    )
+    scope_shift_entry = find_unique(
+        rx,
+        "a8 89 ef c6 75 16 4c 4b d6 71 6b 04 a8 6a 47 12 3a",
+        name="scope_shift_entry",
+        lo=0xB0000,
+        hi=0xC0000,
+    )
+    scope_shift_apply = find_unique(
+        rx,
+        "71 9e ff 06 a1 09 08 08 75 58 64 23 0a ef c1 39",
+        name="scope_shift_apply",
+        lo=scope_shift_entry,
+        hi=scope_shift_entry + 0x150,
+        offset=8,
+    )
+    scope_redraw = find_unique(
+        rx,
+        "f8 14 00 05 ?? ?? ?? c5 06 13 10 a8 81 5b 1c",
+        name="scope_redraw",
+        lo=scope_shift_apply,
+        hi=scope_shift_apply + 0x150,
+        offset=3,
+    )
+    scope_band_chk = find_unique(
+        rx,
+        "5b 92 5b 61 05 ?? ?? ?? 61 01 fc db 11 0b 66 11 3f 69 04",
+        name="scope_band_chk",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=4,
+    )
+    fn_band_chk = _read_branch24_target(rx, scope_band_chk)
+    scope_sb_clear = find_unique(
+        rx,
+        "fb 12 ?? ?? 04 00 58 12 45 12 01 19 5b ee 61 0e 21 0c 2e 16",
+        name="scope_sb_clear",
+        lo=0xB0000,
+        hi=0xC0000,
+    )
+    ram_sb_swap = unpack_from("<I", rx, scope_sb_clear + 2)[0]
+    scope_step_loop = find_unique(
+        rx,
+        "ef b1 b4 6f 05 ?? ?? ?? 47 71 20 0e ef b1 39",
+        name="scope_step_loop",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=4,
+    )
+    fn_get_step = _read_branch24_target(rx, scope_step_loop)
+    scope_mode_ui_line = find_unique(
+        rx,
+        "fb e2 ?? ?? 03 00 4b 3e ef 26 5a ee 45 1b 61 0e 21 17",
+        name="scope_mode_ui_line",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=10,
+    )
+    scope_mode_cursor_src = find_unique(
+        rx,
+        "5b 16 ff 2e 67 5a ee 45 1b 61 0e 18 ef 61",
+        name="scope_mode_cursor_src",
+        lo=0x80000,
+        hi=0x95000,
+        offset=5,
+    )
+    scope_mode_band_clr = find_unique(
+        rx,
+        "f6 f2 64 1b 20 26 4b 1e 5a ee 45 1b 61 0e 20 1c",
+        name="scope_mode_band_clr",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=8,
+    )
+    scope_mode_cursor_wr = find_unique(
+        rx,
+        "4b 6e 5a ee 45 1b 61 0e 1b ef 78 cf 81 ef 62",
+        name="scope_mode_cursor_wr",
+        lo=0xB0000,
+        hi=0xC0000,
+        offset=2,
+    )
+    scope_empty_rf_guard = find_unique(
+        rx,
+        "61 09 18 66 0b ef be 38 ?? ?? ef 81 05",
+        name="scope_empty_rf_guard",
+        lo=0xF8000,
+        hi=0x108000,
+    )
+    scope_tone_hw_bypass = find_unique(
+        rx,
+        "71 03 07 71 02 06 ef 61 05 ?? ?? ?? ef 61 05",
+        name="scope_tone_hw_bypass",
+        lo=0xF8000,
+        hi=0x108000,
+        offset=8,
+    )
+    fn_ef9da3 = _read_branch24_target(rx, scope_tone_hw_bypass)
+    scope_sq_empty_ch = find_unique(
+        rx,
+        "59 ee 28 61 1e 24 35 ef 61 05 ?? ?? ?? 61 01 20 2b",
+        name="scope_sq_empty_ch",
+        lo=0xF0000,
+        hi=0x102000,
+        offset=9,
+    )
+    scope_sq_tone_bypass = find_unique(
+        rx,
+        "6e 6a ef 16 39 ?? ?? ef 17 ef 61 05 ?? ?? ?? ef 18",
+        name="scope_sq_tone_bypass",
+        lo=0xF0000,
+        hi=0x102000,
+        offset=11,
+    )
+    fn_988d0 = _read_branch24_target(rx, scope_sq_tone_bypass)
+    scope_sq_mode_chk = find_unique(
+        rx,
+        "ff 2e 69 ef 61 f0 ee 39 ?? ?? 61 51 fb a2",
+        name="scope_sq_mode_chk",
+        lo=0xF0000,
+        hi=0x102000,
+        offset=3,
+    )
 
     # 7. Game 2048 hooks
     g2048_menu_cnt = find_unique(
@@ -554,6 +782,68 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     model_ram = ram_menu_idx + (0x4504A - 0x44300)
     ram_screen = settings_base + (0x3D932 - 0x3BBD4)
 
+    # 10. Storage & GRP_FS synchronous file APIs (for storage_dump)
+    fn_fs_wait = find_unique(
+        rx,
+        "6e 67 ef 16 7f b8 fd 6a 0e 7d 0e 21 fb fb 72",
+        name="fn_fs_wait",
+        lo=0x120000,
+        hi=0x150000,
+    )
+    fn_fs_open = find_unique(
+        rx,
+        "7e a6 ef 36 60 40 66 04 ef 03 05 ?? ?? ?? 75 42 46 39",
+        name="fn_fs_open",
+        lo=0x120000,
+        hi=0x150000,
+    )
+    fn_fs_close = find_unique(
+        rx,
+        "66 02 05 ?? ?? ?? 75 42 46 39 ?? ?? 2e",
+        name="fn_fs_close",
+        lo=0x120000,
+        hi=0x150000,
+    )
+    fn_fs_write = find_unique(
+        rx,
+        "6e 67 60 40 ef 36 ef 47 ef 04 05 ?? ?? ?? 75 42 46 39",
+        name="fn_fs_write",
+        lo=0x120000,
+        hi=0x150000,
+    )
+    fn_fs_mkdir_submit = find_unique(
+        rx,
+        "71 00 cc 66 04 f8 06 01 a0 0c a0 81",
+        name="fn_fs_mkdir_submit",
+        lo=0x160000,
+        hi=0x190000,
+    )
+    fn_eeprom_read = find_unique(
+        rx,
+        "61 03 6e 6b 20 65 ef 36 ef 27 ef 18",
+        name="fn_eeprom_read",
+        lo=0x0F0000,
+        hi=0x120000,
+    )
+    spi_helper = find_unique(
+        rx,
+        "6e 69 71 00 ec 39 ?? ?? 39 ?? ?? 71 03 02 75 42 12 fb 1e ee ff 03 39",
+        name="spi_helper",
+        lo=0x080000,
+        hi=0x0A0000,
+    )
+
+    def _bsr_w(pc: int) -> int:
+        if rx[pc] != 0x39:
+            raise ValueError(f"Expected BSR.W (0x39) at {BASE + pc:#x}, got {rx[pc]:#x}")
+        return pc + int.from_bytes(rx[pc + 1 : pc + 3], "little", signed=True)
+
+    fn_spi_init = _bsr_w(spi_helper + 5)
+    fn_spi_reset = _bsr_w(spi_helper + 8)
+    fn_spi_read = _bsr_w(spi_helper + 22)
+    fn_spi_pin_a = _read_branch24_target(rx, spi_helper + 0x53)
+    fn_spi_pin_b = _read_branch24_target(rx, spi_helper + 0x75)
+
     return FirmwareProfile(
         heap_start_ptr=heap_start_ptr,
         menu0_items=menu0_items,
@@ -585,6 +875,7 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         ram_ss_busy=ram_ss_busy,
         ram_menu_idx=ram_menu_idx,
         ram_single_band=ram_single_band,
+        ram_sb_swap=ram_sb_swap,
         ram_rx_base=ram_rx_base,
         rx_sq_off=rx_sq_off,
         data_159a8=data_159a8,
@@ -619,6 +910,11 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         fn_9b309=fn_9b309,
         fn_ed30e=fn_ed30e,
         fn_dwell=fn_dwell,
+        fn_band_chk=fn_band_chk,
+        fn_get_step=fn_get_step,
+        fn_scope_clear_all=fn_scope_clear_all,
+        fn_ef9da3=fn_ef9da3,
+        fn_988d0=fn_988d0,
         ss_startup=ss_startup,
         ss_startup_op=ss_startup_op,
         ss_startup_ram=ss_startup_ram,
@@ -632,12 +928,39 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         ss_lcd_draw_imm=ss_lcd_draw_imm,
         scope_quick=scope_quick,
         scope_hide_mode=scope_hide_mode,
+        scope_validate=scope_validate,
+        scope_rx_latch=scope_rx_latch,
+        fn_scope_swap_active=fn_scope_swap_active,
+        fn_validate_mode_freq=fn_validate_mode_freq,
+        fn_rx_flag32=fn_rx_flag32,
+        fn_dual_band=fn_dual_band,
         scope_freq=scope_freq,
         scope_disp1=scope_disp1,
         scope_disp2=scope_disp2,
         scope_gate=scope_gate,
         scope_dwell_call=scope_dwell_call,
         scope_dwell_set=scope_dwell_set,
+        scope_is_fix_ui=scope_is_fix_ui,
+        scope_is_scroll_ui=scope_is_scroll_ui,
+        scope_is_fix=scope_is_fix,
+        scope_is_scroll=scope_is_scroll,
+        scope_step_init=scope_step_init,
+        scope_shift_gate=scope_shift_gate,
+        scope_shift_entry=scope_shift_entry,
+        scope_shift_apply=scope_shift_apply,
+        scope_redraw=scope_redraw,
+        scope_band_chk=scope_band_chk,
+        scope_sb_clear=scope_sb_clear,
+        scope_step_loop=scope_step_loop,
+        scope_mode_ui_line=scope_mode_ui_line,
+        scope_mode_cursor_src=scope_mode_cursor_src,
+        scope_mode_band_clr=scope_mode_band_clr,
+        scope_mode_cursor_wr=scope_mode_cursor_wr,
+        scope_empty_rf_guard=scope_empty_rf_guard,
+        scope_tone_hw_bypass=scope_tone_hw_bypass,
+        scope_sq_empty_ch=scope_sq_empty_ch,
+        scope_sq_tone_bypass=scope_sq_tone_bypass,
+        scope_sq_mode_chk=scope_sq_mode_chk,
         g2048_menu_cnt=g2048_menu_cnt,
         g2048_menu_rwrap=g2048_menu_rwrap,
         g2048_menu_lwrap=g2048_menu_lwrap,
@@ -645,4 +968,15 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         g2048_menu_ico_hook=g2048_menu_ico_hook,
         g2048_key_hook=g2048_key_hook,
         g2048_key_ram=g2048_key_ram,
+        fn_fs_wait=fn_fs_wait,
+        fn_fs_open=fn_fs_open,
+        fn_fs_close=fn_fs_close,
+        fn_fs_write=fn_fs_write,
+        fn_fs_mkdir_submit=fn_fs_mkdir_submit,
+        fn_eeprom_read=fn_eeprom_read,
+        fn_spi_init=fn_spi_init,
+        fn_spi_reset=fn_spi_reset,
+        fn_spi_read=fn_spi_read,
+        fn_spi_pin_a=fn_spi_pin_a,
+        fn_spi_pin_b=fn_spi_pin_b,
     )

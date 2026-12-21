@@ -58,6 +58,37 @@ VFO 进入“频谱模式”可选居中、固定、滚动（固定）。按 PLU
 
 1.27 单频段 A 守候，B 轮扫。60 ticks 时 S 表有读数，但频谱没有蓝柱。把[板级静噪延迟](../hardware/subcpu.md)缩短到 5 ticks 后，单频段与双频段中心蓝柱均从 0 增至 192 像素（单频段取 y=144…189）。清空信号后均归零，单频段瀑布图仍保留历史点。四信号对照中 PLUS 和 1.27 的 VFO、MR、旋钮、单次和连续分别为 912、288、288、264、288 像素。
 
+### MR 旋钮切换信道移位与防清屏修正
+
+早期版本在 MR 模式下转动 DIAL 切换信道会触发 4 次清屏（`0xFFEB5C51` / `0xFFEB5C69`）而非移位；旧探针在 `DIAL +1` 后等待了 `1400 + 2200 = 3600` ticks，连续扫描在清屏后重新扫完两个 MR 信道掩盖了该问题。已按 PLUS 1.13 补齐以下逻辑（`122 / 123 / 125 / 126 / 127` 全版本动态解析）：
+
+1. **按信道序号移位**（`scope_shift_entry` `0xFFEB62B0` → `scope_shift_apply` `0xFFEB63A9`）：MR/DR 模式不再按 `|Δf| / step_hz` 换算移位量（跨段跳频 `≥ 100` 步必清屏），改为在已缓存槽表 `STATE + band*STRIDE + SLOTS` 中匹配新的 `CENTER(band)`（屏蔽字节 1 填充位 `& 0xFF00FFFF`），计算相对中心槽的偏移与方向 `(R10, R8)`，同步刷新槽表后直接复用原厂柱状/瀑布图移位与重绘路径；单次/停止扫描下也允许在频谱可见时移位（`scope_shift_gate` `0xFFEB6183`）。
+2. **四处防清屏保护**：在 MR/DR 模式下跳过跨频段边界清屏（`scope_band_chk` `0xFFEB6679`）、初始化与主循环步进变化清屏（`scope_step_init` `0xFFEB601E`、`scope_step_loop` `0xFFEB67B8`）以及单频段切换清屏（`scope_sb_clear` `0xFFEB672F`，仍保留 `R14` 模式切换清屏）。
+3. **强制居中模式**：MR/DR 下将 `scope_is_fix_ui` / `scope_is_scroll_ui` / `scope_is_fix` / `scope_is_scroll`（`0xFFEB58E4 / 0xFFEB58FC / 0xFFEB6134 / 0xFFEB614C`）统一返回 `0`，避免 VFO/CALL 设为 FIX 或 Scroll (FIX) 时破坏 MR 移位。
+
+修正后，`probe_memory_scope.py` 新增了 MR `DIAL +1` 零清屏断言（`mr_dial_clears == 0`）和单次扫描停止后的 `single_dial` 移位留存断言。5 ticks 默认延迟下，PLUS 1.13 与 1.27 在 `vfo`（912）、`mr`（288）、`dial`（288）、`single`（264）、`continuous`（288）及全部菜单裁剪哈希完全一致，且 `mr_dial_clears` 均为 `0`（单次停止态 `single_dial` 两者均为 240 蓝像素：PLUS 移动光标、1.27 固定中心光标左移频谱柱）。
+
+### 实机冷启动瀑布图花屏定位与修正
+
+实机在 MR 模式下带“频谱已开启”状态冷启动时，瀑布图顶部数行为黑，其余行布满随机彩色花屏。原因有两层：
+
+1. **固件补丁根因**：RX71M 启动段 `_INITSCT` 不会清零扩展 RAM 中的瀑布图缓冲区（`0x00FF9471`，`0x1338` 字节 = 40×123）。冷启动时 `0xFFEB5D03` 先写哨兵 `17[scope] = 0xFF`，若 EEPROM 已记录频谱开启（`7012[0x3BBD4+band].bit2 == 1`），`0xFFEB5ED6` 会直接跳过 `0xFFEB5CA5` 清屏，完全依赖 `0xFFEB5FF0` 在 `scope_step_init`（`0xFFEB6018..0xFFEB6020`）发现 `17[scope] == 0xFF` 时调用 `scope_clear_all`（`0xFFEB5C69` → `waterfall_clear` `0xFFEB5A6C`）完成首次清零。前一版 `sinit_pc` 在 MR/DR 模式下无条件跳过了该调用，导致冷启动时 `0x00FF9471` 从未清零，上电 SRAM 脏数据直接显示为花屏。
+2. **模拟器漏检原因**：`emu/core/memory.py` 将 `ram_high`（`0x00FF0000..0x00FFFFFF`）初始化为全 `0`，且原探针仅测“关闭 → 打开”，未测“EEPROM 已开启频谱 + 脏扩展 RAM”冷启动。
+
+修复方式：将 `sinit_pc` 挂钩前移 2 字节至 `scope_step_init - 2`（`0xFFEB601C`，五个支持版本 `122 / 123 / 125 / 126 / 127` 均为 `MOV.B R1, [R15]` `c3 f1`），先读取旧值 `MOVU.B [R15], R14` 再写入新步进；若旧值为 `0xFF`（冷启动未初始化哨兵），即使在 MR/DR 模式下也照常执行 `scope_clear_all` 清零瀑布图与峰值缓冲；仅在已初始化（`!= 0xFF`）后才屏蔽 MR/DR 步进变化清屏。同时在 `probe_memory_scope.py`（`--extended`）和 `tests/core/test_memory_scope.py` 中补充了预污染 `ram_high` 的 MR 冷启动清零回归校验，新包 `build/probes/127/hub-usage-v2/id52-bundle.dat` 在脏扩展 RAM 冷启动下于 tick 369 触发 `waterfall_clear`，瀑布图残留脏字节为 `0`，且随后 MR `DIAL +1` 清屏次数仍为 `0`。
+
+### 旧包 hub-usage-v2 的显示与静噪修正（后续修正见文末）
+
+按 PLUS 1.13 进一步核对并补齐了剩余 9 处挂钩（`122 / 123 / 125 / 126 / 127` 全版本动态解析，新增辅助代码位于 `UPDATE` 之后的空闲洞 `0x1A828C..0x1A8387`，共 251 字节）：
+
+1. **补全 4 处直读 Scope Mode 位点强制 Center（`0`）**：挂钩 `scope_mode_ui_line`（`0xFFEB591A`，LCD 中心灰线/绿色 FIX 标记线）、`scope_mode_cursor_src`（`0xFFE89D32`，LCD 光标来源选择）、`scope_mode_band_clr`（`0xFFEB64E7`，切段清屏）与 `scope_mode_cursor_wr`（`0xFFEB6BB8`，光标槽位写回），消除 VFO 设为 `FIX / Scroll (FIX)` 时进入 MR 导致中心灰线消失并错画绿色 FIX 标记线的问题。
+2. **补全 5 处扫频期静噪、音调与空信道路径**：
+   - `scope_empty_rf_guard`（`0xFFF00933`）与 `scope_sq_empty_ch`（`0xFFEFAEC2`）：MR/DR 扫描中若当前中心信道为空（`freq == 0`），允许按实际调谐的槽位继续 RF 分发与静噪判定（对照 PLUS `0xFFF198F6` / `0xFFF13B44`）。
+   - `scope_tone_hw_bypass`（`0xFFF00B7D`）与 `scope_sq_tone_bypass`（`0xFFEFAF03`）：扫频接收通道跳过 TSQL/DTCS 音调静噪限制，避免前景信道开了音调静噪导致邻近 FM 信道柱高恒为 0；单频段双接收机互换（`ram_sb_swap != 0`）时通过 `is_rx_ms_sweeping` 区分前景听音接收机（`rx_band == main_band`，保持原有音调与模式逻辑）和后台扫频接收机（`rx_band != main_band`，启用绕过）。
+   - `scope_sq_mode_chk`（`0xFFEFAF12`）：扫频接收通道的静噪模式判断改为读取当前调谐槽位调制 `9[ram_rx_base + rx_band*0x30]`，而非前景频段调制 `fn_fc84c`，避免前景信道为 DV 模式时误按 DV 静噪逻辑吞掉邻近 FM/AM 槽位柱高（对照 PLUS `0xFFF13BD2`）。
+
+重打五合一合包 `build/probes/127/hub-usage-v2/id52-bundle.dat`（SHA-256 `cad32aa83d9bf52a9ff0b100eddc7fc21675f32678938a276ddf3436a4ad31e8`），`tests/core/test_memory_scope.py`（15 项单测）、`probe_bundle` 全套烟雾测试及 `probe_memory_scope --bundle 127 --extended`（含 `fix_mr_green_marker_pixels == 0`、`mr_dial_clears == 0`、`cold_boot_wf_dirty_bytes == 0`）均通过。
+
 ## 早期双模块实验记录
 
 产物及截图位于 `build/probes/127/memory-scope/`。探针从 `memory-scope.dat` 回读启动，使用 `52_JPN_250909.icf` 生成的 EEPROM，6500 ticks 后保存快照。各组恢复同一起点，按键持续 100 ticks。用 `0xFFF009AB` 的 R1 记录固件交给接收路径的频率，R8 为 band，`byte[0x40118 + 76*band + 2]` 为槽号。探针不改信道数据。
@@ -104,3 +135,60 @@ QUICK 图层在 `0xFFF2A0E4` 按当前频段的模式选择 Band Scope 或 Memor
 当前验证已通过 [rf.py](../../emu/hardware/board/rf.py) 在模拟器内实测 ARSSI 频谱柱高（`0..8` 档，`≤237` 为 0 档、`241` 起 1 档、`≥325` 满 8 档），未验证实机射频调谐。
 
 本次回读的 DAT SHA-256 为 `b043a4cab9818db901cff6a8bd5d90975f8d377b32a4f80d77fc24ce20c12bca`。从 QUICK 子菜单同一快照选择两种扫描，按 ENT 后 1600 ticks 均命中两条存储频率。再观察 2000 ticks，单次无新增命中，连续仍命中两条。对应 `0x3D738` 分别为 5C、5F。
+
+## PLUS 1.13 与 1.27 旧包 hub-usage-v2 的 B 段校验反例
+
+使用上文 SHA-256 为 `cad32aa8…31e8` 的合包。单独调用 RX 校验函数，初始 RAM 为模拟器默认值，不启动、不加载 EEPROM。PLUS 在 `FFEC412A` 取槽位模式后调用 `FFEAD2EF(1, mode, freq)`，1.27 在 `FFEB5FC5` 只调用 `FFE6D673(freq, 1, 0, 0)`。两处调用者均以返回值等于 0 为通过。
+
+```sh
+uv run --locked python - <<'PY'
+from pathlib import Path
+from tools._id52.dat import unpack
+from emu.core.cpu import RxCpu
+from emu.core.memory import MemoryBus
+
+for path, pc in [('52PLUSE113.dat', 0xFFEAD2EF),
+                 ('build/probes/127/hub-usage-v2/id52-bundle.dat', 0xFFE6D673)]:
+    rom = unpack(Path(path).read_bytes())[0][0][1].rjust(0x200000, b'\xff')
+    mem = MemoryBus(rom, b'')
+    cpu = RxCpu(mem)
+    cpu.breakpoints.add(0x12340)
+    for freq in (145000000, 146010000, 433000000):
+        results = []
+        for mode in range(6):
+            cpu.pc = pc
+            cpu.r[0] = 0x7effc
+            mem.write_u32(cpu.r[0], 0x12340)
+            args = (1, mode, freq, 0) if pc == 0xFFEAD2EF else (freq, 1, 0, 0)
+            for i, value in enumerate(args, 1):
+                cpu.r[i] = value
+            assert cpu.run(50000) == 'breakpoint'
+            results.append(cpu.r[1])
+        print(path, freq, results)
+PY
+```
+
+三组频率结果相同。按模式编号 0 到 5 排列，PLUS 返回 `[0,0,1,1,1,0]`，1.27 固定参数重复六次均返回 0。下文用分组 MR 列表验证修正后的校验入口。真实 DR 列表仍待实测。
+
+## scope-parity-v3 的 B 段与静噪修正
+
+1.27 五合一包为 `build/probes/127/scope-parity-v3/id52-bundle.dat`，SHA-256 为 `63a52d524790eec2fe661212457dfb029f33b6ba92731617fda01f440d0c1eed`。旧包保留用于对照。以下地址限 1.27。122、123、125、126 也已动态定位并通过四模块构建与回读检查。
+
+- B 段从 `FFEB5FAB` 分流，同槽读取频率和模式，调用原厂 `FFEB1D8E(1, mode, freq)`，返回零表示通过。A 段仍走原厂路径。分组 MR 单测覆盖上文三个频率和六个模式，结果与 PLUS 一致。
+- 调谐时在 `FFF00A39` 锁存物理接收机的扫描状态。PLUS 的接收状态偏移 45、46、36 分别对应 1.27 偏移 41、插件缓存 `0x5F318 + rx`、偏移 32。偏移 41 由原厂 `FFEB589D` 提供，偏移 32 由 `FFF00C3D` 调用 `FFE70B53` 读取设置字节 7012 的 bit7。锁存字节位于首个缓存头的空闲区，启动清零，不增加 RAM 分配。
+- 软件音调旁路要求偏移 41 为零、锁存非零且偏移 32 为零。空中心信道时允许使用接收频率的条件是锁存非零、偏移 32 为零且实际频率非零。静噪评估按 PLUS `FFF13BD2` 始终读取接收状态偏移 9，包括非扫描期。
+- 硬件音调分发按 PLUS `FFF19B65..FFF19B9C` 先排除单频段扫描互换，再按单双频和主频段映射检查扫描状态及 bit7。单测覆盖两种主频段、互换、STOP 后最后一槽和下一次调谐，以及前景与实际调制冲突。
+
+从仓库根目录复现。两个机型均冷启动 6500 ticks，沿用各自的 ICF，使用探针默认 RF 信号和 5 tick 静噪延迟。
+
+```sh
+out=build/probes/127/scope-parity-v3
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out "$out"
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --plus --out "$out/plus113"
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 127 --dat "$out/id52-bundle.dat" --out "$out/rf" --extended
+uv run --locked python -m unittest tests.core.test_memory_scope tests.tools.test_app_startup tests.tools.test_app_info
+```
+
+在 PLUS `FFEC51F4/FFEC5213` 和 1.27 `FFEB69EF/FFEB69F3` 记录门控前后状态，见各探针输出的 `mr_samples.json`。三轮中槽 15（146.010 MHz）瀑布图输入字节为 125、柱高 4，槽 16（440 MHz）为 215、柱高 8。六次有效采样除 tick 外全部记录字段一致。PLUS 空槽跳过门控入口，1.27 另有 90 次空槽经过入口，输出均为零。扩展测试中 MR 旋钮清屏次数、FIX 绿色像素、冷启动瀑布图残留均为零。
+
+上述逐槽对照仅覆盖默认双频 MR。实机音调解码、真实 DR 中继数据、不同接收机互换时序和非扫描 DV 听音仍需独立验证。

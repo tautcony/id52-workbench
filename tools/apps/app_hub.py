@@ -48,7 +48,8 @@ from tools._id52 import dat
 from tools._id52 import update as update_tool
 from tools.analysis.paths import PROBES
 from tools.apps import bundle_tui, fw_resolve
-from tools.apps.screensaver import BASE, TABLE as SETTINGS_TABLE_OFF
+from tools.apps.rx_asm import BASE
+from tools.apps.screensaver import TABLE as SETTINGS_TABLE_OFF
 
 # =============================================================================
 # Address Map Constants (ID-52E v1.27)
@@ -258,7 +259,9 @@ class BundleContext:
         self.startup_next: int | None = None
         self.lcd_cmp_next: int = self.profile.ss_lcd_cmp_target
         self.lcd_draw_next: int | None = None
+        self.key_hook_next: int | None = None
         self.on_activity_fns: list[int] = []
+        self.storage_dump_sid_patch_off: int | None = None
 
         # Push stock firmware heap start past the 3-zone Hub RAM layout
         pack_into(">I", self.comp1, self.profile.heap_start_ptr, STOCK_HEAP_START)
@@ -535,13 +538,14 @@ def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None
 
 def get_module_registry() -> dict[str, ModuleSpec]:
     """Return all registered optional modules keyed by slug."""
-    from tools.apps import app_info, game_2048, memory_scope, screensaver
+    from tools.apps import app_info, game_2048, memory_scope, screensaver, storage_dump
 
     specs = [
         ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn),
         ModuleSpec("screensaver", 1, 10, (), "PLUS 屏幕保护", screensaver.install_bundle),
         ModuleSpec("mem_scope", 2, 20, (), "PLUS 存储频道频谱", memory_scope.install_bundle),
         ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
+        ModuleSpec("sd_dump", 5, 40, (), "全存储空间转储至 TF 卡", storage_dump.install_bundle),
         ModuleSpec(
             "app_info",
             4,

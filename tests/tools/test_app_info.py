@@ -35,7 +35,7 @@ class AppInfoTests(unittest.TestCase):
 
     def test_only_app_info_includes_its_own_menu_and_relocated_tables(self):
         root = self.build(123, None, direct_installers=[app_info.install_bundle])
-        self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 2, 1])
+        self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 2, 2, 1])
         usage = self.labels(root[0])
         self.assertEqual(usage[1], "Code: 0")
         self.assertEqual(usage[2], f"Data: {self.ctx.data_cursor - hub.DATA_POOL_START:,}")
@@ -44,7 +44,7 @@ class AppInfoTests(unittest.TestCase):
         allocated = self.ctx.data_cursor - (self.ctx.descriptors[-1].code_start - hub.BASE)
         self.assertEqual(self.labels(root[6])[1:], [f"Flash: {allocated:,} B", "NOR: 0 B", "RAM: 0 B"])
         self.assertEqual(
-            self.labels(root[8]),
+            self.labels(root[9]),
             [
                 "Author: TautCony",
                 "Host: github.com",
@@ -62,6 +62,15 @@ class AppInfoTests(unittest.TestCase):
         self.assertEqual(usage[3:6], ["NOR: 245,760", "State RAM: 36", "Fixed RAM: 512"])
         self.assertEqual(usage[9:], ["NOR: 1,064,944", "State RAM: 2,012", "Fixed RAM: 0"])
 
+    def test_sd_dump_menu_and_allocations(self):
+        root = self.build(127, ["sd_dump", "app_info"])
+        self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 1, 2, 1])
+        self.assertEqual(self.labels(root[7])[0], "Start Dump")
+        self.assertEqual(self.labels(root[7])[2:], ["Flash: 5,616 B", "NOR: 0 B", "RAM: 28 B"])
+        usage = self.labels(root[0])
+        self.assertEqual(usage[3], "NOR: 0")
+        self.assertEqual(usage[4], "State RAM: 28")
+
     def test_resolve_modules_requires_app_info_and_at_least_one_optional(self):
         installers = hub.resolve_modules(["screensaver"])
         self.assertEqual(installers, [screensaver.install_bundle, app_info.install_bundle])
@@ -70,7 +79,7 @@ class AppInfoTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "At least one optional module"):
             hub.resolve_modules(["app_info"])
         with self.assertRaisesRegex(ValueError, "At least one optional module"):
-            hub.resolve_modules(["all"], skip=["zh_cn", "screensaver", "mem_scope", "game_2048"])
+            hub.resolve_modules(["all"], skip=["zh_cn", "screensaver", "mem_scope", "game_2048", "sd_dump"])
 
     def test_plugin_languages_with_and_without_chinese(self):
         def read(slot):
@@ -86,7 +95,7 @@ class AppInfoTests(unittest.TestCase):
                 self.assertEqual(read(title + 12), "App Hub")
                 self.assertEqual(read(title + 24), "扩展模块" if chinese else "App Hub")
                 count = screensaver.TABLE + root[1][1] * 68
-                self.assertEqual(read(count + 56), "已装模块: 5/5" if chinese else "Modules: 4/5")
+                self.assertEqual(read(count + 56), "已装模块: 5/6" if chinese else "Modules: 4/6")
                 item = screensaver.TABLE + self.ctx.profile.settings_count * 68
                 self.assertEqual(read(item + 44), "Screen Saver")
                 self.assertEqual(read(item + 56), "屏幕保护" if chinese else "Screen Saver")

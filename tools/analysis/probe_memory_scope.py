@@ -16,10 +16,25 @@ from emu.runtime.models import ID52_PLUS_MODEL
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 from tools._id52.dat import unpack
-from tools.apps.memory_scope import OUT, SCOPE, SLOTS, STATE
+from tools.apps.memory_scope import OUT, RX_SWEEP, SCOPE, SLOTS, STATE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
 from tools.analysis.paths import DEFAULT_EEPROM, PROBES, FIXTURES
 from tools.apps.fw_resolve import BASE, resolve_profile
+
+
+def check_mr_samples(samples):
+    """Default RF fixture, 31 slots. PLUS skips the gate on empty slots."""
+    expected = {15: (146010000, 125, 4), 16: (440000000, 215, 8)}
+    seen = set()
+    for row in samples:
+        slot = row["slot"]
+        if slot not in expected:
+            assert (row["arssi"], row["bar"]) == (0, 0), row
+            continue
+        seen.add(slot)
+        assert (row["freq"], row["arssi"], row["bar"]) == expected[slot], row
+        assert (row["sweeping"], row["squelch"], row["mode"]) == (1, 1, 0), row
+    assert seen == set(expected), seen
 
 
 def main():
@@ -66,12 +81,14 @@ def run(args):
         s = EmuSession(rom.rjust(0x200000, b"\xff"), flash, dsp_rom=dsp, eeprom=eeprom,
                        model=ID52_PLUS_MODEL, mounts=Mounts(inputs={"sub-code": sub_path}), diagnostics=False)
         sweep_pc = 0xFFF19989  # Return from the main-band frequency resolver at 0xFFEC58AE.
+        clear_pcs = (0xFFEC4291, 0xFFEC42A9)
         cursor, stride, state, flags = 0x3FA38, 0xF8, 0x3FA38, 0x3D7B2
     else:
         profile = resolve_profile((FIXTURES / (fw or "127") / "component1.bin").read_bytes())
         eeprom = DEFAULT_EEPROM.read_bytes()
         s = EmuSession(rom, flash, dsp_rom=dsp, eeprom=eeprom, diagnostics=False)
         sweep_pc = BASE + profile.scope_disp1 + 4
+        clear_pcs = (BASE + profile.fn_scope_clear_all - 0x18, BASE + profile.fn_scope_clear_all)
         cursor = profile.settings_base + (SCOPE - 0x3BBD4)
         stride, state, flags = 76, STATE, profile.settings_base + 0x1B64
     report = {
@@ -129,12 +146,48 @@ def run(args):
     def record(name):
         report["sweeps"][name] = sorted(set(hits))
 
+    # Capture each sample on both sides of the gate, before the LCD consumes it.
+    gate_in, gate_out = (0xFFEC51F4, 0xFFEC5213) if args.plus else (
+        BASE + profile.scope_gate, BASE + profile.scope_gate + 4
+    )
+    samples = []
+    bar = 10 if args.plus else 13
+
+    def before_gate(cpu, mem):
+        band = cpu.r[13 if args.plus else 11]
+        if args.plus:
+            receiver = cpu.r[11]
+            base = 0x42068 + receiver * 0x34
+            sq = 0x42068 + receiver * 24 + 1128
+            latch = base + 46
+        else:
+            receiver = band ^ int(bool(mem.read_u8(profile.ram_single_band)))
+            base = profile.ram_rx_base + receiver * 0x30
+            sq = profile.ram_rx_base + receiver * 24 + profile.rx_sq_off
+            latch = RX_SWEEP + receiver
+        samples.append(dict(
+            tick=s.ticks, band=band, rx=receiver, slot=mem.read_u8(cursor + stride * band + 2),
+            freq=mem.read_u32(base), mode=mem.read_u8(base + 9), tone=mem.read_u8(base + (27 if args.plus else 23)),
+            swap=mem.read_u8(base + (45 if args.plus else 41)), sweeping=mem.read_u8(latch),
+            inhibit=mem.read_u8(base + (36 if args.plus else 32)), squelch=mem.read_u8(sq),
+            raw=cpu.r[12], bar_before=cpu.r[bar],
+        ))
+        return False
+
+    def after_gate(cpu, mem):
+        # PLUS also jumps directly to the continuation for skipped slots.
+        if samples and "bar" not in samples[-1]:
+            samples[-1].update(arssi=cpu.r[12], bar=cpu.r[bar])
+        return False
+
     for case in ("vfo", "mr"):
         s.load_snapshot(boot)
         s.hooks.register(sweep_pc, observe)
         hits.clear()
         if case == "mr":
             press("M_CALL")
+            s.hooks.register(gate_in, before_gate)
+            s.hooks.register(gate_out, after_gate)
         for key in ["MENU", "DOWN", "ENT"]:
             press(key)
         s._advance_ticks(2200)
@@ -147,10 +200,22 @@ def run(args):
             sample("vfo_active")
         else:
             assert set(hits) == {(15, 146010000), (16, 440000000)}
+            s.hooks.unregister(gate_in)
+            s.hooks.unregister(gate_out)
+            report["mr_samples"] = samples
+            (captures / "mr_samples.json").write_text(json.dumps(samples, indent=2) + "\n")
+            assert samples and all("bar" in row for row in samples)
+            if args.squelch_ticks is None:
+                check_mr_samples(samples)
             valid = valid_slots(31)
             assert valid == [(15, 0, 0), (16, 0, 1)], valid
+            clear_hits = []
+            for cpc in clear_pcs:
+                s.hooks.register(cpc, lambda cpu, mem, p=cpc: (clear_hits.append((s.ticks, hex(p))), False)[1])
             s.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 1, "ticks": 200})
             s._advance_ticks(1400)
+            assert not clear_hits, f"Unexpected scope clear on MR DIAL: {clear_hits}"
+            report["mr_dial_clears"] = len(clear_hits)
             hits.clear()
             s._advance_ticks(2200)
             record("dial")
@@ -201,6 +266,14 @@ def run(args):
         record("single" if single else "continuous")
         sample("single" if single else "continuous")
         assert set(hits) == (set() if single else {(15, 146010000), (16, 440000000)})
+        if single:
+            # With sweeping stopped, DIAL +1 must shift the drawn bars instead of wiping the scope.
+            s.handle_action({"type": "encoder", "encoder": "DIAL", "delta": 1, "ticks": 200})
+            s._advance_ticks(400)
+            sample("single_dial")
+            assert not hits, f"Unexpected sweep after single_dial: {sorted(set(hits))}"
+            assert report["frames"]["single_dial"]["blue_pixels"] > 0
+            assert report["frames"]["single_dial"]["blue_sha256"] != report["frames"]["single"]["blue_sha256"]
 
     if args.extended:
         s.load_snapshot(boot)
@@ -255,6 +328,19 @@ def run(args):
             valid = valid_slots(41)
             assert valid == [(center, 0, 0), (center + 1, 0, 1)], valid
             assert set(hits) == {(center, 146010000), (center + 1, 440000000)}, sorted(set(hits))
+            if name == "fix":
+                # VFO Scope Mode = FIX must be forced to Center in MR (no green FIX marker line).
+                with Image.open(captures / "fix.png") as fix_img:
+                    fix_rgb = fix_img.convert("RGB")
+                fix_px = fix_rgb.crop((18, 140, 315, 190)).load()
+                green_marker = sum(
+                    1
+                    for y in range(50)
+                    for x in range(297)
+                    if fix_px[x, y][1] > 140 and fix_px[x, y][0] < 60 and fix_px[x, y][2] < 60
+                )
+                report["fix_mr_green_marker_pixels"] = green_marker
+                assert green_marker == 0, f"Spurious green FIX marker in MR scope: {green_marker}"
 
         # The foreground S-meter can be full even if the other receiver misses every slot.
         s.load_snapshot(boot)
@@ -275,6 +361,16 @@ def run(args):
         if args.squelch_ticks is None:
             assert report["frames"]["single_band_mr"]["blue_pixels"] > 0
             assert report["frames"]["single_band_clear"]["blue_pixels"] == 0
+        if not args.plus:
+            # Cold boot with Scope already ON in MR + uninitialized Expansion RAM (0x00FF9471).
+            cold_eeprom = bytes(s.eeprom)
+            s_cold = EmuSession(rom, flash, dsp_rom=dsp, eeprom=cold_eeprom, diagnostics=False)
+            for i in range(len(s_cold.mem.ram_high)):
+                s_cold.mem.ram_high[i] = ((i * 37 + 13) % 15) + 1
+            s_cold._advance_ticks(7500)
+            wf_dirty = sum(1 for b in s_cold.mem.ram_high[0x9471 : 0x9471 + 0x1338] if b != 0)
+            report["cold_boot_wf_dirty_bytes"] = wf_dirty
+            assert wf_dirty == 0, f"Uninitialized waterfall RAM not cleared on cold boot: {wf_dirty}"
     (captures / "sweeps.json").write_text(json.dumps(report, indent=2) + "\n")
 
 

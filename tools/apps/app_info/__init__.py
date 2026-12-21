@@ -6,7 +6,7 @@ from struct import pack, pack_into, unpack_from
 
 from tools.apps import app_hub as hub
 from tools.apps import screensaver as ss
-from tools.apps.screensaver import BASE
+from tools.apps.rx_asm import BASE
 
 APP_ID = 4
 APP_VER = 0x00010100  # v1.1.0
@@ -19,6 +19,7 @@ MODULE_LABELS = [
     ("mem_scope", "Scope"),
     ("game_2048", "2048"),
     ("app_info", "AppInfo"),
+    ("sd_dump", "Dump"),
 ]
 
 
@@ -48,7 +49,10 @@ def pool_rows(ctx: hub.BundleContext) -> list[tuple[str, str]]:
 
 
 def module_rows(ctx: hub.BundleContext, slug: str, version: int) -> list[tuple[str, str]]:
-    rows = [("Version", " " + _fmt_ver(version))]
+    rows: list[tuple[str, str]] = []
+    if slug == "sd_dump":
+        rows.append(("Start Dump", ""))
+    rows.append(("Version", " " + _fmt_ver(version)))
     for region, label in (("comp1", "Flash"), ("comp4", "NOR"), ("ram", "RAM")):
         size = sum(end - start for r, start, end, owner in ctx.allocations if owner == slug and r == region)
         rows.append((label, f": {size:,} B"))
@@ -118,7 +122,10 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     for slug, name in MODULE_LABELS:
         if slug in versions:
             details[slug] = []
-            root.append(screen(name, details[slug], status="ON"))
+            item = screen(name, details[slug], status="ON")
+            if slug == "sd_dump" and ctx.storage_dump_sid_patch_off is not None:
+                pack_into(">H", ctx.comp1, ctx.storage_dump_sid_patch_off, item[1])
+            root.append(item)
         else:
             root.append(setting(name, status="OFF"))
     root.append(setting("Bank1", f": {bank}"))
