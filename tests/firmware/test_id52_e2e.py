@@ -328,7 +328,8 @@ class Id52StandbyAndColdBootTests(unittest.TestCase):
         session._run_steps(350_000)
         for addr in (0x44490, 0x44976, 0x4B524):
             self.assertEqual(session.mem.read_bytes(addr, 4), b"TEST")
-        session._run_steps(5_000_000)
+        # Allow 500 ms for the firmware's delayed EEPROM initialization.
+        session._advance_ticks(500)
         self.assertEqual(session.status, "max_steps")
         self.assertEqual(session.mem.read_u8(0x46788), 0)
         self.assertEqual(session.eeprom[0x3FA80:0x3FDFC], session.rom[0x38D18:0x39094])

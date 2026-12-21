@@ -10,6 +10,7 @@ sys.path.append(".venv/lib/python3.12/site-packages")
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
 from tools.apps import app_hub as hub
+from tools.apps import fw_resolve
 from tools.apps import game_2048 as g
 from tools.analysis.paths import DEFAULT_EEPROM
 
@@ -47,13 +48,14 @@ def main() -> None:
             f"ram={a.ram_state_addr:#x} ({a.ram_state_size} B)"
         )
     assert stats["code_free"] >= 315 * 1024, f"Expected >=315 KiB comp1 code free, got {stats['code_free']}"
-    g_desc = next(a for a in apps if a.app_id == g.APP_ID)
+    g_desc = next(a for a in apps if a.slug == "game_2048")
     assert g_desc.nor_res_addr >= hub.NOR_BASE + hub.NOR_POOL_START
-    ss_desc = next(a for a in apps if a.app_id == 1)
+    ss_desc = next(a for a in apps if a.slug == "screensaver")
     assert ss_desc.nor_res_addr == hub.NOR_BASE + hub.NOR_POOL_START
 
     components, _ = unpack(dat_path.read_bytes())
     rom, _, dsp, flash = [data for _, data in components]
+    profile = fw_resolve.resolve_profile(unpack(Path("52E127.dat").read_bytes())[0][0][1])
     session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(), diagnostics=False)
     session._advance_ticks(6500)
     mem = session.mem
@@ -127,12 +129,16 @@ def main() -> None:
     assert moved_count >= 4, f"Expected at least 4 effective moves, got {moved_count}"
     assert cells_after != cells, "Board did not change after moves"
 
-    # 6. Verify BEST score tracking & Restart with ENT
+    # 6. Verify BEST score tracking & Restart with MENU (ENT is ignored in-game)
     best_after = mem.read_u32(g.BEST)
     print(f"  BEST after playing: {best_after} (score={score_after})", flush=True)
     assert best_after == score_after, f"Expected BEST == {score_after}, got {best_after}"
 
-    press("ENT", wait=500)
+    seq_before_ent = mem.read_u8(g.SEQ)
+    press("ENT", wait=400)
+    assert mem.read_u8(g.ACTIVE) == 1 and mem.read_u8(g.SEQ) == seq_before_ent, "ENT should be a no-op while playing"
+
+    press("MENU", wait=500)
     snap("06_game_restart")
     cells_rst, score_rst = dump_board(mem)
     best_rst = mem.read_u32(g.BEST)
@@ -141,10 +147,10 @@ def main() -> None:
     assert mem.read_u8(g.ACTIVE) == 1 and nz_rst == 2 and score_rst == 0
     assert best_rst == best_after, f"BEST should persist across restart: expected {best_after}, got {best_rst}"
 
-    # 7. Exit cleanly with MENU back to Main MENU Page 2
-    press("MENU", wait=600)
+    # 7. Exit cleanly with VFO (V_MHZ) back to Main MENU Page 2
+    press("V_MHZ", wait=600)
     snap("07_game_exit")
-    assert mem.read_u8(g.ACTIVE) == 0, "2048 did not exit on MENU"
+    assert mem.read_u8(g.ACTIVE) == 0, "2048 did not exit on V_MHZ"
     assert mem.read_u16(0x3D932) == 1 and mem.read_u16(0x44300) == 10, "Did not return cleanly to Main MENU Page 2"
 
     # 8. Select Background Color > Black from a fresh boot.
@@ -155,7 +161,7 @@ def main() -> None:
         press(key)
     for key in ["ENT", "DOWN", "ENT", "DOWN", "ENT", "UP", "ENT"]:
         press(key)
-    assert mem.read_u8(g.THEME_ADDR) == 1, f"Background Color did not switch to Black (theme={mem.read_u8(g.THEME_ADDR)})"
+    assert mem.read_u8(profile.theme_ram) == 1, f"Background Color did not switch to Black (theme={mem.read_u8(profile.theme_ram)})"
     press("MENU")  # exit Display menu to VFO
     press("MENU", wait=500)  # reopen Main MENU in Dark Theme
     for _ in range(12):
@@ -163,7 +169,7 @@ def main() -> None:
             break
         press("RIGHT")
     snap("08_dark_menu_p2_2048_sel")
-    assert mem.read_u8(g.THEME_ADDR) == 1 and mem.read_u16(0x44300) == 10
+    assert mem.read_u8(profile.theme_ram) == 1 and mem.read_u16(0x44300) == 10
 
     press("ENT", wait=600)
     for mv in ["LEFT", "DOWN", "RIGHT", "UP", "LEFT", "DOWN", "LEFT", "DOWN"]:

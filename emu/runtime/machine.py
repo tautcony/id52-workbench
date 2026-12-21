@@ -469,8 +469,20 @@ class EmuMachine:
                 self.status = self.cpu.run(max_steps=budget)
                 if self._software_reset_pending:
                     resets = self.system.software_resets
+                    ticks = self.ticks
+                    exec_wall_ms = self.exec_wall_ms
+                    utc_epoch = self.utc_epoch
+                    rtc_start = self.rtc.start
+                    rtc_epoch = self.rtc.epoch_ms
                     self._reset(boot_steps=0)
                     self.system.software_resets = resets
+                    self.ticks = ticks
+                    self.mem.current_tick = ticks
+                    self.exec_wall_ms = exec_wall_ms
+                    self.utc_epoch = utc_epoch
+                    self.rtc.start = rtc_start
+                    self.rtc.epoch_ms = rtc_epoch
+                    self.rtc._last_second = self.rtc.seconds(ticks)
                     self.status = "reset"
                     break
                 if self.cpu.waiting and self.system.dpsby:

@@ -27,6 +27,11 @@ class ChipStorageTests(unittest.TestCase):
 
     def test_guest_swrr_restarts_from_flash(self):
         session = self.make()
+        session.ticks = 142_975
+        session.mem.current_tick = 142_975
+        session.exec_wall_ms = 1234.5
+        rtc_before = session.rtc.now()
+        utc_before = session.utc_epoch
         cpu = session.cpu
         cpu.pc = 0x7D342
         cpu.r[14] = 0x800C2
@@ -36,6 +41,11 @@ class ChipStorageTests(unittest.TestCase):
         session._run_steps(10)
         self.assertIsNot(session.cpu, cpu)
         self.assertEqual(session.system.software_resets, 1)
+        self.assertEqual(session.ticks, 142_975)
+        self.assertEqual(session.mem.current_tick, 142_975)
+        self.assertEqual(session.exec_wall_ms, 1234.5)
+        self.assertEqual(session.utc_epoch, utc_before)
+        self.assertEqual(session.rtc.now(), rtc_before)
         self.assertEqual(session.cpu.pc, 0xFFE00000)
         session._run_steps(10)
         self.assertEqual(session.cpu.pc, 0xFFE00002)

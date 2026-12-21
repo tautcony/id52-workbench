@@ -1,8 +1,7 @@
 """ID-52E 1.27 Screen Saver app (app_id=1).
 
-Loads its dual-theme logo PNGs directly from `tools/apps/screensaver/assets/`
-(with ZERO runtime dependency on `52PLUSE113.dat`). To re-extract PNGs from
-`52PLUSE113.dat`, run `python3 -m tools.apps.screensaver.extract_assets`.
+Loads dual-theme logo PNGs from `tools/apps/screensaver/assets/`.
+To re-extract PNGs from `52PLUSE113.dat`, run `python3 -m tools.apps.screensaver.extract_assets`.
 """
 
 from __future__ import annotations
@@ -70,6 +69,20 @@ class Code:
     def hook(self, pc):
         self.image[pc : pc + 6] = branch(pc, self.pc) + b"\x03\x03"
 
+    def startup(self, profile, next_pc, *clear_state):
+        self.hook(profile.ss_startup)
+        # MOV.L #imm,R1 leaves R14 live for the following MOV.B R6,[R14].
+        preserve = profile.ss_startup_op == b"\xfb\x12"
+        if preserve:
+            self.emit("6eef")
+        self.emit(*clear_state)
+        if preserve:
+            self.emit("6fef")
+        if next_pc is None:
+            self.emit(profile.ss_startup_op + pack("<I", profile.ss_startup_ram))
+            next_pc = profile.ss_startup + 6
+        self.emit(branch(self.pc, next_pc))
+
     def finish(self):
         for pc, label in self.fixups:
             self.image[pc + 1] = pack("b", self.labels[label] - pc)[0]
@@ -84,9 +97,7 @@ def install(code, *, logos_table=LOGOS, profile=None):
     ss_setting = p.settings_base + 6984
 
     # Reserve the first 16 bytes of the heap. Clear them with the timer init.
-    code.hook(p.ss_startup)
-    code.emit(mov(14, STATE), "e3e6 e7e601 e7e602 e7e603", p.ss_startup_op + pack("<I", p.ss_startup_ram))
-    code.emit(branch(code.pc, p.ss_startup + 6))
+    code.startup(p, None, mov(14, STATE), "e3e6 e7e601 e7e602 e7e603")
 
     # Backlight activity and the 200 ms counter each displace one MOV.L.
     code.hook(p.ss_backlight)
@@ -206,7 +217,7 @@ def install(code, *, logos_table=LOGOS, profile=None):
 
 
 def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[tuple[int, int, int]]]:
-    """Load deduplicated RGB565 Screen Saver logos from local PNG assets (no DAT needed)."""
+    """Load deduplicated RGB565 Screen Saver logos from local PNG assets."""
     manifest_path = assets_dir / "manifest.json"
     if not manifest_path.exists():
         raise FileNotFoundError(
@@ -232,17 +243,17 @@ def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[t
 
 
 def install_logos(image, *, assets_dir: Path = ASSETS_DIR):
-    """Place local PNG logos directly into component1.bin @ 0x198000 (legacy standalone mode)."""
+    """Place local PNG logos into component1.bin @ 0x198000 (standalone mode)."""
     pixel_blob, entries = load_logos_from_assets(assets_dir)
     pixel_start = LOGOS + 64
     if pixel_start + len(pixel_blob) > 0x1A8000:
-        raise ValueError("Screen Saver logos overflow legacy comp1 area")
+        raise ValueError("Screen Saver logos overflow comp1 area")
     image[pixel_start : pixel_start + len(pixel_blob)] = pixel_blob
     for idx, (w, h, rel_off) in enumerate(entries):
         pack_into(">HHI", image, LOGOS + idx * 8, w, h, BASE + pixel_start + rel_off)
 
 
-def _apply_common(image, *, logos_table=LOGOS, profile=None):
+def _apply_common(image, *, logos_table=LOGOS, profile=None, translations=None):
     """Relocate settings table, append Screen Saver item, and emit RX hooks."""
     if profile is None:
         from tools.apps import fw_resolve
@@ -267,16 +278,33 @@ def _apply_common(image, *, logos_table=LOGOS, profile=None):
     image[TABLE + ss_idx * 68 : TABLE + (ss_idx + 1) * 68] = row
     m_off = p.menu_ss_items
     image[MENU : MENU + 75] = image[m_off : m_off + 18] + pack(">BH", 2, ss_idx) + image[m_off + 18 : m_off + 72]
-    image[MENU + 80 : MENU + 93] = b"Screen Saver\0"
+    translations = translations or {}
+    title = b"Screen Saver"
+    image[MENU + 80 : MENU + 93] = title + b"\0"
+    if title in translations:
+        translated = translations[title] + b"\0"
+        if MENU + 93 + len(translated) > OPTIONS:
+            raise ValueError("Screen Saver title exceeds reserved space")
+        image[MENU + 93 : MENU + 93 + len(translated)] = translated
+        pack_into(">I", image, TABLE + ss_idx * 68 + 56, BASE + MENU + 93)
     pack_into(">B3xI", image, p.menu_tbl + p.menu_ss_idx * 12, 25, BASE + MENU)
     minutes = (0, 1, 2, 5, 15, 30, 60)
     pos = OPTIONS + 56
+    translated_pos = TICKS + 4 * len(minutes)
     for i, minute in enumerate(minutes):
-        label = (f"{minute}min" if minute else "OFF").encode() + b"\0"
-        for lang in (0, 7):
-            pack_into(">I", image, OPTIONS + 4 * (lang + i), BASE + pos)
-        image[pos : pos + len(label)] = label
-        pos += len(label)
+        source = (f"{minute}min" if minute else "OFF").encode()
+        pack_into(">I", image, OPTIONS + 4 * i, BASE + pos)
+        image[pos : pos + len(source) + 1] = source + b"\0"
+        second = pos
+        if source in translations:
+            label = translations[source] + b"\0"
+            if translated_pos + len(label) > 0x197000:
+                raise ValueError("Screen Saver options exceed reserved space")
+            second = translated_pos
+            image[second : second + len(label)] = label
+            translated_pos += len(label)
+        pack_into(">I", image, OPTIONS + 4 * (len(minutes) + i), BASE + second)
+        pos += len(source) + 1
         pack_into(">I", image, TICKS + 4 * i, minute * 300)
     rx = bytearray(dat.word_swap(image))
     # Redirect only MOV.L immediates in the executable area.
@@ -309,7 +337,9 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     for idx, (w, h, rel_off) in enumerate(entries):
         pack_into(">HHI", ctx.comp1, LOGOS_NOR_TABLE + idx * 8, w, h, pixel_base + rel_off)
 
-    ctx.comp1[:] = _apply_common(ctx.comp1, logos_table=LOGOS_NOR_TABLE, profile=p)
+    ctx.comp1[:] = _apply_common(
+        ctx.comp1, logos_table=LOGOS_NOR_TABLE, profile=p, translations=ctx.app_labels.get("screensaver")
+    )
     ctx.settings_table_relocated = True
     ctx.next_setting_idx = p.settings_count + 1
     # Register generic hook-chain targets for downstream apps
@@ -334,8 +364,8 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
         )
     )
     print(
-        f"Screen Saver (App Hub + NOR): comp1={0x8000} B @ {BASE + TABLE:#010x} "
-        f"(freed 64 KiB comp1), comp4 NOR={nor_size} B @ {nor_va:#010x}, RAM=16 B @ {STATE:#x}"
+        f"Screen Saver (App Hub): comp1={0x8000} B @ {BASE + TABLE:#010x}, "
+        f"comp4 NOR={nor_size} B @ {nor_va:#010x}, RAM=16 B @ {STATE:#x}"
     )
 
 

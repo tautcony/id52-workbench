@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { NIcon, NText, NTooltip } from 'naive-ui'
+import { NEmpty, NIcon, NTabPane, NTabs, NText, NTooltip } from 'naive-ui'
 import { InformationCircleOutline } from '@vicons/ionicons5'
 import ScreenSummary from './ScreenSummary.vue'
 import { fmt } from '../console'
@@ -107,63 +107,73 @@ const details = computed(() => {
 </script>
 
 <template>
-  <div class="control-heading">
-    <h2>运行总览</h2>
-    <span class="legend">倍率按实际经过时间计算，含限速等待</span>
-  </div>
-  <template v-if="state">
-    <dl class="metrics tabular">
-      <div v-for="item in metrics" :key="item.key">
-        <dt>{{ item.key }}</dt>
-        <dd>{{ item.value }}</dd>
+  <n-tabs type="line" size="small" animated>
+    <n-tab-pane name="overview" tab="运行总览">
+      <div class="control-heading">
+        <h2>运行总览</h2>
+        <span class="legend">倍率按实际经过时间计算，含限速等待</span>
       </div>
-    </dl>
-    <ScreenSummary v-if="state.devices.screen" :screen="state.devices.screen" />
-    <section v-if="firmwareInfo" class="fw-summary" aria-label="固件版本">
-      <div class="fw-top">
-        <div class="fw-item">
-          <span class="legend">主控固件</span>
-          <span class="mono-val fw-val">{{ firmwareInfo.main }}</span>
-        </div>
-        <div class="fw-item">
-          <span class="legend">DSP 固件</span>
-          <span class="mono-val fw-val">{{ firmwareInfo.dsp }}</span>
-        </div>
-        <div v-if="firmwareInfo.norBank1" class="fw-item">
-          <span class="legend">Bank 1 校验</span>
-          <span class="fw-bank1-row">
-            <span class="mono-val fw-val" :class="firmwareInfo.bank1Ok ? 'fw-ok' : 'fw-warn'">
-              {{ firmwareInfo.norBank1 }}
-            </span>
-            <n-tooltip v-if="firmwareInfo.bank1Tooltip" trigger="hover">
-              <template #trigger>
-                <n-icon
-                  :component="InformationCircleOutline"
-                  :size="15"
-                  class="fw-info-icon"
-                  :class="firmwareInfo.bank1Ok ? 'fw-ok' : 'fw-warn'"
-                />
-              </template>
-              {{ firmwareInfo.bank1Tooltip }}
-            </n-tooltip>
-          </span>
-        </div>
-      </div>
-      <div v-if="firmwareInfo.banks.length" class="fw-banks">
-        <div v-for="bank in firmwareInfo.banks" :key="bank.index" class="fw-bank">
-          <span class="legend">Bank {{ bank.index }}</span>
-          <span class="mono-val" :class="{ 'fw-warn': bank.version === '未写入' }">{{ bank.version }}</span>
-        </div>
-      </div>
-    </section>
-    <dl class="details">
-      <div v-for="item in details" :key="item.key">
-        <dt>{{ item.key }}</dt>
-        <dd class="mono-val">{{ item.value }}</dd>
-      </div>
-    </dl>
-  </template>
-  <n-text v-else depth="3">连接中…</n-text>
+      <template v-if="state">
+        <dl class="metrics tabular">
+          <div v-for="item in metrics" :key="item.key">
+            <dt>{{ item.key }}</dt>
+            <dd>{{ item.value }}</dd>
+          </div>
+        </dl>
+        <section v-if="firmwareInfo" class="fw-summary" aria-label="固件版本">
+          <div class="fw-top">
+            <div class="fw-item">
+              <span class="legend">主控固件</span>
+              <span class="mono-val fw-val">{{ firmwareInfo.main }}</span>
+            </div>
+            <div class="fw-item">
+              <span class="legend">DSP 固件</span>
+              <span class="mono-val fw-val">{{ firmwareInfo.dsp }}</span>
+            </div>
+            <div v-if="firmwareInfo.norBank1" class="fw-item">
+              <span class="legend">Bank 1 校验</span>
+              <span class="fw-bank1-row">
+                <span class="mono-val fw-val" :class="firmwareInfo.bank1Ok ? 'fw-ok' : 'fw-warn'">
+                  {{ firmwareInfo.norBank1 }}
+                </span>
+                <n-tooltip v-if="firmwareInfo.bank1Tooltip" trigger="hover">
+                  <template #trigger>
+                    <n-icon
+                      :component="InformationCircleOutline"
+                      :size="15"
+                      class="fw-info-icon"
+                      :class="firmwareInfo.bank1Ok ? 'fw-ok' : 'fw-warn'"
+                    />
+                  </template>
+                  {{ firmwareInfo.bank1Tooltip }}
+                </n-tooltip>
+              </span>
+            </div>
+          </div>
+          <div v-if="firmwareInfo.banks.length" class="fw-banks">
+            <div v-for="bank in firmwareInfo.banks" :key="bank.index" class="fw-bank">
+              <span class="legend">Bank {{ bank.index }}</span>
+              <span class="mono-val" :class="{ 'fw-warn': bank.version === '未写入' }">{{ bank.version }}</span>
+            </div>
+          </div>
+        </section>
+        <dl class="details">
+          <div v-for="item in details" :key="item.key">
+            <dt>{{ item.key }}</dt>
+            <dd class="mono-val">{{ item.value }}</dd>
+          </div>
+        </dl>
+      </template>
+      <n-text v-else depth="3">连接中…</n-text>
+    </n-tab-pane>
+    <n-tab-pane name="screen" tab="当前界面">
+      <template v-if="state">
+        <ScreenSummary v-if="state.devices.screen" :screen="state.devices.screen" />
+        <n-empty v-else description="暂无界面信息" style="margin: 32px 0" />
+      </template>
+      <n-text v-else depth="3">连接中…</n-text>
+    </n-tab-pane>
+  </n-tabs>
 </template>
 
 <style scoped>

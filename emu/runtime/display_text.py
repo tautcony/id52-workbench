@@ -1,12 +1,33 @@
 """Observe a compatible RX text renderer before it rasterizes a string."""
 
+import re
 from struct import unpack_from
+
+from emu.core import nor
+from emu.utils import glyph_map
 
 # PUSHM R6-R13 and the CC-RX glyph loop prologue, in RX fetch order.
 # Matches uniquely across ID-52 (1.22–1.27, patched/ZH) and ID-52 PLUS firmwares.
 _GLYPH_LOOP = bytes.fromhex("6e6d 60c0 660d ab85 ef4c ef3b ef2a ef19 efd8 d45002")
 _W = 320
 _H = 280
+
+
+# Match whole firmware characters, including non-SJIS extension slots.
+_DOUBLE_BYTE = re.compile(rb"[\x81-\x9f\xe0-\xef].", re.DOTALL)
+
+
+def _decode(raw: bytes, mapping: dict[int, str]) -> str:
+    parts = []
+    start = 0
+    if mapping:
+        for match in _DOUBLE_BYTE.finditer(raw):
+            char = mapping.get(int.from_bytes(match[0], "big"))
+            if char is not None:
+                parts.extend((raw[start:match.start()].decode("cp932", "replace"), char))
+                start = match.end()
+    parts.append(raw[start:].decode("cp932", "replace"))
+    return "".join(parts).replace("ﾟ", "°")
 
 
 def _region_has_ink(frame: bytes, x: int, y: int, right: int, bottom: int, length: int) -> bool:
@@ -34,6 +55,7 @@ class DisplayText:
         self.runs: dict[tuple[int, int], tuple[str, int, int]] = {}
         self.active = False
         self.mem = session.mem
+        self._maps: dict[int, tuple[int, dict[int, str]]] = {}
         if session.model.lcd_kind != "st7796s":
             return
         code = self.mem.code
@@ -41,6 +63,17 @@ class DisplayText:
         if offset >= 0 and code.find(_GLYPH_LOOP, offset + 1) < 0:
             session.cpu.pushm_trace[self.mem.ROM_BASE + offset] = self.observe
             self.active = True
+
+    def _mapping(self) -> dict[int, str]:
+        mem = self.mem
+        bank = mem.nor_page
+        written = mem.nor.chip.written if mem.nor is not None else 0
+        cached = self._maps.get(bank)
+        if cached is None or cached[0] != written:
+            mapping = glyph_map.read(mem.ext_flash, bank * nor.END, (bank + 1) * nor.END)
+            self._maps[bank] = (written, mapping)
+            return mapping
+        return cached[1]
 
     def observe(self, sp: int, ptr: int, limit: int) -> None:
         # CC-RX: R1 string, R2 byte limit, stack argument +12 points to the clip rectangle.
@@ -61,7 +94,7 @@ class DisplayText:
                 break
         else:
             return
-        text = raw.decode("cp932", "replace").replace("ﾟ", "°")
+        text = raw.decode("ascii") if raw.isascii() else _decode(raw, self._mapping())
         text = "".join(c for c in text if c.isprintable())
         prev = self.runs.get((y, x))
         prev_text = prev[0] if prev else None
@@ -96,6 +129,7 @@ class DisplayText:
         return [[y, x, text, right, bottom] for (y, x), (text, right, bottom) in self.runs.items()]
 
     def restore(self, data) -> None:
+        self._maps.clear()
         self.runs.clear()
         if not isinstance(data, list):
             return

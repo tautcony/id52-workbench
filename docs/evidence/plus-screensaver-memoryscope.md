@@ -197,7 +197,8 @@ void screensaver_render_msg26(int force) { /* 0xFFF3E23C + 0xFFF20D3D */
 | 菜单项 VA | `0xFFE3363C`（桩 `0xFFEA5AB9`） | `0xFFE2B32C`（桩 `0xFFE7CC6F`） |
 | 文案 | `Scope Mode (VFO/CALL)` / `ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)` | `Scope Mode` / `スコープモード` |
 | 选项表（4 项一致） | `0xFFE32108`：`Center`, `FIX`, `Scroll (Center)`, `Scroll (FIX)` | `0xFFE29E70`：同左 |
-| 设置 ID | `0x0003D794`（`0x3BC4D + 6983`） | `0x0003D71B`（`0x3BBD4 + 6983`） |
+| Scope Mode（[按键验证](memory-scope-127.md)） | `0x0003D792`（基址 + 6981） | `0x0003D719`（基址 + 6981） |
+| Displayed Steps | `0x0003D794`（`0x3BC4D + 6983`） | `0x0003D71B`（`0x3BBD4 + 6983`） |
 | Getter / 槽数 / 零桩 | `0xFFEC3F39` / `0xFFEC3F44`（31 或 41）/ `0xFFEC3F36` | `0xFFEB5825` / `0xFFEB5830` / `0xFFEB5822` |
 
 ### 2. Memory Scope 完整还原 C 代码

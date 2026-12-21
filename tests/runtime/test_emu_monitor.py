@@ -109,7 +109,7 @@ class MonitorTests(unittest.TestCase):
             params = StdioServerParameters(command=sys.executable, args=[
                 "-c", "from emu.ui_server import main; main()", "mcp", "--port", str(self.server.server_port),
             ])
-            async with stdio_client(params) as (reader, writer):
+            async with stdio_client(params, errlog=sys.stderr) as (reader, writer):
                 async with ClientSession(reader, writer) as client:
                     await client.initialize()
                     response = await client.call_tool("set_power", {"external_mv": 13100})

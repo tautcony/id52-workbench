@@ -39,6 +39,13 @@ class Font0InjectionTests(unittest.TestCase):
             chars, [cls.fonts[i] for i in (0, 3, 4)], cls.c4, str(FONT),
             existing_mapping=cls.old_mapping)
 
+    def test_unicode_map_does_not_overwrite_existing_resources(self):
+        occupied = bytearray(self.c4)
+        occupied[self.record["alloc_end"] - 1] = 0
+        with self.assertRaisesRegex(ValueError, "Unicode"):
+            zh.inject(self.chars, [self.fonts[i] for i in (0, 3, 4)], bytes(occupied), str(FONT),
+                      existing_mapping=self.old_mapping)
+
     def test_stroke_weight_matches_stock_kanji(self):
         for index in (0, 3, 4):
             font = self.fonts[index]

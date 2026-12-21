@@ -14,11 +14,20 @@ from _id52 import update as update_check  # noqa: E402
 
 
 class UpdateCheckTests(unittest.TestCase):
+    def test_bank1_marker_tracks_factory_layout(self):
+        for version, offset in [(122, 0x54377), (123, 0x543AB), (125, 0x5444F), (126, 0x5444F), (127, 0x5444F)]:
+            with self.subTest(version=version):
+                c1 = (FIXTURES / str(version) / "component1.bin").read_bytes()
+                self.assertEqual(update_check.bank1_main_offset(c1), offset)
+                with self.assertRaises(ValueError):
+                    update_check.bank1_main_offset(c1 + c1)
+
     def test_bank1_version_changes_only_three_fields(self):
         original_marker = update_check.marker("3.31")
         main_offset = update_check.BANK1_MAIN_MARKER
         resource_offset = update_check.BANK1_RESOURCE_MARKER
-        c1 = bytes(main_offset) + original_marker + b"main tail"
+        c1 = (bytes(main_offset - 17) + update_check.marker("1.00") + b"\0" + original_marker
+              + b"\0" + update_check.marker("1.80") + b"main tail")
         c4 = bytes(resource_offset) + original_marker + b"resource tail"
         images = [c1, b"sub", b"dsp", c4]
         fields = ["4.01", "3.02-E00", "3.61-000", "1.80", "3.31", "1.00", "1.00"]

@@ -35,8 +35,8 @@ class FrameCommitter:
             self.pending = None
             return None
         if running:
-            if self.pending is None:
-                self.started = ticks
+            if self.pending is None or ticks < self.changed or ticks < self.started:
+                self.started = self.changed = ticks
             if frame != self.pending:
                 self.pending = frame
                 self.changed = ticks
@@ -389,6 +389,11 @@ class EmulatorStream:
         if self.run_start is None:
             return
         started, initial = self.run_start
+        if ticks < initial:
+            self.run_start = (self.pacer.reset(ticks), ticks)
+            self.run_elapsed_ns = self.run_ticks = 0
+            self.run_ratio = None
+            return
         self.run_elapsed_ns = time.monotonic_ns() - started
         self.run_ticks = ticks - initial
         if self.run_elapsed_ns >= 1_000_000:

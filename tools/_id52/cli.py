@@ -14,7 +14,7 @@ def _bundle_main(argv: list[str] | None = None) -> int:
 
 COMMAND_GROUPS = {
     "主流程": {
-        "bundle": (_bundle_main, "按需组合安装汉化、屏保、频谱、2048 与原生模块信息页"),
+        "bundle": (_bundle_main, "按需组合安装汉化、屏保、频谱、2048 与应用安装状态页"),
         "build": (build.main, "构建全量中文固件"),
         "runtime": (runtime.main, "从 DAT、ICF 或 EEPROM BIN 创建模拟器运行目录"),
         "unpack": (unpack.main, "提取 ID-50/52 裸组件，ID-52 另生成 ELF"),

@@ -1,7 +1,7 @@
-"""Dynamic offset & instruction-signature resolver for ID-52E firmware (v1.22 / v1.25 / v1.27+).
+"""Dynamic offset & instruction-signature resolver for ID-52E firmware (v1.22 / v1.23 / v1.25 / v1.26 / v1.27).
 
-Replaces hardcoded per-version table addresses, RAM addresses, callee addresses, and RX hook sites
-with signature scanning & structural invariants, asserting uniqueness on every match.
+Resolves per-version table addresses, RAM addresses, callee addresses, and RX hook sites
+via signature scanning and structural invariants, asserting a unique match for each.
 """
 
 from __future__ import annotations
@@ -97,6 +97,9 @@ class FirmwareProfile:
     ram_screen: int
     ram_ss_busy: int
     ram_menu_idx: int
+    ram_single_band: int
+    ram_rx_base: int
+    rx_sq_off: int
     data_159a8: int
     data_24cd4: int
     data_03241: int
@@ -130,6 +133,7 @@ class FirmwareProfile:
     fn_fc84c: int
     fn_9b309: int
     fn_ed30e: int
+    fn_dwell: int
 
     # Screen Saver hooks & displaced operands
     ss_startup: int
@@ -150,6 +154,9 @@ class FirmwareProfile:
     scope_freq: int
     scope_disp1: int
     scope_disp2: int
+    scope_gate: int
+    scope_dwell_call: int
+    scope_dwell_set: int
 
     # 2048 hooks & displaced operand
     g2048_menu_cnt: int
@@ -163,18 +170,19 @@ class FirmwareProfile:
 
 def _find_cstr(c1: bytes | bytearray, text: bytes) -> int:
     hits = [m.start() + 1 for m in re.finditer(re.escape(b"\x00" + text + b"\x00"), c1)]
-    if not hits:
-        raise ValueError(f"C-string not found in component1: {text!r}")
+    return _unique(hits, repr(text))
+
+
+def _unique(hits: list[int], name: str) -> int:
+    if len(hits) != 1:
+        raise ValueError(f"Expected one {name}, got {hits[:5]}")
     return hits[0]
 
 
 def _find_menu_idx_by_ptr(c1: bytes | bytearray, menu_tbl: int, items_off: int) -> int:
     pat = pack(">I", BASE + items_off)
-    for idx in range(256):
-        off = menu_tbl + idx * 12
-        if c1[off + 4 : off + 8] == pat:
-            return idx
-    raise ValueError(f"Menu entry pointing to {items_off:#x} not found in MENU_TBL {menu_tbl:#x}")
+    hits = [idx for idx in range(256) if c1[menu_tbl + idx * 12 + 4 : menu_tbl + idx * 12 + 8] == pat]
+    return _unique(hits, f"menu pointing to {items_off:#x}")
 
 
 def _find_cstr_ptr(c1: bytes | bytearray, text: bytes, *, name: str) -> int:
@@ -229,18 +237,12 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         raise ValueError(f"Expected 1 Display Language record, got {[hex(x) for x in dl_ptrs]}")
     display_lang_off = dl_ptrs[0]
 
-    settings_tbl = -1
-    settings_refs = 0
-    for k in range(250, 100, -1):
-        cand = dim_timer_off - k * 68
-        if cand < 0:
-            continue
-        hits = find_imm32_refs(rx, BASE + cand)
-        if len(hits) >= 30:
-            settings_tbl, settings_refs = cand, len(hits)
-            break
-    if settings_tbl < 0:
-        raise ValueError("Failed to locate SETTINGS_TBL base")
+    def table(candidates, minimum, name):
+        counts = {off: len(find_imm32_refs(rx, BASE + off)) for off in set(candidates) if off >= 0}
+        selected = _unique([off for off, count in counts.items() if count >= minimum], name)
+        return selected, counts[selected]
+
+    settings_tbl, settings_refs = table((dim_timer_off - k * 68 for k in range(101, 251)), 30, "SETTINGS_TBL")
     settings_count = 0
     while True:
         off = settings_tbl + settings_count * 68
@@ -251,31 +253,18 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     # 4. NODE_TBL (32 B records) & SCR_TBL (20 B records)
     ver_str = _find_cstr(comp1, b"Version")
     ver_recs = [m.start() - 0x10 for m in re.finditer(re.escape(pack(">I", BASE + ver_str)), comp1[:0x40000])]
-    node_tbl, node_refs = -1, 0
-    for r in ver_recs:
-        for k in range(1, 280):
-            cand = r - k * 0x20
-            if cand < 0x20000:
-                break
-            hits = find_imm32_refs(rx, BASE + cand)
-            if len(hits) >= 8:
-                node_tbl, node_refs = cand, len(hits)
-                break
-        if node_tbl >= 0:
-            break
-    if node_tbl < 0:
-        raise ValueError("Failed to locate NODE_TBL base")
+    # A second heavily referenced table has the same alignment but no ROM renderer.
+    candidates = (r - k * 32 for r in ver_recs for k in range(1, 280))
+    node_tbl, node_refs = table(
+        (off for off in candidates if off >= 0x20000 and unpack_from(">I", comp1, off)[0] >= BASE),
+        8, "NODE_TBL",
+    )
     node_count = 273
 
-    scr_tbl, scr_refs = -1, 0
-    for m in re.finditer(b"\x00\x01\xff\x00", comp1[0x2F000:0x32000]):
-        cand = 0x2F000 + m.start()
-        hits = find_imm32_refs(rx, BASE + cand)
-        if len(hits) >= 8:
-            scr_tbl, scr_refs = cand, len(hits)
-            break
-    if scr_tbl < 0:
-        raise ValueError("Failed to locate SCR_TBL base")
+    scr_tbl, scr_refs = table(
+        (0x2F000 + m.start() for m in re.finditer(bytes.fromhex("00 01 ff 00"), comp1[0x2F000:0x32000])),
+        8, "SCR_TBL"
+    )
     scr_count = 274
 
     scr_ref0 = find_imm32_refs(rx, BASE + scr_tbl)[0]
@@ -283,13 +272,10 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     empty_str_va = unpack_from(">I", comp1, display_lang_off + 0x30)[0]
 
     # Native list screen entrypoints derived directly from the Information menu screen entry
-    info_page_sid = -1
-    for sid in range(scr_count):
-        if comp1[scr_tbl + sid * 0x14 + 2] == menu_info_idx:
-            info_page_sid = sid
-            break
-    if info_page_sid < 1:
-        raise ValueError(f"Failed to locate Information page sid for menu_info_idx={menu_info_idx}")
+    info_page_sid = _unique(
+        [sid for sid in range(1, scr_count) if comp1[scr_tbl + sid * 0x14 + 2] == menu_info_idx],
+        "Information screen",
+    )
     list_init_fn = unpack_from(">I", comp1, scr_tbl + info_page_sid * 0x14 + 4)[0]
     list_scr_flags = unpack_from(">I", comp1, scr_tbl + info_page_sid * 0x14 + 16)[0]
     list_render_fn = unpack_from(">I", comp1, node_tbl + (info_page_sid - 1) * 0x20)[0]
@@ -313,6 +299,8 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         hi=0x120000,
     )
     ss_startup_op = bytes(rx[ss_startup : ss_startup + 2])
+    if ss_startup_op not in (b"\xfb\x12", b"\xfb\xe2"):
+        raise ValueError(f"Unsupported startup MOV.L opcode {ss_startup_op.hex()}")
     ss_startup_ram = unpack_from("<I", rx, ss_startup + 2)[0]
 
     ss_backlight = find_unique(
@@ -372,6 +360,55 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         hi=scope_disp1 + 0x80,
         offset=8,
     )
+    scope_gate = find_unique(
+        rx,
+        "62 1e df ef 61 0f 27 0a 61 9f 66 8d 28 04 ef ed a8 89 5b 19 61 09 1a",
+        name="scope_gate",
+        lo=0xA0000,
+        hi=0xC0000,
+        offset=16,
+    )
+    scope_dwell_call = find_unique(
+        rx,
+        "59 a1 3d ef b3 05 ?? ?? ?? 71 aa 3d 62 61 47 1c 24 05",
+        name="scope_dwell_call",
+        lo=scope_gate - 0x100,
+        hi=scope_gate,
+        offset=5,
+    )
+    fn_dwell = _read_branch24_target(rx, scope_dwell_call)
+    scope_dwell_set = find_unique(
+        rx,
+        "39 ?? ?? 61 01 58 6e fd 74 f1 02 61 0e c3 a1",
+        name="scope_dwell_set",
+        lo=scope_gate,
+        hi=scope_gate + 0x80,
+        offset=7,
+    )
+    rx_ref = find_unique(
+        rx,
+        "fb 42 ?? ?? 04 00 75 15 18 4b 54 5a 45 ?? 04",
+        name="ram_rx_base",
+        lo=scope_gate - 0x100,
+        hi=scope_gate,
+    )
+    ram_rx_base = unpack_from("<I", rx, rx_ref + 2)[0]
+    sb_ref = find_unique(
+        rx,
+        "fb 12 ?? ?? 04 00 58 12 75 1a 4c",
+        name="ram_single_band",
+        lo=scope_gate - 0x100,
+        hi=scope_gate,
+    )
+    ram_single_band = unpack_from("<I", rx, sb_ref + 2)[0]
+    sq_fn = find_unique(
+        rx,
+        "75 11 18 4b 1e 5a ee ?? ?? 61 0e fc db 11 02",
+        name="rx_sq_off",
+        lo=0xD0000,
+        hi=0x115000,
+    )
+    rx_sq_off = unpack_from("<H", rx, sq_fn + 7)[0]
 
     # 7. Game 2048 hooks
     g2048_menu_cnt = find_unique(
@@ -420,10 +457,16 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     settings_base = unpack_from("<I", rx, fn_98693 + 2)[0]
     fn_89b03 = find_unique(rx, "fb e2 ?? ?? 04 00 f0 e5 02 fb e2 ?? ?? 04 00", name="fn_89b03", lo=0x88000, hi=0x8C000)
     fn_12d808 = find_unique(rx, "fb e2 ?? ?? 03 00 d3 e1 02 66 0e fb", name="fn_12d808", lo=0x12A000, hi=0x130000)
-    fn_12b91b = ss_lcd_draw + (0x12B91B - 0x12B732)
+    fn_12b91b = find_unique(
+        rx, "3f 69 0c 38 ?? ?? 6e 69 75 43 10 fb 22", name="fn_12b91b",
+        lo=ss_lcd_draw, hi=ss_lcd_draw + 0x400,
+    )
     fn_11023d = find_unique(rx, "b8 3d dc 3e 7e a6 ff 2f 15 76 0f 18 01 2b 08 fb", name="fn_11023d", lo=0x10E000, hi=0x112000)
     fn_111cb9 = find_unique(rx, "6e 67 ef 16 ef 27 ef 71 05 ?? ?? 01 61 11 21 30", name="fn_111cb9", lo=0x110800, hi=0x113000)
-    fn_12e1b9 = g2048_menu_ico_hook + 0x57
+    fn_12e1b9 = find_unique(
+        rx, "62 86 62 1a 62 1c 38 ?? ?? 3f 6d 0d 75 11 7c", name="fn_12e1b9",
+        lo=g2048_menu_ico_hook, hi=g2048_menu_ico_hook + 0x100,
+    )
     fn_af503 = find_unique(rx, "fb e2 ?? ?? 03 00 5a e1 62 1b 68 61", name="fn_af503", lo=0xAD000, hi=0xB1000)
     fn_ee3e2 = find_unique(rx, "6c 41 fb 22 ?? ?? 04 00 4b 12 a8 a9 59 11 45 02", name="fn_ee3e2", lo=0xED000, hi=0xF0000)
     fn_ee402 = find_unique(rx, "6c 41 fb 22 ?? ?? 04 00 4b 12 a8 a9 b8 91 02", name="fn_ee402", lo=fn_ee3e2 + 4, hi=fn_ee3e2 + 0x40)
@@ -438,11 +481,17 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     fn_ed1a1 = find_unique(rx, "fb e2 ?? ?? 03 00 fe d1 ee 76 0e c3 09 24 06 5f e1 2e e0 fb 16 ff", name="fn_ed1a1", lo=0xEC000, hi=0xEE500)
     fn_fc84c = find_unique(rx, "ef 1e fb f2 ?? ?? 03 00 75 1e 78 4b", name="fn_fc84c", lo=0xFA000, hi=0xFE000)
     fn_9b309 = find_unique(rx, "38 7b 08 fb e2 ?? ?? 03 00 5a e1 1c", name="fn_9b309", lo=0x9A000, hi=0x9C500)
-    fn_9b300 = fn_9b309 - 9
+    fn_9b300 = find_unique(
+        rx, "38 ?? ?? 39 ?? ?? 38 ?? ?? 38 7b 08 fb e2", name="fn_9b300",
+        lo=fn_9b309 - 0x40, hi=fn_9b309 + 5,
+    )
     fn_b5830 = find_unique(rx, "39 f5 ff 61 01 75 41 1f fd 74 f1 29 02 fb e2", name="fn_b5830", lo=fn_b593c - 0x200, hi=fn_b593c)
     fn_9e8df = find_unique(rx, "6e 6d 58 16 71 00 ec dc 27 ef 3d 75 56 66 59 08", name="fn_9e8df", lo=0x9D800, hi=0x9F000)
     fn_9ec65 = find_unique(rx, "75 51 64 fb e2 16 07 0c 07 20 23 75 51 65 20 2f", name="fn_9ec65", lo=fn_9e8df, hi=fn_9e8df + 0x500)
-    fn_ed30e = fn_ed1a1 + (0xED30E - 0xED1A1)
+    fn_ed30e = find_unique(
+        rx, "7e a6 ef 16 39 ?? ?? 61 01 21 10 5f 61 39 ?? ?? 61 01", name="fn_ed30e",
+        lo=fn_ed1a1, hi=fn_ed1a1 + 0x300,
+    )
 
     # 9. Shared RAM / ROM data pointers
     r47665_pc = find_unique(
@@ -501,7 +550,7 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
     data_03241 = unpack_from("<I", rx, d03241_pc + 2)[0]
     data_1c604 = _find_cstr_ptr(comp1, b"Band Scope", name="data_1c604")
     data_1c608 = data_1c604 + 4
-    # Struct-relative offsets invariant across 1.22 / 1.25 / 1.27
+    # Struct-relative offsets invariant across the five supported versions
     model_ram = ram_menu_idx + (0x4504A - 0x44300)
     ram_screen = settings_base + (0x3D932 - 0x3BBD4)
 
@@ -535,6 +584,9 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         ram_screen=ram_screen,
         ram_ss_busy=ram_ss_busy,
         ram_menu_idx=ram_menu_idx,
+        ram_single_band=ram_single_band,
+        ram_rx_base=ram_rx_base,
+        rx_sq_off=rx_sq_off,
         data_159a8=data_159a8,
         data_24cd4=data_24cd4,
         data_03241=data_03241,
@@ -566,6 +618,7 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         fn_fc84c=fn_fc84c,
         fn_9b309=fn_9b309,
         fn_ed30e=fn_ed30e,
+        fn_dwell=fn_dwell,
         ss_startup=ss_startup,
         ss_startup_op=ss_startup_op,
         ss_startup_ram=ss_startup_ram,
@@ -582,6 +635,9 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         scope_freq=scope_freq,
         scope_disp1=scope_disp1,
         scope_disp2=scope_disp2,
+        scope_gate=scope_gate,
+        scope_dwell_call=scope_dwell_call,
+        scope_dwell_set=scope_dwell_set,
         g2048_menu_cnt=g2048_menu_cnt,
         g2048_menu_rwrap=g2048_menu_rwrap,
         g2048_menu_lwrap=g2048_menu_lwrap,

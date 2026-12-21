@@ -54,12 +54,29 @@ def marker(version: str) -> bytes:
     return ("DX3867 V" + validate_bank1_version(version)).encode("ascii").ljust(16, b" ")
 
 
+def bank1_main_offset(c1: bytes) -> int:
+    # The boot audit table stores Bank 2, Bank 1, Bank 0 in descending order.
+    pattern = re.escape(marker("1.00") + b"\0") + rb"(DX3867 V.{8})" + re.escape(b"\0" + marker("1.80"))
+    hits = [m.start(1) for m in re.finditer(pattern, c1, re.DOTALL)]
+    if len(hits) != 1:
+        raise ValueError(f"Expected one Bank 1 boot audit marker, got {hits}")
+    return hits[0]
+
+
+def main_bank_marker(c1: bytes, bank: int = 1) -> bytes:
+    offset = bank1_main_offset(c1) + (1 - bank) * 17
+    return c1[offset:offset + 16]
+
+
 def with_bank1_version(images: list[bytes], fields: list[str],
                        version: str = BANK1_UPDATE_VERSION) -> tuple[list[bytes], list[str]]:
     target = validate_bank1_version(version)
     version_marker = marker(target)
     c1, c2, c3, c4 = images
-    c1 = c1[:BANK1_MAIN_MARKER] + version_marker + c1[BANK1_MAIN_MARKER + 16:]
+    offset = bank1_main_offset(c1)
+    if c1[offset:offset + 16] != marker(fields[BANK1_FIELD]):
+        raise ValueError("Bank 1 boot marker disagrees with DAT header")
+    c1 = c1[:offset] + version_marker + c1[offset + 16:]
     c4 = c4[:BANK1_RESOURCE_MARKER] + version_marker + c4[BANK1_RESOURCE_MARKER + 16:]
     updated_fields = list(fields)
     updated_fields[BANK1_FIELD] = target
@@ -122,7 +139,7 @@ def describe(dat_path: Path, stock_images: dict[str, bytes], raw: bytes | None =
         "bank0_payload_changed": c4[:0x1FFF0] != base_c4[:0x1FFF0],
         "bank1_payload_changed": c4[0x20000:0xEFFFF0] != base_c4[0x20000:0xEFFFF0],
         "bank1_payload_diff_bytes": sum(a != b for a, b in zip(c4[0x20000:0xEFFFF0], base_c4[0x20000:0xEFFFF0])),
-        "c1_bank1_expected": c1[0x5444F:0x5445F].decode("ascii", "replace"),
+        "c1_bank1_expected": main_bank_marker(c1).decode("ascii", "replace"),
         "c4_bank1_marker": c4[0xEFFFF0:0xF00000].decode("ascii", "replace"),
         "boot_block_changed": c1[0x1FE000:] != base_c1[0x1FE000:],
         "sub_unchanged": imgs["component2.bin"] == stock_images["component2.bin"],
@@ -229,10 +246,10 @@ def main(argv: list[str] | None = None) -> int:
     install_sectors = changed_sectors(stock_state[3], simulated_installed[3], 0x20000, 0xF00000)
     candidate_sectors = changed_sectors(stock_state[3], candidate_images[3], 0x20000, 0xF00000)
     rollback_sectors = changed_sectors(simulated_installed[3], recovered_state[3], 0x20000, 0xF00000)
-    install_boot_audit = (simulated_installed[0][0x5444F:0x5445F] == simulated_installed[3][0xEFFFF0:0xF00000]
-                          and simulated_installed[0][0x54460:0x54470] == simulated_installed[3][0x1FFF0:0x20000])
-    recovery_boot_audit = (recovered_state[0][0x5444F:0x5445F] == recovered_state[3][0xEFFFF0:0xF00000]
-                           and recovered_state[0][0x54460:0x54470] == recovered_state[3][0x1FFF0:0x20000])
+    install_boot_audit = (main_bank_marker(simulated_installed[0]) == simulated_installed[3][0xEFFFF0:0xF00000]
+                          and main_bank_marker(simulated_installed[0], 0) == simulated_installed[3][0x1FFF0:0x20000])
+    recovery_boot_audit = (main_bank_marker(recovered_state[0]) == recovered_state[3][0xEFFFF0:0xF00000]
+                           and main_bank_marker(recovered_state[0], 0) == recovered_state[3][0x1FFF0:0x20000])
     report = {
         "scope": "static offline model; no hardware update/recovery observed",
         "factory": {"versions": stock_meta["header_versions"], "sha256": stock_meta["input_sha256"]},
@@ -245,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
         },
         "in_memory_candidate": {
             "field5": fixed_fields[BANK1_FIELD],
-            "comp1_audit_marker": candidate_images[0][BANK1_MAIN_MARKER:BANK1_MAIN_MARKER + 16].decode("ascii"),
+            "comp1_audit_marker": main_bank_marker(candidate_images[0]).decode("ascii"),
             "component4_marker": candidate_images[3][0xEFFFF0:0xF00000].decode("ascii"),
             "codec_roundtrip_exact": all(roundtrip[f"component{i}.bin"] == candidate_images[i - 1]
                                           for i in range(1, 5)),
@@ -253,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             "new_comp4_feedback": roundtrip_meta["components"][3]["autokey_feedback"],
             "install_selects_bank1": install_selects_bank1,
             "install_state_equals_candidate": simulated_installed == candidate_images,
-            "install_boot_bank1_markers_match": simulated_installed[0][0x5444F:0x5445F] == simulated_installed[3][0xEFFFF0:0xF00000],
+            "install_boot_bank1_markers_match": main_bank_marker(simulated_installed[0]) == simulated_installed[3][0xEFFFF0:0xF00000],
             "install_bank1_sectors_written": len(install_sectors),
             "install_bank1_sector_indices": install_sectors,
             "install_bank1_sectors_match_candidate": install_sectors == candidate_sectors,
@@ -267,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
             "installed_state_component_hashes": [hashlib.sha256(x).hexdigest() for x in simulated_installed],
             "recovery_restores_all_four_components": recovered_state == stock_state,
             "rollback_floor_passes": stock_state[0][0x24:0x2C] >= simulated_installed[0][9:17],
-            "recovery_boot_bank1_markers_match": recovered_state[0][0x5444F:0x5445F] == recovered_state[3][0xEFFFF0:0xF00000],
+            "recovery_boot_bank1_markers_match": main_bank_marker(recovered_state[0]) == recovered_state[3][0xEFFFF0:0xF00000],
             "rollback_bank1_sectors_written": len(rollback_sectors),
             "rollback_bank1_sector_indices": rollback_sectors,
             "recovery_static_boot_audit_passes": recovery_boot_audit,

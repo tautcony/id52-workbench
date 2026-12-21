@@ -1,16 +1,64 @@
 # 1.27 Memory Scope 模拟器实验
 
-构建器从原厂 `52E127.dat` 生成同时包含 [Screen Saver](screensaver-127.md) 和 Memory Scope 的独立 DAT。只读 `52PLUSE113.dat` 提供屏保素材及四段 RX 例程。两份输入均核对 SHA-256。原厂 component2、3、4 的压缩块保持不变。仅在模拟器验证。
+## PLUS 1.13 与 1.27 五模块包对照
 
-## 复现
-
-首次运行按仓库指南准备夹具。以下命令从仓库根目录执行。
+从仓库根目录运行，首次运行先按仓库指南准备夹具。
 
 ```sh
-uv run --locked python -m tools.analysis.memory_scope
-uv run --locked python -m unittest tests.test_memory_scope
-uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out build/probes/127/hub-usage-v2
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --plus --extended --out build/probes/plus113/scope-final
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 127 --dat build/probes/127/hub-usage-v2/id52-bundle.dat --extended --out build/probes/127/scope-final
+uv run --locked python -m unittest tests.core.test_memory_scope tests.peripherals.test_rf
 ```
+
+PLUS 读取原厂 `52PLUSE113.dat`、配套 Sub-CPU 和 `52P_USA_240527.icf`。1.27 使用 `52_JPN_250909.icf`，界面为英文。两边使用相同模拟 RF 输入，启动 6500 ticks 后从快照分组测试，短按 100 ticks。主频段接收入口分别为 `0xFFF19989` 和 `0xFFF009AB`。各输出目录的 `sweeps.json` 记录槽号与频率的去重集合、采样 tick、标志低三位和 LCD 局部哈希。集合相同不能证明扫描时序相同。
+
+- 7 个菜单窗口的裁剪图哈希相同。VFO 的 QUICK 有 Band Scope，MR 有 Memory Scope，均可选 Single Sweep 和 Continuous Sweep。扫描中从 SCOPE 按 QUICK 可见 Scope OFF、Single Sweep、Stop Sweeping，VFO 和 CALL 还提供 Scope Mode。
+- 11 组扫频记录相同。VFO 以 5 kHz 步进覆盖 145.935 至 146.085 MHz。MR 的 146.010 和 440.000 MHz 位于槽 15、16，DIAL +1 后移至 14、15。单次和连续均命中两频点，再观察 2000 ticks 只有连续模式继续命中。Stop 和 OFF 均无后续命中，前者保留显示使能位。
+- 通过 SET → Scope 选择 FIX，再将 Displayed Steps 从 ±15 改为 ±20。41 槽下两信道由 20、21 移至 19、20。两端当前配置的 Scope Mode 编辑器可选 Center、FIX、Scroll (FIX)，静态字符串表中的 Scroll (Center) 未在该配置中出现。
+
+### 中文 QUICK 菜单复核
+
+1.27 五模块包使用上述 EEPROM，启动 6500 ticks 后将界面和系统语言切到中文（实验中将 `0x3D684` 和 `0x3D683` 置 1）。先确认橙框所在频段的模式，另一频段可以同时显示 VFO。按 MENU、DOWN、ENT 打开频谱，橙框选中频谱时按 QUICK。
+
+| 主频段与状态 | 可见选项 |
+|---|---|
+| MR 扫描中 | 关闭频谱、单次扫描、停止扫描 |
+| MR 选择停止扫描，再按 QUICK | 关闭频谱、单次扫描、连续扫描 |
+| VFO 或 CALL 扫描中 | 关闭频谱、频谱模式、单次扫描、停止扫描 |
+
+VFO 进入“频谱模式”可选居中、固定、滚动（固定）。按 PLUS 手册第 15-2 页，Memory Scope 只使用居中模式。上面的 FIX 实验先设置 VFO/CALL 模式，再切到 MR，41 槽来自 Displayed Steps。安装汉化时，普通 QUICK 的“记忆频谱”和 SET 中的“频谱模式(VFO/CALL)”使用打包时的中文字库映射。
+
+### 柱状显示与静噪门控核实
+
+对 LCD 的 x=18…314、y=144…181 统计 RGB(57,109,148) 蓝色像素，并比较位置掩码。将上面两条频谱命令的 `--extended` 换成 `--squelch-ticks 0`，输出目录末段改成 `scope-zero-cli`，可复现仅当前进程生效的 31 槽对照。
+
+早期版本仅移植了频率与调制切换，未同步 PLUS 采样状态机中的三处差异，导致旧模型 60 ticks 静噪延迟下 MR 柱高偏多：
+
+1. **MR 静噪门控**（PLUS `0xFFEC51F4..0xFFEC5213` → 1.27 接入点 `0xFFEB69EF`）：两端均先读取 ARSSI（PLUS `1136[0x42068 + rx_band*0x18]`，1.27 `1132[0x41B18 + rx_band*0x18]`）并换算为 `0..8` 档柱高；随后 PLUS 检查当前频段是否处于 Memory Scope 支持模式（模式 0/2），若处于 MR/DR 且对应接收通道的静噪开启标志（PLUS `1128[0x42068 + rx_band*0x18]`，1.27 `1124[0x41B18 + rx_band*0x18]`）为 `0`，则同时将柱高与原始 RSSI 清零。VFO/CALL（模式 1）不经过该门控。其中单频段模式（PLUS `0x4BD6E`、1.27 `0x4BDFC` 非零）时 `rx_band = band ^ 1`，双频段时 `rx_band = band`。
+2. **驻留时间查表**（PLUS `0xFFEC518A..0xFFEC519E` → `0xFFEBF68F`，1.27 接入点 `0xFFEB698C` → `0xFFE6F6CB`）：PLUS 在计算驻留时长时将“单频段或 Memory Scope”合并为同一快档判据；1.27 原函数 `0xFFE6F6CB` 返回值表完全一致（`0x0B / 0x33 / 0x1A / 0x10 / 0x07`），传入 `R2 = single_mode | is_memscope` 后与 PLUS 等价。
+3. **下一槽驻留档位**（PLUS `0xFFEC5254..0xFFEC526E` → 1.27 接入点 `0xFFEB6A38`）：PLUS 在慢速分支写 `2`（32 ticks），否则在 Memory Scope 写 `1`（22 ticks）、VFO/CALL 写 `0`（13 ticks）；原版 1.27 仅在慢速分支写 `2`、其余写 `0`。
+
+补齐上述三处逻辑后，以旧模型延迟 60 ticks 与 0 ticks 下所有画面的蓝色像素数与 `blue_sha256` 均与 PLUS 1.13 完全一致（含 41 槽 `fix` / `fix_dial` 均为 `0`）：
+
+| 画面 | PLUS 旧模型 60 ticks | 1.27 修正前（60 ticks） | 1.27 修正后（60 ticks） | 延迟 0 时两边相同 |
+|---|---:|---:|---:|---:|
+| VFO | 912 | 912 | 912 | 912 |
+| MR | 0 | 288 | 0 | 288 |
+| DIAL +1 | 0 | 288 | 0 | 288 |
+| 单次 | 72 | 264 | 72 | 264 |
+| 连续 | 0 | 288 | 0 | 288 |
+| 41 槽 FIX / DIAL +1 | 0 / 0 | 192 / 168 | 0 / 0 | — |
+
+旧模型 60 ticks 下单次扫描出现 72 像素的原因也已确认：按 ENT 前设备已静置在 MR 00-00（146.010 MHz），`ANOISE` 静噪已开启，首槽 15 未触发重新调谐故通过门控；槽 16（440.000 MHz）触发重新调谐并关闭静噪 60 ticks，连续扫描折返后两槽均触发重新调谐，因而柱高为 0。模拟器默认延迟仍未经 PLUS 实机标定，且本对照尚未覆盖 DR 列表或真实射频信号。
+
+### 板级 RF 注入与单频段瀑布图
+
+上面的 `--extended` 命令还会恢复启动快照，长按 MAIN 1300 ticks 切至单频段，按 M_CALL 进入 MR，注入 146.010 MHz、带宽 4 kHz、强度 100 的单个信号。MENU、DOWN、ENT 后再运行 2200 ticks，保存 `single_band_mr.png`，清空注入后 1200 ticks 保存 `single_band_clear.png`。另加 `--squelch-ticks 60` 可复现旧行为，使用不同输出目录。
+
+1.27 单频段 A 守候，B 轮扫。60 ticks 时 S 表有读数，但频谱没有蓝柱。把[板级静噪延迟](../hardware/subcpu.md)缩短到 5 ticks 后，单频段与双频段中心蓝柱均从 0 增至 192 像素（单频段取 y=144…189）。清空信号后均归零，单频段瀑布图仍保留历史点。四信号对照中 PLUS 和 1.27 的 VFO、MR、旋钮、单次和连续分别为 912、288、288、264、288 像素。
+
+## 早期双模块实验记录
 
 产物及截图位于 `build/probes/127/memory-scope/`。探针从 `memory-scope.dat` 回读启动，使用 `52_JPN_250909.icf` 生成的 EEPROM，6500 ticks 后保存快照。各组恢复同一起点，按键持续 100 ticks。用 `0xFFF009AB` 的 R1 记录固件交给接收路径的频率，R8 为 band，`byte[0x40118 + 76*band + 2]` 为槽号。探针不改信道数据。
 

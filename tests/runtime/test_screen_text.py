@@ -3,10 +3,12 @@
 import unittest
 from struct import pack_into
 
+from emu.core import nor
 from emu.hardware.board.mono_lcd import MONO_WIDTH
 from emu.runtime.display_text import _GLYPH_LOOP
 from emu.runtime.screen_layout import classify
 from emu.runtime.session import EmuSession
+from emu.utils import glyph_map
 from tests.runtime.test_snapshot import _make_rom
 
 _WHITE = b"\xff\xff"
@@ -154,6 +156,69 @@ class ScreenTextTests(unittest.TestCase):
 
     def view(self):
         return self.session.state_dict()["devices"]["screen"]
+
+    def test_private_glyphs_follow_embedded_map_not_fixed_codes(self):
+        from tools._id52 import dat, text
+        from tools.analysis.paths import FIXTURES
+
+        fixture = FIXTURES / "127"
+        if not (fixture / "component4.bin").is_file():
+            self.skipTest("Font fixture required")
+        rom = (fixture / "component1.bin").read_bytes()
+        flash = (fixture / "component4.bin").read_bytes()
+        font = dat.read_fonts(rom, flash)[0]
+        slots = {"级": 0xE32B, "请": 0xE428, "钟": 0xE43D}
+        mem = self.session.mem
+        mem.ext_flash = bytearray(flash)
+        mem.nor = nor.ParallelNor(mem.ext_flash)
+        for mapping in (slots, dict(zip(slots, reversed(list(slots.values()))))):
+            patched, info = text.inject(list(slots), [font], flash, "assets/fonts/NotoSansSC-Regular.otf",
+                                        existing_mapping=mapping)
+            metadata = info["unicode_map"]
+            self.assertEqual(metadata["offset"] % 4, 0)
+            self.assertEqual(metadata["offset"] + metadata["size"], info["alloc_end"])
+            self.assertEqual(len(patched), len(flash))
+            mem.nor.commit(0, patched)
+            for line in ("固件升级", "主CPU固件", "正在写入，", "请等待2分钟。"):
+                raw = b"".join(mapping[c].to_bytes(2, "big") if c in mapping else c.encode("cp932")
+                               for c in line)
+                self.draw(5, 3, raw)
+                self.assertEqual(self.view()["title"], line)
+            self.draw(5, 3, "ファームアップ".encode("cp932"))
+            self.assertEqual(self.view()["title"], "ファームアップ")
+
+    def test_map_discovery_is_bank_local_and_snapshot_safe(self):
+        mem = self.session.mem
+        mem.ext_flash = bytearray(nor.END * 2)
+        mem.nor = nor.ParallelNor(mem.ext_flash)
+        for bank, label in enumerate(("新", "𠀀")):
+            mem.nor.commit(bank * nor.END + 73, glyph_map.encode({label: 0xE123}))
+        for bank, expected in [(0, "新"), (1, "𠀀"), (0, "新")]:
+            mem.nor_page = bank
+            self.draw(5, 3, bytes.fromhex("e123"))
+            self.assertEqual(self.view()["title"], expected)
+        mem.ext_flash[73:73 + 22] = glyph_map.encode({"改": 0xE123})
+        self.session.display_text.restore([])
+        self.draw(5, 3, bytes.fromhex("e123"))
+        self.assertEqual(self.view()["title"], "改")
+
+    def test_update_dialog_hides_file_list_and_cursor(self):
+        fb = _make_st7796s_frame()
+        _fill_rect(fb, 0, 39, 320, 40, _GRAY)
+        _fill_rect(fb, 0, 201, 320, 238, _BLUE)
+        _fill_rect(fb, 10, 61, 310, 218, _BLACK)
+        _fill_rect(fb, 12, 63, 308, 216, _WHITE)
+        for x, y, t in [(5, 3, b"Update"), (289, 19, b"1/1"), (5, 42, b"52E123"),
+                        (5, 82, b"52E125"), (5, 202, b"ID52-BUN"), (19, 70, b"CPU"),
+                        (19, 106, b"Writing"), (19, 142, b"Wait")]:
+            self.draw(x, y, t)
+            _fill_rect(fb, x + 1, y + 3, x + 5, y + 9, _BLACK)
+        self.set_frame(fb)
+        view = self.view()
+        self.assertEqual((view["kind"], view["title"], view["page"]), ("dialog", "Update", 1))
+        self.assertEqual(view["lines"], ["CPU", "Writing", "Wait"])
+        self.assertEqual(view["items"], [])
+        self.assertIsNone(view["cursor"])
 
     def test_universal_list_cursor_and_snapshot(self):
         fb = _make_st7796s_frame()
