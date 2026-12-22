@@ -122,6 +122,7 @@ class ModuleSpec:
     summary: str
     installer: Callable[["BundleContext"], None]
     required: bool = False
+    default_selected: bool = True
 
 
 @dataclass
@@ -542,10 +543,6 @@ def get_module_registry() -> dict[str, ModuleSpec]:
 
     specs = [
         ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn),
-        ModuleSpec("screensaver", 1, 10, (), "PLUS 屏幕保护", screensaver.install_bundle),
-        ModuleSpec("mem_scope", 2, 20, (), "PLUS 存储频道频谱", memory_scope.install_bundle),
-        ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
-        ModuleSpec("sd_dump", 5, 40, (), "全存储空间转储至 TF 卡", storage_dump.install_bundle),
         ModuleSpec(
             "app_info",
             4,
@@ -554,6 +551,26 @@ def get_module_registry() -> dict[str, ModuleSpec]:
             "应用安装状态页（SET->Others->Information->App Hub）",
             app_info.install_bundle,
             required=True,
+        ),
+        ModuleSpec("sd_dump", 5, 40, (), "全存储空间转储至 TF 卡", storage_dump.install_bundle),
+        ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
+        ModuleSpec(
+            "screensaver",
+            1,
+            10,
+            (),
+            "PLUS 屏幕保护",
+            screensaver.install_bundle,
+            default_selected=False,
+        ),
+        ModuleSpec(
+            "mem_scope",
+            2,
+            20,
+            (),
+            "PLUS 存储频道频谱",
+            memory_scope.install_bundle,
+            default_selected=False,
         ),
     ]
     return {s.name: s for s in specs}
@@ -910,6 +927,8 @@ def main(argv: list[str] | None = None) -> int:
             initial_sel = with_list
         elif skip_list:
             initial_sel = [k for k in registry if k not in set(skip_list)]
+        elif args.all:
+            initial_sel = list(registry)
         choice = bundle_tui.run_bundle_tui(
             registry,
             default_out=args.out,

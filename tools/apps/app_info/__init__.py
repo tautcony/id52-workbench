@@ -15,11 +15,11 @@ LABEL_SIZE = 32
 
 MODULE_LABELS = [
     ("zh_cn", "ZH-CN"),
-    ("screensaver", "Saver"),
-    ("mem_scope", "Scope"),
-    ("game_2048", "2048"),
     ("app_info", "AppInfo"),
     ("sd_dump", "Dump"),
+    ("game_2048", "2048"),
+    ("screensaver", "Saver"),
+    ("mem_scope", "Scope"),
 ]
 
 
@@ -49,10 +49,7 @@ def pool_rows(ctx: hub.BundleContext) -> list[tuple[str, str]]:
 
 
 def module_rows(ctx: hub.BundleContext, slug: str, version: int) -> list[tuple[str, str]]:
-    rows: list[tuple[str, str]] = []
-    if slug == "sd_dump":
-        rows.append(("Start Dump", ""))
-    rows.append(("Version", " " + _fmt_ver(version)))
+    rows: list[tuple[str, str]] = [("Version", " " + _fmt_ver(version))]
     for region, label in (("comp1", "Flash"), ("comp4", "NOR"), ("ram", "RAM")):
         size = sum(end - start for r, start, end, owner in ctx.allocations if owner == slug and r == region)
         rows.append((label, f": {size:,} B"))
@@ -93,7 +90,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         tail = suffix.encode("ascii")
         return original + tail, localized + tail
 
-    def screen(name, items, *, status=None):
+    def screen(name, items, *, suffix="", status=None):
         sid = ctx.next_screen_id
         menu = ctx.next_menu_id
         if sid >= p.scr_count + hub.EXTRA_SCREEN_SLOTS or menu > 185:
@@ -102,7 +99,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
             raise ValueError(f"Menu slot {menu} is occupied")
         ctx.next_screen_id += 1
         ctx.next_menu_id += 1
-        screens.append((sid, menu, *pair(name, status=status), items))
+        screens.append((sid, menu, *pair(name, suffix, status=status), items))
         return 1, sid
 
     def setting(name, suffix="", *, status=None):
@@ -115,19 +112,21 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
     root = []
     entry = screen("App Hub", root)
-    usage = []
-    root.append(screen("Pool Usage", usage))
-    root.append(setting("Modules", f": {count}"))
+    if "sd_dump" in versions:
+        root.append(setting("Start Dump"))
+        if ctx.storage_dump_sid_patch_off is not None:
+            pack_into(">H", ctx.comp1, ctx.storage_dump_sid_patch_off, entry[1])
+    modules_menu = []
+    root.append(screen("Modules", modules_menu, suffix=f": {count}"))
     details = {}
     for slug, name in MODULE_LABELS:
         if slug in versions:
             details[slug] = []
-            item = screen(name, details[slug], status="ON")
-            if slug == "sd_dump" and ctx.storage_dump_sid_patch_off is not None:
-                pack_into(">H", ctx.comp1, ctx.storage_dump_sid_patch_off, item[1])
-            root.append(item)
+            modules_menu.append(screen(name, details[slug], status="ON"))
         else:
-            root.append(setting(name, status="OFF"))
+            modules_menu.append(setting(name, status="OFF"))
+    usage = []
+    root.append(screen("Pool Usage", usage))
     root.append(setting("Bank1", f": {bank}"))
     about = []
     root.append(screen("About", about))
@@ -143,7 +142,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         len(module_rows(ctx, slug, versions[slug])) for slug in details
     ) + len(about_items)
     row_count = len(labels) + deferred_rows
-    menu_bytes = 3 * (len(original) + 1 + len(root) + deferred_rows)
+    menu_bytes = 3 * (len(original) + 1 + len(root) + len(modules_menu) + deferred_rows)
     size = 12 + 2 * LABEL_SIZE * (len(screens) + row_count) + menu_bytes
     data_off = ctx.alloc_data(size, "app_info", align=16)
     data_va = BASE + data_off

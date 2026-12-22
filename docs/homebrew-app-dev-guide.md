@@ -209,7 +209,7 @@ struct EepromAppSlot {           // 16 bytes（或 32 bytes）
 
 ### 5.1 推荐主流程：统一 App Hub 底包重放（Rebuild-from-Base）
 
-**强烈建议将「纯净原厂 `52E127.dat` + `tools/apps/app_hub.py` 模块清单重放」作为唯一正式发布流程**，而不是在已经打过补丁的 `.dat` 上反复打二进制差分。统一安装入口已接入 `python3 tools/id52.py bundle`，内置依赖排序、防重叠记账、CRC32 生成、Bank 1 版本号自动递增（`3.31 -> 3.31.01`），并自带原生菜单状态页 `app_info`（`SET -> Others -> Information -> App Hub`）：
+**强烈建议将「纯净原厂 `52E127.dat` + `tools/apps/app_hub.py` 模块清单重放」作为唯一正式发布流程**，而不是在已经打过补丁的 `.dat` 上反复打二进制差分。统一安装入口已接入 `python3 tools/id52.py bundle`，内置依赖排序、防重叠记账、CRC32 生成、Bank 1 版本号按内容自动哈希（如 `3.31 -> 3.31.4b5`），并自带原生菜单状态页 `app_info`（`SET -> Others -> Information -> App Hub`）：
 
 ```bash
 # 查看全部可选模块与依赖关系

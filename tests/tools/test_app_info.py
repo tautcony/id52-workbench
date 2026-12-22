@@ -1,11 +1,15 @@
 """Read back the native menus from the patched component, including their displayed sizes."""
 
 import unittest
+from pathlib import Path
 from struct import unpack_from
+from unittest.mock import patch
 
-from tools._id52 import text
+from emu.core.cpu import RxCpu
+from emu.core.memory import MemoryBus
+from tools._id52 import dat, text
 from tools.analysis.paths import FIXTURES
-from tools.apps import app_hub as hub, app_info, game_2048, screensaver
+from tools.apps import app_hub as hub, app_info, bundle_tui, game_2048, screensaver, storage_dump
 
 
 class AppInfoTests(unittest.TestCase):
@@ -33,18 +37,33 @@ class AppInfoTests(unittest.TestCase):
             result.append(self.rom[addr:self.rom.index(0, addr)].decode("ascii"))
         return result
 
+    def label(self, item):
+        kind, idx = item
+        if kind == 1:
+            addr = unpack_from(">I", self.rom, self.ctx.node_tbl_off + (idx - 1) * 32 + 12)[0] - hub.BASE
+        else:
+            addr = unpack_from(">I", self.rom, screensaver.TABLE + idx * 68 + 44)[0] - hub.BASE
+        return self.rom[addr:self.rom.index(0, addr)].decode("ascii")
+
     def test_only_app_info_includes_its_own_menu_and_relocated_tables(self):
         root = self.build(123, None, direct_installers=[app_info.install_bundle])
-        self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 2, 2, 1])
-        usage = self.labels(root[0])
+        # Root: Modules: 1/6 (1), Pool Usage (1), Bank1 (2), About (1)
+        self.assertEqual([kind for kind, _ in root], [1, 1, 2, 1])
+        mods = self.items(root[0][1])
+        self.assertEqual([kind for kind, _ in mods], [2, 1, 2, 2, 2, 2])
+        self.assertEqual(
+            [self.label(item) for item in mods],
+            ["ZH-CN: OFF", "AppInfo: ON", "Dump: OFF", "2048: OFF", "Saver: OFF", "Scope: OFF"],
+        )
+        usage = self.labels(root[1])
         self.assertEqual(usage[1], "Code: 0")
         self.assertEqual(usage[2], f"Data: {self.ctx.data_cursor - hub.DATA_POOL_START:,}")
         self.assertEqual(usage[8], f"Data: {hub.DATA_POOL_END - self.ctx.data_cursor:,}")
         self.assertEqual(usage[9], "NOR: 1,310,704")
         allocated = self.ctx.data_cursor - (self.ctx.descriptors[-1].code_start - hub.BASE)
-        self.assertEqual(self.labels(root[6])[1:], [f"Flash: {allocated:,} B", "NOR: 0 B", "RAM: 0 B"])
+        self.assertEqual(self.labels(mods[1])[1:], [f"Flash: {allocated:,} B", "NOR: 0 B", "RAM: 0 B"])
         self.assertEqual(
-            self.labels(root[9]),
+            self.labels(root[3]),
             [
                 "Author: TautCony",
                 "Host: github.com",
@@ -56,20 +75,28 @@ class AppInfoTests(unittest.TestCase):
 
     def test_fixed_and_aligned_allocations(self):
         root = self.build(127, ["screensaver", "mem_scope", "game_2048", "app_info"])
-        self.assertEqual(self.labels(root[4])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
-        self.assertEqual(self.labels(root[5])[1:], ["Flash: 2,048 B", "NOR: 188,416 B", "RAM: 36 B"])
-        usage = self.labels(root[0])
+        mods = self.items(root[0][1])
+        self.assertEqual(self.labels(mods[5])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
+        self.assertEqual(self.labels(mods[3])[1:], ["Flash: 2,048 B", "NOR: 188,416 B", "RAM: 36 B"])
+        usage = self.labels(root[1])
         self.assertEqual(usage[3:6], ["NOR: 245,760", "State RAM: 36", "Fixed RAM: 512"])
         self.assertEqual(usage[9:], ["NOR: 1,064,944", "State RAM: 2,012", "Fixed RAM: 0"])
 
     def test_sd_dump_menu_and_allocations(self):
         root = self.build(127, ["sd_dump", "app_info"])
-        self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 1, 2, 1])
-        self.assertEqual(self.labels(root[7])[0], "Start Dump")
-        self.assertEqual(self.labels(root[7])[2:], ["Flash: 5,600 B", "NOR: 0 B", "RAM: 36 B"])
-        usage = self.labels(root[0])
+        # Root: Start Dump (2), Modules: 2/6 (1), Pool Usage (1), Bank1 (2), About (1)
+        self.assertEqual([kind for kind, _ in root], [2, 1, 1, 2, 1])
+        self.assertEqual(self.label(root[0]), "Start Dump")
+        self.assertEqual(
+            unpack_from(">H", self.rom, self.ctx.storage_dump_sid_patch_off)[0],
+            self.ctx.profile.scr_count,
+        )
+        mods = self.items(root[1][1])
+        self.assertEqual([kind for kind, _ in mods], [2, 1, 1, 2, 2, 2])
+        self.assertEqual(self.labels(mods[2])[1:], ["Flash: 6,976 B", "NOR: 0 B", "RAM: 40 B"])
+        usage = self.labels(root[2])
         self.assertEqual(usage[3], "NOR: 0")
-        self.assertEqual(usage[4], "State RAM: 36")
+        self.assertEqual(usage[4], "State RAM: 40")
 
     def test_resolve_modules_requires_app_info_and_at_least_one_optional(self):
         installers = hub.resolve_modules(["screensaver"])
@@ -80,6 +107,251 @@ class AppInfoTests(unittest.TestCase):
             hub.resolve_modules(["app_info"])
         with self.assertRaisesRegex(ValueError, "At least one optional module"):
             hub.resolve_modules(["all"], skip=["zh_cn", "screensaver", "mem_scope", "game_2048", "sd_dump"])
+
+    def test_bundle_tui_order_and_default_selection(self):
+        registry = hub.get_module_registry()
+        self.assertEqual(
+            list(registry),
+            ["zh_cn", "app_info", "sd_dump", "game_2048", "screensaver", "mem_scope"],
+        )
+        with (
+            patch.object(bundle_tui.curses, "wrapper", side_effect=bundle_tui.curses.error),
+            patch("builtins.input", side_effect=["", ""]),
+        ):
+            choice = bundle_tui.run_bundle_tui(
+                registry,
+                default_out=Path("out.dat"),
+                default_base=Path("52E127.dat"),
+                plain=True,
+            )
+        self.assertIsNotNone(choice)
+        assert choice is not None
+        self.assertEqual(choice.modules, ["zh_cn", "app_info", "sd_dump", "game_2048"])
+
+    def test_sd_dump_draw_osis_formats_16_bytes(self):
+        root = FIXTURES / "127"
+        stock_c1 = (root / "component1.bin").read_bytes()
+        ctx = hub.BundleContext(bytearray(stock_c1), bytearray((root / "component4.bin").read_bytes()))
+        rx = bytearray(dat.word_swap(stock_c1))
+        data_va = hub.BASE + hub.DATA_POOL_START
+        data_blob, sym = storage_dump._build_data_blob(data_va)
+        info = storage_dump.install(
+            rx,
+            code_off=hub.CODE_POOL_START,
+            data_va=data_va,
+            sym=sym,
+            ram_base=hub.RAM_STATE_START,
+            profile=ctx.profile,
+        )
+        patched_c1 = bytearray(dat.word_swap(rx))
+        patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + len(data_blob)] = data_blob
+
+        osis_bytes = bytes.fromhex("0123456789abcdeffedcba98ffffffff")
+
+        for spcc_byte, show_osis, expected in (
+            (
+                0x1E,
+                0,
+                [
+                    ("SPCC: 1E  RD WR SE ID", 0xD4, storage_dump.COL_YELLOW, storage_dump.COL_BG),
+                    ("OSIS: ** ** ** ** ** ** ** **", 0xE8, storage_dump.COL_MUTED, storage_dump.COL_BG),
+                    ("      [MENU] SHOW/HIDE OSIS", 0xFC, storage_dump.COL_MUTED, storage_dump.COL_BG),
+                ],
+            ),
+            (
+                0xFF,
+                1,
+                [
+                    ("SPCC: FF  UNLOCKED", 0xD4, storage_dump.COL_GREEN, storage_dump.COL_BG),
+                    ("OSIS: 01 23 45 67 89 AB CD EF", 0xE8, storage_dump.COL_CYAN, storage_dump.COL_BG),
+                    ("      FE DC BA 98 FF FF FF FF", 0xFC, storage_dump.COL_CYAN, storage_dump.COL_BG),
+                ],
+            ),
+        ):
+            with self.subTest(spcc=hex(spcc_byte), show_osis=show_osis):
+                class OsisMemoryBus(MemoryBus):
+                    def read_u8(self, addr: int) -> int:
+                        if addr == storage_dump.SPCC_ADDR:
+                            return spcc_byte
+                        if storage_dump.OSIS_ADDR <= addr < storage_dump.OSIS_ADDR + 16:
+                            return osis_bytes[addr - storage_dump.OSIS_ADDR]
+                        return super().read_u8(addr)
+
+                mem = OsisMemoryBus(bytes(patched_c1), b"")
+                mem.write_u8(hub.RAM_STATE_START + 37, show_osis)
+                cpu = RxCpu(mem)
+                ret_addr = 0xFFE00004
+                cpu.r[0] = 0x7F000
+                cpu.r[6], cpu.r[7], cpu.r[8], cpu.r[9] = 0x1111, 0x2222, 0x3333, 0x4444
+                cpu.r[0] -= 4
+                mem.write_u32(cpu.r[0], ret_addr)
+                cpu.pc = hub.BASE + info["osis_pc"]
+
+                text_va = hub.BASE + info["text_pc"]
+                drawn: list[tuple[str, int, int, int]] = []
+                for _ in range(3000):
+                    if cpu.pc == text_va:
+                        ptr = cpu.r[1]
+                        chars = bytearray()
+                        while (b := mem.read_u8(ptr)) != 0:
+                            chars.append(b)
+                            ptr += 1
+                        drawn.append((chars.decode("ascii"), cpu.r[2], cpu.r[3], cpu.r[4]))
+                        cpu.pc = mem.read_u32(cpu.r[0])
+                        cpu.r[0] += 4
+                        continue
+                    if cpu.pc == ret_addr:
+                        break
+                    cpu.step()
+
+                self.assertEqual(cpu.pc, ret_addr)
+                self.assertEqual(cpu.r[0], 0x7F000)
+                self.assertEqual((cpu.r[6], cpu.r[7], cpu.r[8], cpu.r[9]), (0x1111, 0x2222, 0x3333, 0x4444))
+                self.assertEqual(drawn, expected)
+
+    def test_sd_dump_build_diag_probes_nor_spi_and_df_blank(self):
+        root = FIXTURES / "127"
+        stock_c1 = (root / "component1.bin").read_bytes()
+        ctx = hub.BundleContext(bytearray(stock_c1), bytearray((root / "component4.bin").read_bytes()))
+        rx = bytearray(dat.word_swap(stock_c1))
+        data_va = hub.BASE + hub.DATA_POOL_START
+        data_blob, sym = storage_dump._build_data_blob(data_va)
+        info = storage_dump.install(
+            rx,
+            code_off=hub.CODE_POOL_START,
+            data_va=data_va,
+            sym=sym,
+            ram_base=hub.RAM_STATE_START,
+            profile=ctx.profile,
+        )
+        patched_c1 = bytearray(dat.word_swap(rx))
+        patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + len(data_blob)] = data_blob
+
+        nonblank_blocks = {0, 7, 1023}
+
+        class DiagMemoryBus(MemoryBus):
+            def __init__(self, rom_bytes: bytes):
+                super().__init__(rom_bytes, b"")
+                self.pg4 = 0
+                self.nor_autoselect = False
+                self.nor_seq: list[tuple[int, int]] = []
+                self.spi_rx = [0x1C, 0x30, 0x13]
+                self.spi_idx = 0
+                self.fentryr = 0
+                self.fsaddr = 0
+                self.fbcstat = 0
+
+            def write_u8(self, addr: int, val: int) -> None:
+                bval = val & 0xFF
+                if addr == storage_dump.REG_PORTG_PODR:
+                    self.pg4 = (bval >> 4) & 1
+                elif addr == storage_dump.FACI_CMD_AREA:
+                    if bval == 0xD0:
+                        blk = (self.fsaddr - 0x00100000) >> 6
+                        self.fbcstat = 1 if blk in nonblank_blocks else 0
+                elif addr == storage_dump.REG_SCIFA10_SCR + 2:
+                    if bval == 0x9F:
+                        self.spi_idx = 0
+                super().write_u8(addr, bval)
+
+            def write_u16(self, addr: int, val: int) -> None:
+                wval = val & 0xFFFF
+                if storage_dump.NOR_BASE <= addr < storage_dump.NOR_BASE + 0x1000:
+                    off = addr - storage_dump.NOR_BASE
+                    if wval == 0x00F0:
+                        self.nor_autoselect = False
+                        self.nor_seq.clear()
+                    else:
+                        self.nor_seq.append((off, wval))
+                        if self.nor_seq[-3:] == [(0xAAA, 0xAA), (0x554, 0x55), (0xAAA, 0x90)]:
+                            self.nor_autoselect = True
+                    return
+                if addr == storage_dump.FACI_BASE + 0x74:
+                    self.fentryr = wval & 0xFF
+                    return
+                super().write_u16(addr, wval)
+
+            def write_u32(self, addr: int, val: int) -> None:
+                if addr == storage_dump.FACI_BASE + 0x20:
+                    self.fsaddr = val
+                    return
+                super().write_u32(addr, val)
+
+            def read_u8(self, addr: int) -> int:
+                if storage_dump.SPCC_ADDR <= addr < storage_dump.SPCC_ADDR + 4:
+                    return (0x1E, 0xFF, 0xFF, 0xFF)[addr - storage_dump.SPCC_ADDR]
+                if addr == storage_dump.REG_SCIFA10_SCR + 6:
+                    b = self.spi_rx[self.spi_idx] if self.spi_idx < len(self.spi_rx) else 0xFF
+                    self.spi_idx += 1
+                    return b
+                if addr == storage_dump.FACI_BASE:
+                    return 0
+                if addr == storage_dump.FACI_BASE + 0xC4:
+                    return self.fbcstat
+                if storage_dump.FCU_FW_SRC <= addr < storage_dump.FCU_FW_SRC + 0x1000:
+                    return 0xA5
+                return super().read_u8(addr)
+
+            def read_u16(self, addr: int) -> int:
+                if self.nor_autoselect and storage_dump.NOR_BASE <= addr < storage_dump.NOR_BASE + 0x40:
+                    table = (
+                        {0x00: 0x0001, 0x02: 0x227E, 0x1C: 0x2223, 0x1E: 0x2201}
+                        if self.pg4
+                        else {0x00: 0x0001, 0x02: 0x227E, 0x1C: 0x2222, 0x1E: 0x2201}
+                    )
+                    return table.get(addr - storage_dump.NOR_BASE, 0xFFFF)
+                if addr == storage_dump.REG_SCIFA10_SCR + 4:
+                    return 0x0042  # TEND | RDF ready
+                if addr == storage_dump.FACI_BASE + 0x74:
+                    return self.fentryr
+                return super().read_u16(addr)
+
+            def read_u32(self, addr: int) -> int:
+                if addr == storage_dump.SPCC_ADDR:
+                    return 0x1EFFFFFF
+                if addr == storage_dump.FACI_BASE + 0x70:
+                    return 0x00008000  # FSTATR.FRDY = 1
+                return super().read_u32(addr)
+
+        mem = DiagMemoryBus(bytes(patched_c1))
+        cpu = RxCpu(mem)
+        ret_addr = 0xFFE00004
+        cpu.r[0] = 0x7F000
+        cpu.r[0] -= 4
+        mem.write_u32(cpu.r[0], ret_addr)
+        cpu.pc = hub.BASE + info["diag_pc"]
+
+        stub_fns = {
+            hub.BASE + ctx.profile.fn_spi_init,
+            hub.BASE + ctx.profile.fn_spi_reset,
+            hub.BASE + ctx.profile.fn_spi_pin_a,
+            hub.BASE + ctx.profile.fn_spi_pin_b,
+        }
+        for _ in range(250000):
+            if cpu.pc in stub_fns:
+                cpu.pc = mem.read_u32(cpu.r[0])
+                cpu.r[0] += 4
+                continue
+            if cpu.pc == ret_addr:
+                break
+            cpu.step()
+
+        self.assertEqual(cpu.pc, ret_addr)
+        self.assertEqual(cpu.r[0], 0x7F000)
+        self.assertEqual(mem.pg4, 0)
+        self.assertFalse(mem.nor_autoselect)
+        self.assertEqual(mem.fentryr, 0)
+
+        diag = bytes(mem.read_u8(storage_dump.COPY_BUF + i) for i in range(storage_dump.DIAG_SIZE))
+        self.assertEqual(diag[0:8], b"ID52DIAG")
+        self.assertEqual(unpack_from(">II", diag, 8), (storage_dump.APP_VER, 0x1EFFFFFF))
+        self.assertEqual(unpack_from(">4H", diag, 0x10), (0x0001, 0x227E, 0x2222, 0x2201))
+        self.assertEqual(unpack_from(">4H", diag, 0x18), (0x0001, 0x227E, 0x2223, 0x2201))
+        self.assertEqual(diag[0x20:0x24], bytes([0x1C, 0x30, 0x13, 0x00]))
+        self.assertEqual(unpack_from(">II", diag, 0x24), (0, 3))
+        bitmap = diag[0x40:0xC0]
+        set_bits = {i for i in range(1024) if (bitmap[i >> 3] >> (i & 7)) & 1}
+        self.assertEqual(set_bits, nonblank_blocks)
 
     def test_plugin_languages_with_and_without_chinese(self):
         def read(slot):
@@ -94,8 +366,8 @@ class AppInfoTests(unittest.TestCase):
                 title = self.ctx.node_tbl_off + (self.ctx.profile.scr_count - 1) * 32
                 self.assertEqual(read(title + 12), "App Hub")
                 self.assertEqual(read(title + 24), "扩展模块" if chinese else "App Hub")
-                count = screensaver.TABLE + root[1][1] * 68
-                self.assertEqual(read(count + 56), "已装模块: 5/6" if chinese else "Modules: 4/6")
+                count = self.ctx.node_tbl_off + (root[0][1] - 1) * 32
+                self.assertEqual(read(count + 24), "已装模块: 5/6" if chinese else "Modules: 4/6")
                 item = screensaver.TABLE + self.ctx.profile.settings_count * 68
                 self.assertEqual(read(item + 44), "Screen Saver")
                 self.assertEqual(read(item + 56), "屏幕保护" if chinese else "Screen Saver")

@@ -156,7 +156,7 @@ def _progress_bar(used: int, total: int, *, width: int = 22, color: bool = False
 
 
 def render_modules_table(registry: dict[str, ModuleSpec], *, color: bool = False) -> str:
-    specs = sorted(registry.values(), key=lambda s: s.priority)
+    specs = list(registry.values())
     headers = ["ID", "模块", "类型", "依赖", "说明"]
     rows = [
         [
@@ -310,7 +310,7 @@ def _apply_toggle(
 
 
 def _read_base_bank1(path_str: str) -> tuple[str | None, str | None]:
-    """Read Bank 1 version from an ID-52 DAT header and compute its next auto version."""
+    """Read Bank 1 version from an ID-52 DAT header and build its auto-hash preview."""
     from tools._id52 import dat as id52_dat
     from tools._id52 import update as update_tool
 
@@ -325,11 +325,17 @@ def _read_base_bank1(path_str: str) -> tuple[str | None, str | None]:
             return None, None
     except (OSError, UnicodeDecodeError):
         return None, None
+    match = update_tool.BANK1_NUMERIC_RE.fullmatch(cur)
+    if not match:
+        return cur, None
+    base = match.group(1)
+    avail = 8 - len(base) - 1
+    if avail >= 2:
+        return cur, f"{base}.{'x' * avail}"
     try:
-        nxt = update_tool.next_bank1_version(cur)
+        return cur, update_tool.next_bank1_version(cur)
     except ValueError:
-        nxt = None
-    return cur, nxt
+        return cur, None
 
 
 def _prompt_line(stdscr: curses.window, row: int, label: str, initial: str) -> str | None:
@@ -365,7 +371,7 @@ def _curses_selector(
     default_selected: set[str],
     default_bank1: str | None,
 ) -> TuiSelection | None:
-    specs = sorted(registry.values(), key=lambda s: s.priority)
+    specs = list(registry.values())
     required_names = {s.name for s in specs if s.required}
     optional_names = {s.name for s in specs if not s.required}
     selected = set(default_selected) | required_names
@@ -444,11 +450,11 @@ def _curses_selector(
         if bank1_ver:
             ver_disp = f"{bank1_ver} (底包 {base_bank1_cur})" if base_bank1_cur else bank1_ver
         elif base_bank1_cur and base_bank1_next:
-            ver_disp = f"自动递增 (当前 {base_bank1_cur} -> {base_bank1_next})"
+            ver_disp = f"自动哈希 (当前 {base_bank1_cur} -> {base_bank1_next})"
         elif base_bank1_cur:
-            ver_disp = f"当前 {base_bank1_cur} (无法自动递增，请手动指定)"
+            ver_disp = f"当前 {base_bank1_cur} (无法自动生成，请手动指定)"
         else:
-            ver_disp = "自动递增"
+            ver_disp = "自动哈希"
         opt_count = len(selected & optional_names)
         sel_summary = f"{len(selected)}/{len(specs)} (可选 {opt_count}/{len(optional_names)}，必装 {len(required_names)})"
         safe_add(y, 1, f"已选模块 : {sel_summary}", c_on if opt_count else c_warn)
@@ -506,14 +512,14 @@ def _curses_selector(
                 if base_bank1_cur
                 else "Bank 1 版本（输入 auto 恢复自动）"
             )
-            val = _prompt_line(stdscr, max_y - 1, prompt_lbl, bank1_ver or base_bank1_next or "auto")
+            val = _prompt_line(stdscr, max_y - 1, prompt_lbl, bank1_ver or "auto")
             if val is not None:
                 if val.lower() == "auto":
                     bank1_ver = ""
                     status = (
-                        f"Bank 1 版本已恢复自动递增 ({base_bank1_cur} -> {base_bank1_next})"
+                        f"Bank 1 版本已恢复自动哈希 ({base_bank1_cur} -> {base_bank1_next})"
                         if base_bank1_cur and base_bank1_next
-                        else "Bank 1 版本已恢复自动递增"
+                        else "Bank 1 版本已恢复自动哈希"
                     )
                 else:
                     try:
@@ -545,7 +551,7 @@ def _fallback_prompt(
 ) -> TuiSelection | None:
     """Simple numbered interactive prompt if curses is unavailable."""
     print(render_modules_table(registry, color=color))
-    specs = sorted(registry.values(), key=lambda s: s.priority)
+    specs = list(registry.values())
     required_names = {s.name for s in specs if s.required}
     optional_names = {s.name for s in specs if not s.required}
     default_ids = ",".join(str(s.app_id) for s in specs if s.name in default_selected and not s.required)
@@ -589,7 +595,11 @@ def run_bundle_tui(
     plain: bool = False,
 ) -> TuiSelection | None:
     """Launch interactive curses module selector, falling back to plain prompt if needed."""
-    sel = set(default_selected) if default_selected is not None else set(registry)
+    sel = (
+        set(default_selected)
+        if default_selected is not None
+        else {k for k, s in registry.items() if s.default_selected or s.required}
+    )
     try:
         return curses.wrapper(
             _curses_selector,
