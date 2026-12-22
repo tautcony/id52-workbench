@@ -203,9 +203,12 @@ class FirmwareProfile:
     # Storage & GRP_FS synchronous file APIs (for storage_dump)
     fn_fs_wait: int
     fn_fs_open: int
+    fn_fs_open_submit: int
     fn_fs_close: int
     fn_fs_write: int
+    fn_fs_write_submit: int
     fn_fs_mkdir_submit: int
+    ram_sd_state: int
     fn_eeprom_read: int
     fn_spi_init: int
     fn_spi_reset: int
@@ -811,6 +814,8 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=0x120000,
         hi=0x150000,
     )
+    fn_fs_open_submit = _read_branch24_target(rx, fn_fs_open + 10)
+    fn_fs_write_submit = _read_branch24_target(rx, fn_fs_write + 10)
     fn_fs_mkdir_submit = find_unique(
         rx,
         "71 00 cc 66 04 f8 06 01 a0 0c a0 81",
@@ -818,6 +823,14 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=0x160000,
         hi=0x190000,
     )
+    sd_state_pc = find_unique(
+        rx,
+        "fb e2 ?? ?? 04 00 58 ee 60 3e 5b ee 61 1e 25 05 38 f0 00",
+        name="ram_sd_state",
+        lo=0x78000,
+        hi=0x90000,
+    )
+    ram_sd_state = unpack_from("<I", rx, sd_state_pc + 2)[0]
     fn_eeprom_read = find_unique(
         rx,
         "61 03 6e 6b 20 65 ef 36 ef 27 ef 18",
@@ -970,9 +983,12 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         g2048_key_ram=g2048_key_ram,
         fn_fs_wait=fn_fs_wait,
         fn_fs_open=fn_fs_open,
+        fn_fs_open_submit=fn_fs_open_submit,
         fn_fs_close=fn_fs_close,
         fn_fs_write=fn_fs_write,
+        fn_fs_write_submit=fn_fs_write_submit,
         fn_fs_mkdir_submit=fn_fs_mkdir_submit,
+        ram_sd_state=ram_sd_state,
         fn_eeprom_read=fn_eeprom_read,
         fn_spi_init=fn_spi_init,
         fn_spi_reset=fn_spi_reset,
