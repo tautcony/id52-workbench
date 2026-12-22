@@ -81,7 +81,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
     translations = ctx.app_labels.get("app_info", {})
 
-    def pair(name, suffix="", *, status=None):
+    def pair(name: str, suffix: str = "", *, status: str | None = None) -> tuple[bytes, bytes]:
         original = name.encode("ascii")
         localized = translations.get(original, original)
         if status:

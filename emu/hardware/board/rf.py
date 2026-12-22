@@ -78,7 +78,7 @@ class RadioEnvironment:
                 self.pll = Id50Pll(self.gpio, self._tune)
             else:
                 self.pll.reset()
-        elif self.supported and self._subcpu is not subcpu:
+        elif self.supported and subcpu is not None and self._subcpu is not subcpu:
             subcpu.watch_tx_range(SUBCPU_PLL_OFFSET, SUBCPU_PLL_LENGTH, self._on_pll_regs)
             self._subcpu = subcpu
         self.refresh()

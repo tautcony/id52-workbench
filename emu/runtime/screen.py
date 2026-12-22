@@ -1,5 +1,7 @@
 """Universal semantic screen state from LCD layout and optional text capture."""
 
+from typing import Any
+
 from emu.runtime.display_text import join_row
 from emu.runtime.screen_layout import classify, dialog_bounds
 
@@ -14,7 +16,7 @@ def screen_state(session, frame=None):
     """
     visible = session.display_visible()
     source = "off" if not visible else ("layout+text" if session.display_text.active else "layout")
-    result = dict(
+    result: dict[str, Any] = dict(
         kind="unknown" if visible else "off",
         visible=visible,
         source=source,
@@ -46,11 +48,12 @@ def screen_state(session, frame=None):
         rows = {y: parts if y in (3, 19) else [(x, t) for x, t in parts if left <= x < right]
                 for y, parts in rows.items() if top <= y <= bottom or y in (3, 19)}
 
+    items: list[dict[str, str | None]] = []
     if result["kind"] == "grid":
         if labels is not None:
-            result["items"] = [dict(label=t or None) for t in labels]
+            items = [{"label": t or None} for t in labels]
         elif item_count:
-            result["items"] = [dict(label=None) for _ in range(item_count)]
+            items = [{"label": None} for _ in range(item_count)]
         rows = {y: parts for y, parts in rows.items() if y <= 19}
 
     if result["kind"] in ("main", "popup"):
@@ -58,12 +61,12 @@ def screen_state(session, frame=None):
         for i in range(6):
             parts = rows.pop(22 + 40 * i, [])
             if popup and parts:
-                while i >= len(result["items"]):
-                    result["items"].append(dict(label=None))
-                result["items"][i]["label"] = join_row(parts)
+                while i >= len(items):
+                    items.append({"label": None})
+                items[i]["label"] = join_row(parts)
         if popup:
-            while len(result["items"]) < item_count:
-                result["items"].append(dict(label=None))
+            while len(items) < item_count:
+                items.append({"label": None})
             rows = {y: parts for y, parts in rows.items() if y < 19 or y > 261}
     else:
         title = rows.pop(3, [])
@@ -81,15 +84,16 @@ def screen_state(session, frame=None):
         for i in range(6):
             parts = rows.pop(42 + i * 40, [])
             if parts:
-                while i >= len(result["items"]):
-                    result["items"].append(dict(label=None))
-                result["items"][i]["label"] = join_row(parts)
-        while len(result["items"]) < item_count:
-            result["items"].append(dict(label=None))
+                while i >= len(items):
+                    items.append({"label": None})
+                items[i]["label"] = join_row(parts)
+        while len(items) < item_count:
+            items.append({"label": None})
 
+    result["items"] = items
     cursor = result["cursor"]
-    if cursor and 1 <= cursor <= len(result["items"]):
-        result["selected"] = result["items"][cursor - 1]
+    if cursor and 1 <= cursor <= len(items):
+        result["selected"] = items[cursor - 1]
 
     if result["title"] == "GPS POSITION":
         compass = []

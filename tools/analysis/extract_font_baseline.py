@@ -269,6 +269,7 @@ def render_samples(c1: bytes, c4: bytes, out_dir: Path, dat_name: str) -> list[s
         h, w = g["height"], g["advance"]
         img = Image.new("L", (w, h), 255)
         px = img.load()
+        assert px is not None
         for y, row in enumerate(rows):
             for x, v in enumerate(row):
                 # 固件点阵极性：v=0 为黑墨，v=maxv 为白底/透明
@@ -345,7 +346,7 @@ def render_samples(c1: bytes, c4: bytes, out_dir: Path, dat_name: str) -> list[s
             draw.rectangle([x0, y0, x0 + cell_w - 2, y0 + cell_h - 2], outline=(224, 229, 236))
             gx = x0 + (cell_w - 2 - w * scale) // 2
             gy = y0 + cell_pad + top * scale
-            canvas.paste(gimg.resize((w * scale, h * scale), Image.NEAREST).convert("RGB"), (gx, gy))
+            canvas.paste(gimg.resize((w * scale, h * scale), Image.Resampling.NEAREST).convert("RGB"), (gx, gy))
             lbl = f"{code:02X}" if code < 0x100 else f"{code:04X}"
             draw.text((x0 + 4, y0 + cell_h - label_h - 2), lbl, fill=(95, 108, 125), font=ui_small)
         return canvas

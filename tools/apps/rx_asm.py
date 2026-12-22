@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from struct import pack, pack_into
+from typing import TypeGuard
 
 BASE = 0xFFE00000
 
@@ -132,17 +134,17 @@ def predec(reg: Reg) -> PreDec:
     return PreDec(_reg(reg))
 
 
-def _is_imm(val: object) -> bool:
+def _is_imm(val: object) -> TypeGuard[int]:
     return isinstance(val, int) and not isinstance(val, (bool, Reg, CReg))
 
 
-def _reg(val: Reg) -> Reg:
+def _reg(val: object) -> Reg:
     if not isinstance(val, Reg):
         raise TypeError(f"Expected RX Reg (R0..R15), got {val!r}")
     return val
 
 
-def _creg(val: CReg) -> CReg:
+def _creg(val: object) -> CReg:
     if not isinstance(val, CReg):
         raise TypeError(f"Expected RX CReg (e.g. PSW), got {val!r}")
     return val
@@ -794,7 +796,7 @@ class RxAsm:
         self,
         profile,
         next_pc: int | None,
-        *clear_state: str | bytes | bytearray | object,
+        *clear_state: str | bytes | bytearray | Callable[[], None],
     ) -> None:
         self.hook(profile.ss_startup)
         # MOV.L #imm,R1 leaves R14 live for the following MOV.B R6,[R14].
@@ -810,8 +812,10 @@ class RxAsm:
             self.popm(R14, R15)
         if next_pc is None:
             self.emit(profile.ss_startup_op + pack("<I", profile.ss_startup_ram))
-            next_pc = profile.ss_startup + 6
-        self.bra_a(next_pc)
+            target_pc = int(profile.ss_startup) + 6
+        else:
+            target_pc = next_pc
+        self.bra_a(target_pc)
 
     def disasm(self, start: int, end: int | None = None) -> list[str]:
         """Disassemble ``[start, end)`` from ``self.image`` using ``RxDisassembler``."""

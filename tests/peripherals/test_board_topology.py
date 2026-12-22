@@ -43,6 +43,7 @@ class BoardTopologyTests(unittest.TestCase):
                 gpio._write_byte(0x20 + PORTA, 12)
                 s.load_snapshot(saved)
         gpio._write_byte(0x20 + PORTA, 12)
+        assert s.rf.pll is not None
         self.assertEqual(s.rf.pll.regs[0][-1], 0x8A21)
 
     def test_shared_gps_sci2_and_snapshot(self):

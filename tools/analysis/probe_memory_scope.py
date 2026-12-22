@@ -18,7 +18,7 @@ from emu.utils.icf import load_eeprom_file
 from tools._id52.dat import pack, unpack, word_swap
 from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES, PROBES
 from tools.apps.fw_resolve import BASE, resolve_profile
-from tools.apps.memory_scope import FREQ, OUT, SCOPE, SLOTS, STATE
+from tools.apps.memory_scope import FREQ, OUT, SCOPE, SLOTS, STATE, STRIDE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
 
 
@@ -104,6 +104,7 @@ def run(args):
         raise ValueError("The PLUS observation points require stock 52PLUSE113.dat")
     parts, _ = unpack(raw)
     rom, sub, dsp, flash = [d for _, d in parts]
+    profile = None
     if args.plus:
         # Match the physical RX reset vector and the Sub-CPU version reported to the firmware.
         sub_path = captures / "component2.bin"
@@ -157,6 +158,7 @@ def run(args):
             bottom = 190 if name.startswith("single_band_") else 182
             scope = rgb.crop((18, 144, 315, bottom))
             pixels = scope.load()
+            assert pixels is not None
             mask = bytes(pixels[x, y] == (57, 109, 148) for y in range(scope.height) for x in range(scope.width))
             frame.update(blue_pixels=sum(mask), blue_sha256=sha256(mask).hexdigest())
         report["frames"][name] = frame
@@ -178,9 +180,11 @@ def run(args):
         report["sweeps"][name] = sorted(set(hits))
 
     # Capture each sample on both sides of the gate, before the LCD consumes it.
-    gate_in, gate_out = (0xFFEC51F4, 0xFFEC5213) if args.plus else (
-        BASE + profile.scope_gate, BASE + profile.scope_gate + 4
-    )
+    if args.plus:
+        gate_in, gate_out = 0xFFEC51F4, 0xFFEC5213
+    else:
+        assert profile is not None
+        gate_in, gate_out = BASE + profile.scope_gate, BASE + profile.scope_gate + 4
     samples = []
     bar = 10 if args.plus else 13
 
@@ -192,6 +196,7 @@ def run(args):
             sq = 0x42068 + receiver * 24 + 1128
             sweeping = mem.read_u8(base + 46)
         else:
+            assert profile is not None
             receiver = band ^ int(bool(mem.read_u8(profile.ram_single_band)))
             base = profile.ram_rx_base + receiver * 0x30
             sq = profile.ram_rx_base + receiver * 24 + profile.rx_sq_off
@@ -336,7 +341,11 @@ def run(args):
         press("DOWN")
         press("ENT", 1000)
         sample("fix_selected")
-        mode = 0x3D792 if args.plus else profile.settings_base + 6981
+        if args.plus:
+            mode = 0x3D792
+        else:
+            assert profile is not None
+            mode = profile.settings_base + 6981
         assert s.mem.read_u8(mode) == 1
         # Displayed Steps is independent of Scope Mode. Choose +/-20 in the next editor.
         press("DOWN")
@@ -367,12 +376,11 @@ def run(args):
                 # VFO Scope Mode = FIX must be forced to Center in MR (no green FIX marker line).
                 with Image.open(captures / "fix.png") as fix_img:
                     fix_rgb = fix_img.convert("RGB")
-                fix_px = fix_rgb.crop((18, 140, 315, 190)).load()
+                fix_raw = fix_rgb.crop((18, 140, 315, 190)).tobytes()
                 green_marker = sum(
                     1
-                    for y in range(50)
-                    for x in range(297)
-                    if fix_px[x, y][1] > 140 and fix_px[x, y][0] < 60 and fix_px[x, y][2] < 60
+                    for i in range(0, len(fix_raw), 3)
+                    if fix_raw[i + 1] > 140 and fix_raw[i] < 60 and fix_raw[i + 2] < 60
                 )
                 report["fix_mr_green_marker_pixels"] = green_marker
                 assert green_marker == 0, f"Spurious green FIX marker in MR scope: {green_marker}"

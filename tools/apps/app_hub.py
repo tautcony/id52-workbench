@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, pack_into, unpack_from
+from typing import Any
 
 from tools._id52 import build as zh_build
 from tools._id52 import dat
@@ -708,7 +709,7 @@ def resolve_modules(
         raise ValueError(f"Cannot skip required module(s): {', '.join(sorted(skipped_required))}")
 
     implicit_all = names is None or "all" in names
-    explicit_req = set() if implicit_all else set(names)
+    explicit_req = set() if implicit_all or names is None else set(names)
     unknown_req = explicit_req - set(registry)
     if unknown_req:
         raise ValueError(f"Unknown module(s) {sorted(unknown_req)}; available: {', '.join(registry)}")
@@ -765,7 +766,7 @@ def build_bundle_dat(
     bank1_version: str | None = None,
     quiet: bool = False,
     capture_logs: bool = False,
-) -> dict[str, int | str | list[str]]:
+) -> dict[str, Any]:
     """Rebuild a unified multi-app ID-52E .dat from a supported stock DAT (comp1 + comp4)."""
     raw = base_dat.read_bytes()
     actual_sha = sha256(raw).hexdigest()
@@ -926,7 +927,7 @@ def _build_pool_stats(
 def print_inspect(
     dat_path: Path,
     *,
-    build_stats: dict[str, int | str | list[str]] | None = None,
+    build_stats: dict[str, Any] | None = None,
     plain: bool = False,
 ) -> None:
     raw = dat_path.read_bytes()

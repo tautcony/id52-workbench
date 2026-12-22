@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import struct
 import unittest
+from typing import Any
 
 from emu.hardware.board.rf import SUBCPU_PLL_OFFSET, RadioEnvironment, Signal
 from emu.hardware.board.subcpu import SubCpuDevice, encode_frame
@@ -37,14 +38,15 @@ class RadioEnvironmentTest(unittest.TestCase):
         sig = Signal(frequency_hz=146_010_000, bandwidth_hz=12_500, strength=55)
         self.assertTrue(sig.enabled)
 
-        for bad in (
+        bad_cases: tuple[dict[str, Any], ...] = (
             dict(frequency_hz=0, bandwidth_hz=1000, strength=10),
             dict(frequency_hz=146_010_000, bandwidth_hz=0, strength=10),
             dict(frequency_hz=146_010_000, bandwidth_hz=1000, strength=-1),
             dict(frequency_hz=146_010_000, bandwidth_hz=1000, strength=101),
             dict(frequency_hz=146_010_000, bandwidth_hz=1000, strength=10, enabled=1),
             dict(frequency_hz=True, bandwidth_hz=1000, strength=10),
-        ):
+        )
+        for bad in bad_cases:
             with self.assertRaises(ValueError):
                 Signal(**bad)
 
@@ -103,6 +105,7 @@ class RadioEnvironmentTest(unittest.TestCase):
 
         # Preserve the selected crystal and uncommitted F2 registers across restore.
         pll = session.rf.pll
+        assert pll is not None
         gpio._write_byte(PORTC, 0x60)
         gpio._write_byte(PORT7, 0x14)
         for bit in reversed(range(24)):

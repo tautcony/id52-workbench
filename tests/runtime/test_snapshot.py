@@ -54,6 +54,7 @@ class SnapshotTests(unittest.TestCase):
         session.handle_action(dict(type="accessory", preset="none"))
         session.audio.clear_mic_samples()
         session.load_snapshot(saved)
+        assert session.subcpu is not None
         self.assertTrue(session.subcpu.mic_ptt_pressed)
         self.assertEqual(list(session.audio._rx_samples), [(123, -456)])
         self.assertEqual(list(session.audio._dsp_samples), [789])
@@ -79,12 +80,14 @@ class SnapshotTests(unittest.TestCase):
         session.load_snapshot(legacy.getvalue())
         self.assertFalse(session.usb.vbus_connected)
         self.assertFalse(session.codec.initialized)
+        assert session.subcpu is not None
         self.assertFalse(session.subcpu.mic_ptt_pressed)
         self.assertEqual(session.accessory.preset, "none")
         self.assertEqual(session.audio.rx_pending_frames, 0)
 
     def test_rf_mid_sweep(self):
         session = self._new_session()
+        assert session.subcpu is not None
         session.rf.configure([dict(frequency_hz=146010000, bandwidth_hz=4000, strength=100)])
         for hz in (145995000, 146000000, 146005000, 146010000):
             session.ticks += 25
