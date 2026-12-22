@@ -56,6 +56,17 @@ def _assemble(fn) -> tuple[bytes, list[str]]:
 
 
 class TestRxAsm(unittest.TestCase):
+    def test_xor_immediate_gnu_rx_encodings(self):
+        for value, expected in [
+            (1, "fd 74 d1 01"),
+            (256, "fd 78 d1 00 01"),
+            (65536, "fd 7c d1 00 00 01"),
+            (0xEDB88320, "fd 70 d1 20 83 b8 ed"),
+        ]:
+            with self.subTest(value=value):
+                raw, _ = _assemble(lambda c: c.xor(value, R1))
+                self.assertEqual(raw, bytes.fromhex(expected))
+
     def test_mov_and_movu_encodings(self) -> None:
         raw, insns = _assemble(
             lambda c: (

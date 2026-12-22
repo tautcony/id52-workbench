@@ -19,6 +19,16 @@ def _word_swap(insn_bytes: bytes) -> bytes:
 
 
 class TestRxCoreOps(unittest.TestCase):
+    def test_reject_invalid_short_tst_xor(self):
+        for sub in (0xC1, 0xD1):
+            with self.subTest(sub=sub):
+                mem = MemoryBus(_word_swap(bytes([0x74, sub, 0x20, 0x83, 0xB8, 0xED])))
+                cpu = RxCpu(mem, HookManager())
+                cpu.pc = mem.ROM_BASE
+                self.assertTrue(RxDisassembler(mem).disasm(cpu.pc)[0].startswith(".byte"))
+                with self.assertRaises(RxTrap):
+                    cpu.step()
+
     def test_fc_mul_div_registers(self):
         for op, lhs, rhs, low, high, overflow in [
             (0x1B, -7, 3, -21, -1, True),

@@ -100,3 +100,32 @@ compared: 22461, reference missing (data/desync): 8825, mismatches: 0
 - `component1.bin` 之外的 ROM 区域、以及运行时自修改的代码不在比对范围内。
 - 浮点指令只按模拟器已实现的子集比对，FPSW 语义未验证。
 - 线性扫描遇到数据表会失步，`reference missing` 的 8825 个地址就是这类情况，需要时按地址单独解码。
+
+## SD Apps 文件列表按 ENT 后卡死（Loader 1.0.0）
+
+以 52E127.dat 仅选 sd_loader（自动带 app_info）为例。文件列表读取版本号时不执行完整 CRC。
+按 ENT 后，load_app 在调用 on_enter 前先校验头部。CRC 初值为 0xFFFFFFFF，
+首字节为 0x49（I），异或后低字节为 0xB6，第二次位循环就要执行多项式 XOR。
+因此所有正常包都会走到这条指令。此时仍在 ST_LOAD_APP，ST_RUNNING 的退出组合键还未生效。
+
+GNU binutils 2.43.1 的 RX 汇编器将 `xor #0xedb88320,r1` 编成
+`fd 70 d1 20 83 b8 ed`。旧 RxAsm 输出 `74 d1 20 83 b8 ed`，GNU objdump
+将开头两字节判为 unknown。旧 CPU 与 rxdis 同时接受了错误编码。Loader 1.0.1
+修正了固件里的指令，ABI v1 和卡上包格式不变。只更换 .APP 无法修复旧 Loader。
+
+```sh
+uv run --locked python -m unittest tests.tools.apps.test_rx_asm.TestRxAsm.test_xor_immediate_gnu_rx_encodings tests.emu.core.test_cpu_decode.TestRxCoreOps.test_reject_invalid_short_tst_xor tests.tools.apps.test_sd_loader.SdLoaderTests.test_crc32_update_matches_zlib
+uv run --locked python -m tools.apps.app_hub --with sd_loader --base 52E127.dat --out build/probes/127/app-crash/52E127-sd-loader-1.0.1.dat --plain
+```
+
+全固件验证用 EmuSession 加载上述 DAT 的 component1、4 和 DSP component3，
+使用测试 EEPROM 和 write_fat16_apps_image 生成的单文件 HELLO.APP 卡。
+从复位运行 6500 ticks，每键按 100 ticks，普通键操作后再跑 370 ticks，
+ENT 和 V_MHZ 后再跑 900 ticks。MENU、RIGHT × 10、ENT 进入列表（tick 14110），
+ENT 运行（15230），UP 计数从 0 到 1（15820），V_MHZ 返回列表（16940）。
+0x5F540 依次为 2、4、4、2，退出后 0x5F57B 为 1。地址依赖模块布局。
+模拟器用 RxTrap 报告非法指令，实机异常向量及修复后表现尚未采样。
+
+对照实验只把 RxAsm.xor 的立即数分支恢复为旧编码并重新构建，保持其他条件一致。
+tick 14110 仍能进入列表，第二次 ENT 在 tick 14132 报 RxTrap，PC 为 0xFFFAC411，
+0x5F540 为 3（ST_LOAD_APP），0x5F57A 为 0（尚未调用 on_enter）。

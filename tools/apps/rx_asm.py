@@ -523,7 +523,7 @@ class RxAsm:
         rd = _reg(dst)
         if _is_imm(src):
             li, payload = _encode_simm(int(src))
-            self.emit(bytes((0x74 + li, 0xD0 | rd)) + payload)
+            self.emit(bytes((0xFD, 0x70 | (li << 2), 0xD0 | rd)) + payload)
             return
         rs = _reg(src)
         self.emit(bytes((0xFC, 0x37, (rs << 4) | rd)))

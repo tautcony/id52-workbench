@@ -1864,20 +1864,12 @@ class RxCpu:
                 res = self.r[rd] | (imm & 0xFFFFFFFF)
                 self.r[rd] = res
                 self._set_zs(res)
-            elif sub == 0x4:  # MOV.L #imm, Rd (0x75 0x4d = MOV.L #uimm8, Rd is zero-extended!)
-                self.r[rd] = (self._f8(pc + 2) if li == 1 else imm) & 0xFFFFFFFF
-            elif sub == 0x5:  # CMP #uimm8, Rd (0x75 0x5d uimm8)
-                uimm = self._f8(pc + 2) if li == 1 else (imm & 0xFFFFFFFF)
-                self._sub32(self.r[rd], uimm)
-            elif sub == 0xC:  # TST #imm, Rd
-                res = self.r[rd] & (imm & 0xFFFFFFFF)
-                self._set_zs(res)
-            elif sub == 0xD:  # XOR #imm, Rd
-                res = self.r[rd] ^ (imm & 0xFFFFFFFF)
-                self.r[rd] = res
-                self._set_zs(res)
+            elif sub == 0x4 and li == 1:  # MOV.L #uimm8, Rd (0x75 0x4d only)
+                self.r[rd] = self._f8(pc + 2) & 0xFFFFFFFF
+            elif sub == 0x5 and li == 1:  # CMP #uimm8, Rd (0x75 0x5d only)
+                self._sub32(self.r[rd], self._f8(pc + 2))
             else:
-                raise RxTrap(f"Unhandled 0x74..0x77 sub=0x{sub:X} at 0x{pc:08X}")
+                raise RxTrap(f"Invalid 0x{op:02X} sub=0x{sub:X} at 0x{pc:08X}")
             self.pc = (pc + 2 + ilen) & 0xFFFFFFFF
             return
         if 0x78 <= op <= 0x7D:  # BSET (78-79), BCLR (7A-7B), BTST (7C-7D) #imm5, Rd
@@ -2585,7 +2577,9 @@ class RxCpu:
         if 0x70 <= b1 <= 0x7F and (b1 & 0x03) in (0, 3):
             li = (b1 >> 2) & 3
             imm, ilen = self._f_imm(pc + 3, li)
-            if (b1 & 0x03) == 3:  # MVTC #imm, CR
+            if (b1 & 0x03) == 3:  # MVTC #imm, CR (high nibble of b2 must be 0)
+                if (b2 >> 4) != 0:
+                    raise RxTrap(f"Invalid/unhandled 0xFD 0x{b1:02X} b2=0x{b2:02X} at 0x{pc:08X}")
                 cr = b2 & 0xF
                 self._write_cr(cr, imm & 0xFFFFFFFF)
                 self.pc = (pc + 3 + ilen) & 0xFFFFFFFF

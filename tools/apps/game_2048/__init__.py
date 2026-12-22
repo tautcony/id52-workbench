@@ -512,44 +512,11 @@ def install(
     c.mov_l(SCRATCHPAD, R4)
     c.bra_a(p.fn_11023d)                    # tail call fn_11023d
 
-    # draw_menu_border(R1 = is_label 0/1, R2 = rgb565)
-    # Draws a 2px selection frame inside the 106px-wide SCRATCHPAD sprite.
-    # Clobbers R1..R5. Preserves R6..R13.
+    # draw_menu_border(R1 = is_label 0/1, R2 = core rgb565, R3 = aa rgb565)
+    # Draws the native-style rounded 3px-core + 1px-AA focus frame in SCRATCHPAD.
+    # Clobbers R1..R5, R14, R15. Preserves R6..R13.
     c.label("draw_menu_border")
-    border_pc = c.pc
-    c.pushm(R1, R3)
-    c.cmp(0, R1)
-    c.bne("dmb_lbl", wide=True)
-    # Icon (106x55): top horizontal bars at rows 1 & 2, cols 1..104
-    c.mov_l(SCRATCHPAD + 212 + 2, R1)
-    c.mov_l(104, R3)
-    c.sstr_w()
-    c.mov_l(SCRATCHPAD + 424 + 2, R1)
-    c.mov_l(104, R3)
-    c.sstr_w()
-    c.mov_l(SCRATCHPAD + 212, R4)           # start at row 1
-    c.mov_l(54, R5)                         # rows 1..54
-    c.bra("dmb_sides", wide=True)
-    c.label("dmb_lbl")
-    # Label (106x24): bottom horizontal bars at rows 21 & 22, cols 1..104
-    c.mov_l(SCRATCHPAD + 21 * 212 + 2, R1)
-    c.mov_l(104, R3)
-    c.sstr_w()
-    c.mov_l(SCRATCHPAD + 22 * 212 + 2, R1)
-    c.mov_l(104, R3)
-    c.sstr_w()
-    c.mov_l(SCRATCHPAD, R4)                 # start at row 0
-    c.mov_l(23, R5)                         # rows 0..22
-    c.label("dmb_sides")
-    c.mov_w(R2, disp(R4, 2))                # col 1
-    c.mov_w(R2, disp(R4, 4))                # col 2
-    c.mov_w(R2, disp(R4, 206))              # col 103
-    c.mov_w(R2, disp(R4, 208))              # col 104
-    c.add(212, R4)
-    c.sub(1, R5)
-    c.bne("dmb_sides")
-    c.popm(R1, R3)
-    c.rts()
+    border_pc = hub.emit_menu_border(c, "dmb", SCRATCHPAD)
 
     # =========================================================================
     # 4. Helper: draw_5digits(R6 = value, R7 = y)
@@ -794,10 +761,12 @@ def install(
     c.cmp(0, R9)
     c.beq("mico_ico_blit")
     c.mov_l(0, R1)
-    c.mov_l(MENU_SEL_BLUE_LIGHT, R2)
+    c.mov_l(hub.MENU_SEL_CORE_LIGHT, R2)
+    c.mov_l(hub.MENU_SEL_AA_LIGHT, R3)
     c.cmp(0, R7)
     c.beq("mico_ico_bcol")
-    c.mov_l(MENU_SEL_BLUE_DARK, R2)
+    c.mov_l(hub.MENU_SEL_CORE_DARK, R2)
+    c.mov_l(hub.MENU_SEL_AA_DARK, R3)
     c.label("mico_ico_bcol")
     c.call(border_pc)
     c.label("mico_ico_blit")
@@ -825,10 +794,12 @@ def install(
     c.cmp(0, R9)
     c.beq("mico_lbl_blit")
     c.mov_l(1, R1)
-    c.mov_l(MENU_SEL_BLUE_LIGHT, R2)
+    c.mov_l(hub.MENU_SEL_CORE_LIGHT, R2)
+    c.mov_l(hub.MENU_SEL_AA_LIGHT, R3)
     c.cmp(0, R7)
     c.beq("mico_lbl_bcol")
-    c.mov_l(MENU_SEL_BLUE_DARK, R2)
+    c.mov_l(hub.MENU_SEL_CORE_DARK, R2)
+    c.mov_l(hub.MENU_SEL_AA_DARK, R3)
     c.label("mico_lbl_bcol")
     c.call(border_pc)
     c.label("mico_lbl_blit")

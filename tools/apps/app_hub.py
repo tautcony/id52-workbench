@@ -107,6 +107,115 @@ NOR_FLAG_RGB565_DIRECT = 1 << 0
 NOR_FLAG_PALETTE_RLE = 1 << 1
 NOR_FLAG_PACKBITS16 = 1 << 2
 
+# Native ID-52E Main MENU rounded focus frame colors (extracted from component4.bin)
+MENU_SEL_CORE_LIGHT = 0x02D9
+MENU_SEL_AA_LIGHT = 0xB67E
+MENU_SEL_CORE_DARK = 0x661F
+MENU_SEL_AA_DARK = 0x19C9
+
+
+def emit_menu_border(c: Any, prefix: str, scratchpad: int = SCRATCHPAD_ADDR) -> int:
+    """Emit RX71M code to draw the native-style rounded 3px-core + 1px-AA focus frame.
+
+    Routine ABI:
+      Inputs:  R1 = is_label (0 = 106x55 icon, 1 = 106x24 label)
+               R2 = core RGB565 (e.g. MENU_SEL_CORE_LIGHT / MENU_SEL_CORE_DARK)
+               R3 = AA fringe RGB565 (e.g. MENU_SEL_AA_LIGHT / MENU_SEL_AA_DARK)
+      Preserves: R6..R13. Clobbers: R1..R5, R14, R15.
+    """
+    from tools.apps.rx_asm import R1, R2, R3, R4, R5, R14, R15, disp, ind
+
+    lbl_lbl = f"{prefix}_lbl"
+    lbl_draw = f"{prefix}_draw"
+    lbl_span_l = f"{prefix}_sl"
+    lbl_span_r = f"{prefix}_sr"
+    lbl_sides = f"{prefix}_sides"
+
+    entry_pc = c.pc
+    c.cmp(0, R1)
+    c.bne(lbl_lbl)
+    # Icon (106x55): start at row 0, step +212 bytes/row, 48 straight side rows (rows 7..54)
+    c.mov_l(scratchpad, R4)
+    c.mov_l(212, R14)
+    c.mov_l(48, R5)
+    c.bra(lbl_draw)
+    c.label(lbl_lbl)
+    # Label (106x24): start at row 23, step -212 bytes/row, 17 straight side rows (rows 16..0)
+    c.mov_l(scratchpad + 23 * 212, R4)
+    c.mov_l(-212, R14)
+    c.mov_l(17, R5)
+
+    c.label(lbl_draw)
+
+    def _pair(x: int, color_reg: int) -> None:
+        c.mov_w(color_reg, disp(R4, x * 2))
+        c.mov_w(color_reg, disp(R4, (105 - x) * 2))
+
+    # Row-fill helper: fills [x0 .. 105-x0] (count = 106 - 2*x0) with color_reg using R1/R15
+    def _hspan(x0: int, color_reg: int, lbl: str) -> None:
+        cnt = 106 - 2 * x0
+        c.mov_l(R4, R1)
+        c.add(x0 * 2, R1)
+        c.mov_l(cnt, R15)
+        c.label(lbl)
+        c.mov_w(color_reg, disp(R1, 0))
+        c.add(2, R1)
+        c.sub(1, R15)
+        c.bne(lbl)
+
+    # Row 0 (outermost): x=5..100 AA
+    _hspan(5, R3, f"{prefix}_r0")
+    c.add(R14, R4)
+
+    # Row 1: x=4..5 AA, x=6..99 core
+    _pair(4, R3)
+    _pair(5, R3)
+    _hspan(6, R2, f"{prefix}_r1")
+    c.add(R14, R4)
+
+    # Row 2: x=3 AA, x=4..101 core
+    _pair(3, R3)
+    _hspan(4, R2, f"{prefix}_r2")
+    c.add(R14, R4)
+
+    # Row 3: x=2 AA, x=3..102 core
+    _pair(2, R3)
+    _hspan(3, R2, f"{prefix}_r3")
+    c.add(R14, R4)
+
+    # Row 4: x=1 AA, x=2..5 core, x=6..99 inner AA
+    _pair(1, R3)
+    for x in (2, 3, 4, 5):
+        _pair(x, R2)
+    _hspan(6, R3, f"{prefix}_r4")
+    c.add(R14, R4)
+
+    # Row 5: x=0 AA, x=1..4 core, x=5 inner AA
+    _pair(0, R3)
+    for x in (1, 2, 3, 4):
+        _pair(x, R2)
+    _pair(5, R3)
+    c.add(R14, R4)
+
+    # Row 6: x=0 AA, x=1..3 core, x=4 inner AA
+    _pair(0, R3)
+    for x in (1, 2, 3):
+        _pair(x, R2)
+    _pair(4, R3)
+    c.add(R14, R4)
+
+    # Rows 7..H-1: straight 3px core + 1px outer/inner AA
+    c.label(lbl_sides)
+    _pair(0, R3)
+    for x in (1, 2, 3):
+        _pair(x, R2)
+    _pair(4, R3)
+    c.add(R14, R4)
+    c.sub(1, R5)
+    c.bne(lbl_sides)
+    c.rts()
+    return entry_pc
+
 
 def packbits16_encode(raw: bytes) -> bytes:
     """Losslessly compress big-endian RGB565 pixels using PackBits16.

@@ -239,9 +239,11 @@ class RxDisassembler:
         if 0x74 <= op <= 0x77:
             li = op & 3
             sub, rd = (b1 >> 4) & 0xF, b1 & 0xF
+            if sub in (0xC, 0xD):
+                return f".byte 0x{op:02X}, 0x{b1:02X}", 2
             imm, ilen = self.imm(pc + 2, li, signed=False)
             name = {0x0: "CMP", 0x1: "MUL", 0x2: "AND", 0x3: "OR", 0x4: "MOV.L",
-                    0x5: "CMP", 0xC: "TST", 0xD: "XOR"}.get(sub, f"?{sub:X}")
+                    0x5: "CMP"}.get(sub, f"?{sub:X}")
             return f"{name} #0x{imm:X}, R{rd}", 2 + ilen
         if 0x78 <= op <= 0x7D:
             imm5 = ((op & 1) << 4) | ((b1 >> 4) & 0xF)
