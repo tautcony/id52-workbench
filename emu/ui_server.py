@@ -319,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--rom", type=Path, help="主控固件，只读覆盖 rx-code.bin 高 2 MiB")
     parser.add_argument("--dsp", type=Path, help="DSP 固件，只读覆盖 spi.bin 低 256 KiB")
     parser.add_argument("--ext", type=Path, help="界面资源与字库，载入 16 MiB 镜像并保留开机图区")
-    parser.add_argument("--sd", type=Path, help="SD 卡镜像，--dir 模式写回，--dat 模式复制")
+    parser.add_argument("--sd", type=Path, help="SD 卡镜像（--dir 与 --dat 模式均直接写回）")
     parser.add_argument("--no-browser", default=True, action="store_true", help="不自动打开浏览器（默认）")
     args = parser.parse_args(argv)
 
@@ -339,10 +339,10 @@ def main(argv: list[str] | None = None) -> int:
         with TemporaryDirectory(prefix="id52-emu-") as tmp:
             args.dir = Path(tmp) / "device"
             try:
-                create_directory(args.dat, args.dir, icf=args.icf, eeprom=args.eeprom, sd=args.sd)
+                create_directory(args.dat, args.dir, icf=args.icf, eeprom=args.eeprom)
             except (OSError, ValueError, BadZipFile) as exc:
                 parser.error(str(exc))
-            args.icf = args.eeprom = args.sd = None
+            args.icf = args.eeprom = None
             return _run_console(parser, args)
     if args.dir is None:
         parser.error("请用 --dir 指定设备目录或用 --dat 指定固件")
