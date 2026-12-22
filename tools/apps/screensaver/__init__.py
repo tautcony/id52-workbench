@@ -16,7 +16,25 @@ from PIL import Image
 
 from tools._id52 import dat
 from tools.analysis.paths import PROBES
-from tools.apps.rx_asm import BASE, Code, branch, mov
+from tools.apps.rx_asm import (
+    BASE,
+    R0,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+    R6,
+    R7,
+    R8,
+    R14,
+    R15,
+    RxAsm,
+    branch,
+    disp,
+    idx,
+    ind,
+)
 from tools.apps.screensaver.extract_assets import ASSETS_DIR, image_to_rgb565_be
 
 TABLE = 0x190000
@@ -33,132 +51,233 @@ SETTING = 0x3BBD4 + 6984
 ROM_HASH = "75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad"
 
 
-def install(code, *, logos_table=LOGOS, profile=None):
+def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     if profile is None:
         from tools.apps import fw_resolve
 
         profile = fw_resolve.resolve_profile(dat.word_swap(code.image))
     p = profile
+    c = code
     ss_setting = p.settings_base + 6984
 
     # Reserve the first 16 bytes of the heap. Clear them with the timer init.
-    code.startup(p, None, mov(14, STATE), "e3e6 e7e601 e7e602 e7e603")
+    def _clear_state() -> None:
+        c.mov_l(STATE, R14)
+        for off in range(0, 16, 4):
+            c.mov_l(R6, disp(R14, off))
+
+    c.startup(p, None, _clear_state)
 
     # Backlight activity and the 200 ms counter each displace one MOV.L.
-    code.hook(p.ss_backlight)
-    code.emit("6e12")
-    code.call(0x197300)
-    code.emit("6f12", mov(14, p.ss_backlight_ram))
-    code.emit(branch(code.pc, p.ss_backlight + 6))
+    c.hook(p.ss_backlight)
+    c.pushm(R1, R2)
+    c.call(0x197300)
+    c.popm(R1, R2)
+    c.mov_l(p.ss_backlight_ram, R14)
+    c.bra_a(p.ss_backlight + 6)
 
-    code.hook(p.ss_200ms)
-    code.emit("6e15")
-    code.call(0x197100)
-    code.emit("6f15", mov(1, p.ss_200ms_ram))
-    code.emit(branch(code.pc, p.ss_200ms + 6))
+    c.hook(p.ss_200ms)
+    c.pushm(R1, R5)
+    c.call(0x197100)
+    c.popm(R1, R5)
+    c.mov_l(p.ss_200ms_ram, R1)
+    c.bra_a(p.ss_200ms + 6)
 
     # Timer: reject invalid settings before indexing, suppress PTT and menus.
-    code.pc = 0x197100
-    code.emit(mov(1, ss_setting), "5812 6162")
-    code.jump(0x25, "valid")
-    code.emit("f81400")
-    code.jump(0x2E, "reset")
-    code.label("valid")
-    code.emit("6102")
-    code.jump(0x20, "reset")
-    code.emit(mov(1, p.ram_ptt), "f417")
-    code.jump(0x21, "reset")
-    code.emit(mov(1, p.ram_screen), "5c13 6103")
-    code.jump(0x20, "enabled")
-    code.label("reset")
-    code.emit(branch(code.pc, 0x197300))
-    code.label("enabled")
-    code.emit(mov(1, ACTIVE), "5813 6103")
-    code.jump(0x21, "shift")
-    code.emit(mov(1, PENDING), "5813 6103")
-    code.jump(0x21, "pending")
-    code.emit(mov(1, IDLE), "5c13 6213 d313", mov(4, BASE + TICKS), "6c22 4b24 ec44 4743")
-    code.jump(0x23, "done")
-    code.emit(mov(1, PENDING), "f81401")
+    c.pc = 0x197100
+    c.mov_l(ss_setting, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(6, R2)
+    c.bleu("valid")
+    c.mov_b(0, ind(R1))
+    c.bra("reset")
+    c.label("valid")
+    c.cmp(0, R2)
+    c.beq("reset")
+    c.mov_l(p.ram_ptt, R1)
+    c.btst(7, ind(R1))
+    c.bne("reset")
+    c.mov_l(p.ram_screen, R1)
+    c.movu_w(ind(R1), R3)
+    c.cmp(0, R3)
+    c.beq("enabled")
+    c.label("reset")
+    c.bra_a(0x197300)
+    c.label("enabled")
+    c.mov_l(ACTIVE, R1)
+    c.movu_b(ind(R1), R3)
+    c.cmp(0, R3)
+    c.bne("shift")
+    c.mov_l(PENDING, R1)
+    c.movu_b(ind(R1), R3)
+    c.cmp(0, R3)
+    c.bne("pending")
+    c.mov_l(IDLE, R1)
+    c.movu_w(ind(R1), R3)
+    c.add(1, R3)
+    c.mov_w(R3, ind(R1))
+    c.mov_l(BASE + TICKS, R4)
+    c.shll(2, R2)
+    c.add(R2, R4)
+    c.mov_l(ind(R4), R4)
+    c.cmp(R4, R3)
+    c.bltu("done")
+    c.mov_l(PENDING, R1)
+    c.mov_b(1, ind(R1))
     # Latch pending until the LCD is free, then count the first frame as due.
-    code.label("pending")
-    code.emit(mov(1, p.ram_ss_busy), "5813 6103")
-    code.jump(0x21, "done")
-    code.emit(mov(1, PENDING), "f81400", mov(1, ACTIVE), "f81401", mov(1, SHIFT), "f81500", "7543fa")
-    code.jump(0x2E, "update")
-    code.label("shift")
-    code.emit(mov(1, SHIFT), "5c13 6213")
-    code.label("update")
-    code.emit("d313 7553fa")
-    code.jump(0x23, "done")
-    code.emit("f81500", mov(1, SEED), "5812 6212 c312")
-    code.emit(branch(code.pc, p.fn_89b03))
-    code.label("done")
-    code.emit("02")
+    c.label("pending")
+    c.mov_l(p.ram_ss_busy, R1)
+    c.movu_b(ind(R1), R3)
+    c.cmp(0, R3)
+    c.bne("done")
+    c.mov_l(PENDING, R1)
+    c.mov_b(0, ind(R1))
+    c.mov_l(ACTIVE, R1)
+    c.mov_b(1, ind(R1))
+    c.mov_l(SHIFT, R1)
+    c.mov_w(0, ind(R1))
+    c.mov_l(0xFA, R3)
+    c.bra("update")
+    c.label("shift")
+    c.mov_l(SHIFT, R1)
+    c.movu_w(ind(R1), R3)
+    c.add(1, R3)
+    c.label("update")
+    c.mov_w(R3, ind(R1))
+    c.cmp(0xFA, R3)
+    c.bltu("done")
+    c.mov_w(0, ind(R1))
+    c.mov_l(SEED, R1)
+    c.movu_b(ind(R1), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R1))
+    c.bra_a(p.fn_89b03)
+    c.label("done")
+    c.rts()
 
-    code.pc = 0x197300
-    code.emit(mov(1, IDLE), "6602 e312", mov(1, PENDING), "f81400", mov(1, ACTIVE), "5812 6102")
-    code.jump(0x20, "return")
-    code.emit("f81400")
-    code.emit(branch(code.pc, p.fn_89b03))
-    code.label("return")
-    code.emit("02")
+    c.pc = 0x197300
+    c.mov_l(IDLE, R1)
+    c.mov_l(0, R2)
+    c.mov_l(R2, ind(R1))
+    c.mov_l(PENDING, R1)
+    c.mov_b(0, ind(R1))
+    c.mov_l(ACTIVE, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("return")
+    c.mov_b(0, ind(R1))
+    c.bra_a(p.fn_89b03)
+    c.label("return")
+    c.rts()
 
     # Include saver transitions in the LCD task's message equality check.
-    code.pc = 0x197380
-    code.image[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, code.pc, 5)
-    code.emit(mov(14, ACTIVE), "58ef 59e504 475f")
-    code.jump(0x21, "changed")
-    code.emit("610f")
-    code.jump(0x20, "compare")
-    code.emit("59ef02 59e505 475f")
-    code.jump(0x21, "changed")
-    code.label("compare")
-    code.emit(branch(code.pc, p.ss_lcd_cmp_target))
-    code.label("changed")
-    code.emit("6611 02")
+    c.pc = 0x197380
+    c.image[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, c.pc, 5)
+    c.mov_l(ACTIVE, R14)
+    c.movu_b(ind(R14), R15)
+    c.movu_b(disp(R14, 4), R5)
+    c.cmp(R5, R15)
+    c.bne("changed")
+    c.cmp(0, R15)
+    c.beq("compare")
+    c.movu_b(disp(R14, 2), R15)
+    c.movu_b(disp(R14, 5), R5)
+    c.cmp(R5, R15)
+    c.bne("changed")
+    c.label("compare")
+    c.bra_a(p.ss_lcd_cmp_target)
+    c.label("changed")
+    c.mov_l(1, R1)
+    c.rts()
 
     # Restore all dirty regions on wake. While active, skip ordinary overlays.
-    code.pc = 0x197400
-    code.hook(p.ss_lcd_draw)
-    code.emit(mov(15, ACTIVE), "58ff 610f")
-    code.jump(0x21, "render")
-    code.emit(mov(1, STATE + 8), "5812 6102")
-    code.jump(0x20, "normal")
-    code.emit("f81400", mov(8, 0xFFFF), "ef81")
-    code.call(p.fn_12d808)
-    code.emit("5b7e")
-    code.label("normal")
-    code.emit(mov(15, p.ss_lcd_draw_imm))
-    code.emit(branch(code.pc, p.ss_lcd_draw + 6))
-    code.label("render")
-    code.emit(mov(1, STATE + 8), "5812 6102")
-    code.jump(0x20, "draw")
-    code.emit(mov(2, SEED), "5822 591301 4723")
-    code.jump(0x21, "draw")
-    code.emit(branch(code.pc, p.fn_12b91b))
-    code.label("draw")
-    code.emit("f81401", mov(2, SEED), "5822 c71201", mov(1, 0xFFFF))
-    code.call(p.fn_12d808)
-    code.emit(mov(1, 0x22), mov(2, p.data_159a8))
-    code.call(p.fn_111cb9)
+    c.pc = 0x197400
+    c.hook(p.ss_lcd_draw)
+    c.mov_l(ACTIVE, R15)
+    c.movu_b(ind(R15), R15)
+    c.cmp(0, R15)
+    c.bne("render")
+    c.mov_l(STATE + 8, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("normal")
+    c.mov_b(0, ind(R1))
+    c.mov_l(0xFFFF, R8)
+    c.mov_l(R8, R1)
+    c.call(p.fn_12d808)
+    c.movu_b(R7, R14)
+    c.label("normal")
+    c.mov_l(p.ss_lcd_draw_imm, R15)
+    c.bra_a(p.ss_lcd_draw + 6)
+    c.label("render")
+    c.mov_l(STATE + 8, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("draw")
+    c.mov_l(SEED, R2)
+    c.movu_b(ind(R2), R2)
+    c.movu_b(disp(R1, 1), R3)
+    c.cmp(R2, R3)
+    c.bne("draw")
+    c.bra_a(p.fn_12b91b)
+    c.label("draw")
+    c.mov_b(1, ind(R1))
+    c.mov_l(SEED, R2)
+    c.movu_b(ind(R2), R2)
+    c.mov_b(R2, disp(R1, 1))
+    c.mov_l(0xFFFF, R1)
+    c.call(p.fn_12d808)
+    c.mov_l(0x22, R1)
+    c.mov_l(p.data_159a8, R2)
+    c.call(p.fn_111cb9)
     # Same model lookup as stock firmware. Clamp invalid high nibbles to slot zero.
-    code.emit(mov(15, p.model_ram), "58fe 684e 617e")
-    code.jump(0x25, "model")
-    code.emit("660e")
-    code.label("model")
-    code.emit("6c2e", mov(15, p.data_24cd4), "4bef ecfe", mov(5, p.data_03241), "fec5ee")
+    c.mov_l(p.model_ram, R15)
+    c.movu_b(ind(R15), R14)
+    c.shlr(4, R14)
+    c.cmp(7, R14)
+    c.bleu("model")
+    c.mov_l(0, R14)
+    c.label("model")
+    c.shll(2, R14)
+    c.mov_l(p.data_24cd4, R15)
+    c.add(R14, R15)
+    c.mov_l(ind(R15), R14)
+    c.mov_l(p.data_03241, R5)
+    c.movu_b(idx(R5, R14), R14)
     # R4 = &logos[theme][model], R5 holds the LCG state.
-    code.emit(mov(4, p.theme_ram), "5844 6c54 6c3e 4be4", mov(15, BASE + logos_table), "4bf4")
-    code.emit(mov(5, SEED), "5855 6040")
-    for size, load, store in [(320, "5c42", "d301"), (280, "5d4201", "9009")]:
-        code.emit("74156d4ec641 72553930 ef51 6901 7621ff7f", mov(14, size), load, "432e ef1f fc23ef 4fef 43f1", store)
+    c.mov_l(p.theme_ram, R4)
+    c.movu_b(ind(R4), R4)
+    c.shll(5, R4)
+    c.shll(3, R14)
+    c.add(R14, R4)
+    c.mov_l(BASE + logos_table, R15)
+    c.add(R15, R4)
+    c.mov_l(SEED, R5)
+    c.movu_b(ind(R5), R5)
+    c.sub(4, R0)
+    for size, load_mem, store_mem in [(320, ind(R4), ind(R0)), (280, disp(R4, 2), disp(R0, 2))]:
+        c.mul(0x41C64E6D, R5)
+        c.add(0x3039, R5, R5)
+        c.mov_l(R5, R1)
+        c.shlr(16, R1)
+        c.and_(0x7FFF, R1)
+        c.mov_l(size, R14)
+        c.movu_w(load_mem, R2)
+        c.sub(R2, R14)
+        c.mov_l(R1, R15)
+        c.div(R14, R15)
+        c.mul(R14, R15)
+        c.sub(R15, R1)
+        c.mov_w(R1, store_mem)
     # Native RGB565 blitter takes height, width, Point*, pixels.
-    code.emit("5d4101 5c42 ef03 a84c")
-    code.call(p.fn_11023d)
-    code.emit("6240")
-    code.emit(branch(code.pc, p.fn_12b91b))
-    code.finish()
+    c.movu_w(disp(R4, 2), R1)
+    c.movu_w(ind(R4), R2)
+    c.mov_l(R0, R3)
+    c.mov_l(disp(R4, 4), R4)
+    c.call(p.fn_11023d)
+    c.add(4, R0)
+    c.bra_a(p.fn_12b91b)
+    c.finish()
 
 
 def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[tuple[int, int, int]]]:
@@ -262,7 +381,7 @@ def _apply_common(image, *, logos_table=LOGOS, profile=None, translations=None):
         if rx[pc - 2] != 0xFB or rx[pc - 1] & 15 != 2:
             raise ValueError(f"Unexpected descriptor reference at {pc:#x}")
         pack_into("<I", rx, pc, BASE + TABLE)
-    install(Code(rx, 0x197000), logos_table=logos_table, profile=p)
+    install(RxAsm(rx, 0x197000), logos_table=logos_table, profile=p)
     return dat.word_swap(rx)
 
 

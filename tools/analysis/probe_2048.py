@@ -9,10 +9,10 @@ sys.path.append(".venv/lib/python3.12/site-packages")
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
+from tools.analysis.paths import DEFAULT_EEPROM
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
 from tools.apps import game_2048 as g
-from tools.analysis.paths import DEFAULT_EEPROM
 
 OUT = g.OUT
 

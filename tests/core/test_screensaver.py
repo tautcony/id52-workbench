@@ -5,8 +5,8 @@ from struct import unpack_from
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
-from tools.apps import screensaver as ss
 from tools.analysis.paths import FIXTURES
+from tools.apps import screensaver as ss
 
 
 class ScreenSaverTests(unittest.TestCase):

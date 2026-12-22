@@ -26,17 +26,17 @@ from emu.hardware.board.eeprom import Eeprom24xxDevice
 from emu.hardware.board.gps import GpsSerial
 from emu.hardware.board.keypad import ALL_KEY_NAMES
 from emu.hardware.board.power import POWER_PRESETS
+from emu.hardware.board.rf import RadioEnvironment
 from emu.hardware.board.rtc import CalendarClock
 from emu.hardware.board.spiflash import ScifaSpiFlash
 from emu.hardware.board.subcpu import SubCpuDevice
-from emu.hardware.board.rf import RadioEnvironment
 from emu.hardware.onchip.adc import S12AdController
 from emu.hardware.onchip.gpio import PORT3, PORTF, PORTG, GpioController
 from emu.hardware.onchip.icu import Icu
 from emu.hardware.onchip.sdhi import SdCard, SdhiController
 from emu.hardware.onchip.system import SystemController
-from emu.hardware.onchip.usb import UsbController
 from emu.hardware.onchip.timers import STEPS_PER_MS, TimerUnit
+from emu.hardware.onchip.usb import UsbController
 from emu.runtime.display_text import DisplayText
 from emu.runtime.models import BoardModel, resolve_model
 from emu.utils.firmware import image_diagnostics

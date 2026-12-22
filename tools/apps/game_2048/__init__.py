@@ -8,27 +8,52 @@ Loads Light & Dark PNG icons, tiles, digits, and UI cards from
 from __future__ import annotations
 
 from pathlib import Path
-from struct import pack, pack_into
+from struct import pack, pack_into, unpack
 
 from PIL import Image
 
-from tools._id52 import dat, text as firmware_text
+from tools._id52 import dat
+from tools._id52 import text as firmware_text
 from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
 from tools.apps.game_2048.generate_assets import ASSETS_DIR, localized_sidebar
-from tools.apps.rx_asm import BASE, RxCode, branch, mov
+from tools.apps.rx_asm import (
+    BASE,
+    R0,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+    R6,
+    R7,
+    R8,
+    R9,
+    R10,
+    R11,
+    R13,
+    R14,
+    R15,
+    RxAsm,
+    branch,
+    disp,
+    idx,
+    ind,
+    postinc,
+)
 from tools.apps.screensaver.extract_assets import image_to_rgb565_be
 
 # App identity & memory layout:
 APP_ID = 3
 APP_VER = 0x00020000        # v2.0.0
-RES_VER = 2
+RES_VER = 3
 
-GAME_CODE = hub.CODE_POOL_START        # 0x1AC000 (code only, ~1.64 KiB)
+GAME_CODE = hub.CODE_POOL_START        # 0x1AC000 (code only, < 2 KiB)
 GAME_CODE_RESERVE = 0x800              # 2 KiB reserved slot in component1 Code Pool
 DIR_TABLE_OFF = hub.HUB_DATA_OFF + 0x00    # 16 B: 4 direction descriptors
 MENU0_ITEMS_OFF = hub.HUB_DATA_OFF + 0x20  # 33 B: 11 x 3-byte Main MENU entries
+SCRATCHPAD = hub.SCRATCHPAD_ADDR           # 0x5FD40 (32 KiB foreground scratchpad)
 
 # Heap state in Zone 2 (Per-App Static State Pool: 0x5F540..0x5FD3F):
 GSTATE = hub.RAM_STATE_START           # 0x5F540
@@ -43,62 +68,59 @@ PREV_KEYS = GSTATE + 28     # 4 bytes: previous scan rows
 BEST = GSTATE + 32          # u32 big-endian session best score
 GSTATE_SIZE = 36
 
-# Per-theme sprite geometry & relative offsets (identical layout for Light & Dark)
+# Per-theme sprite geometry
 TILE_SIZE = 52
-TILE_BYTES = TILE_SIZE * TILE_SIZE * 2           # 5,408 B per tile
 NUM_TILES = 12                                   # empty, 2, 4, ..., 2048
 DIGIT_W, DIGIT_H = 11, 18
-DIGIT_BYTES = DIGIT_W * DIGIT_H * 2              # 396 B per digit
 CANVAS_W, CANVAS_H = 320, 20
-CANVAS_BYTES = CANVAS_W * CANVAS_H * 2           # 12,800 B (tiled 14x -> 320x280)
+CANVAS_COLOR = 0xFFDD                            # solid light canvas RGB565
 BRD_H_W, BRD_H_H = 220, 6
-BRD_H_BYTES = BRD_H_W * BRD_H_H * 2              # 2,640 B
 BRD_V_W, BRD_V_H = 6, 208
-BRD_V_BYTES = BRD_V_W * BRD_V_H * 2              # 2,496 B
 TITLE_W, TITLE_H = 80, 36
-TITLE_BYTES = TITLE_W * TITLE_H * 2              # 5,760 B
 CARD_W, CARD_H = 76, 46
-CARD_BYTES = CARD_W * CARD_H * 2                 # 6,992 B
 BTN_W, BTN_H = 76, 28
-BTN_BYTES = BTN_W * BTN_H * 2                    # 4,256 B
 HINT_W, HINT_H = 76, 18
-HINT_BYTES = HINT_W * HINT_H * 2                 # 2,736 B
 MENU_ICO_W, MENU_ICO_H = 106, 55
-MENU_ICO_BYTES = MENU_ICO_W * MENU_ICO_H * 2     # 11,660 B
 MENU_LBL_W, MENU_LBL_H = 106, 24
-MENU_LBL_BYTES = MENU_LBL_W * MENU_LBL_H * 2     # 5,088 B
+MENU_SEL_BLUE_LIGHT = 0x131A                     # RGB(18, 98, 212) -> RGB565
+MENU_SEL_BLUE_DARK = 0x241E                      # RGB(36, 130, 246) -> RGB565
 
-TH_TILES = 0
-TH_DIGITS = TH_TILES + NUM_TILES * TILE_BYTES
-TH_CANVAS = TH_DIGITS + 10 * DIGIT_BYTES
-TH_BRD_TOP = TH_CANVAS + CANVAS_BYTES
-TH_BRD_BOT = TH_BRD_TOP + BRD_H_BYTES
-TH_BRD_L = TH_BRD_BOT + BRD_H_BYTES
-TH_BRD_R = TH_BRD_L + BRD_V_BYTES
-TH_TITLE = TH_BRD_R + BRD_V_BYTES
-TH_SCORE_CARD = TH_TITLE + TITLE_BYTES
-TH_BEST_CARD = TH_SCORE_CARD + CARD_BYTES
-TH_NEW_BTN = TH_BEST_CARD + CARD_BYTES
-TH_EXIT_HINT = TH_NEW_BTN + BTN_BYTES
-TH_MENU_ICO_NORM = TH_EXIT_HINT + HINT_BYTES
-TH_MENU_ICO_SEL = TH_MENU_ICO_NORM + MENU_ICO_BYTES
-TH_MENU_LBL_NORM = TH_MENU_ICO_SEL + MENU_ICO_BYTES
-TH_MENU_LBL_SEL = TH_MENU_LBL_NORM + MENU_LBL_BYTES
-MENU_THEME_STRIDE = 2 * (MENU_ICO_BYTES + MENU_LBL_BYTES)  # 33,496 B (Light menu -> Dark menu)
-TOTAL_SPRITE_BYTES = TH_MENU_ICO_NORM + 2 * MENU_THEME_STRIDE  # 185,656 B
+# PackBits16 indexed sprite table (offsets stored as u32 BE from SPRITE_BASE):
+#   [0..11]  : tile_0 .. tile_11
+#   [12..21] : digit_0 .. digit_9
+#   [22..25] : brd_top, brd_bot, brd_left, brd_right
+#   [26]     : title
+#   [27..30] : score_card, best_card, new_btn, exit_hint (EN)
+#   [31..32] : light menu_icon_norm, menu_label_norm
+#   [33..34] : dark  menu_icon_norm, menu_label_norm
+#   [35..38] : (optional, zh_cn only) localized score_card..exit_hint
+IDX_TILES = 0
+IDX_DIGITS = 12
+IDX_BRD_TOP = 22
+IDX_BRD_BOT = 23
+IDX_BRD_L = 24
+IDX_BRD_R = 25
+IDX_TITLE = 26
+IDX_SCORE_CARD = 27
+IDX_BEST_CARD = 28
+IDX_NEW_BTN = 29
+IDX_EXIT_HINT = 30
+IDX_MENU_ICO_LIGHT = 31
+IDX_MENU_LBL_LIGHT = 32
+IDX_MENU_ICO_DARK = 33
+IDX_MENU_LBL_DARK = 34
+IDX_ZH_SIDEBAR = 35
+BASE_SPRITE_COUNT = 35
+ZH_SIDEBAR_COUNT = 4
 
 OUT = PROBES / "127/game2048"
 
 rgb888_to_rgb565_be = image_to_rgb565_be
 
-# Ordered sprite manifest matching the binary layout in component4 NOR:
-#   [0 .. TH_MENU_ICO_NORM)          : Light in-game UI (32 sprites, 118,664 B)
-#   [TH_MENU_ICO_NORM .. +33,496 B)  : Light Main MENU icon & label (4 sprites)
-#   [+33,496 B .. +66,992 B)         : Dark Main MENU icon & label (4 sprites)
+# Ordered sprite manifest matching the PackBits16 offset table in component4 NOR:
 _GAME_UI_FILES: list[tuple[str, tuple[int, int]]] = [
     *[(f"tile_{i}.png", (TILE_SIZE, TILE_SIZE)) for i in range(NUM_TILES)],
     *[(f"digit_{ch}.png", (DIGIT_W, DIGIT_H)) for ch in "0123456789"],
-    ("canvas.png", (CANVAS_W, CANVAS_H)),
     ("brd_top.png", (BRD_H_W, BRD_H_H)),
     ("brd_bot.png", (BRD_H_W, BRD_H_H)),
     ("brd_left.png", (BRD_V_W, BRD_V_H)),
@@ -112,19 +134,17 @@ _GAME_UI_FILES: list[tuple[str, tuple[int, int]]] = [
 
 _MENU_FILES: list[tuple[str, tuple[int, int]]] = [
     ("menu_icon_norm.png", (MENU_ICO_W, MENU_ICO_H)),
-    ("menu_icon_sel.png", (MENU_ICO_W, MENU_ICO_H)),
     ("menu_label_norm.png", (MENU_LBL_W, MENU_LBL_H)),
-    ("menu_label_sel.png", (MENU_LBL_W, MENU_LBL_H)),
 ]
 
 
-def _load_png_list(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> bytes:
+def _load_png_items(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> list[bytes]:
     if not folder.is_dir():
         raise FileNotFoundError(
             f"Missing 2048 assets directory {folder}. "
             "Run `python3 -m tools.apps.game_2048.generate_assets` to generate them."
         )
-    buf = bytearray()
+    items: list[bytes] = []
     for fname, expected_size in files:
         p = folder / fname
         if not p.exists():
@@ -132,18 +152,47 @@ def _load_png_list(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> by
         with Image.open(p) as img:
             if img.size != expected_size:
                 raise ValueError(f"Sprite {p} size {img.size} != expected {expected_size}")
-            buf.extend(image_to_rgb565_be(img))
-    return bytes(buf)
+            items.append(image_to_rgb565_be(img))
+    return items
 
 
-def build_sprites(assets_dir: Path = ASSETS_DIR) -> bytes:
-    """Load Light in-game UI + Light & Dark Main MENU icons/labels from local PNGs."""
-    data = (
-        _load_png_list(assets_dir / "light", _GAME_UI_FILES + _MENU_FILES)
-        + _load_png_list(assets_dir / "dark", _MENU_FILES)
+def pack_sprite_table(raw_sprites: list[bytes]) -> bytes:
+    """Pack RGB565 BE sprites into `[u32 BE offsets...][PackBits16 blobs...]`."""
+    header_size = len(raw_sprites) * 4
+    offsets: list[int] = []
+    payload = bytearray()
+    for raw in raw_sprites:
+        offsets.append(header_size + len(payload))
+        payload.extend(hub.packbits16_encode(raw))
+    return b"".join(pack(">I", off) for off in offsets) + bytes(payload)
+
+
+def unpack_sprite_entry(blob: bytes, index: int, pixel_count: int) -> bytes:
+    """Decode one sprite by index from a `pack_sprite_table` blob (used by tests)."""
+    off = unpack(">I", blob[index * 4 : index * 4 + 4])[0]
+    return hub.packbits16_decode(blob[off:], pixel_count)
+
+
+def build_raw_sprites(assets_dir: Path = ASSETS_DIR) -> list[bytes]:
+    """Load raw RGB565 BE bytes for the 35 kept sprites (no canvas, no *_sel)."""
+    items = (
+        _load_png_items(assets_dir / "light", _GAME_UI_FILES + _MENU_FILES)
+        + _load_png_items(assets_dir / "dark", _MENU_FILES)
     )
-    assert len(data) == TOTAL_SPRITE_BYTES, f"sprite size {len(data)} != {TOTAL_SPRITE_BYTES}"
-    return data
+    assert len(items) == BASE_SPRITE_COUNT, f"sprite count {len(items)} != {BASE_SPRITE_COUNT}"
+    return items
+
+
+def build_sprites(
+    assets_dir: Path = ASSETS_DIR,
+    extra_sidebar: list[bytes] | None = None,
+) -> bytes:
+    """Build PackBits16 indexed NOR payload (35 base sprites + optional 4 ZH sidebar)."""
+    raw = build_raw_sprites(assets_dir)
+    if extra_sidebar:
+        assert len(extra_sidebar) == ZH_SIDEBAR_COUNT
+        raw.extend(extra_sidebar)
+    return pack_sprite_table(raw)
 
 
 
@@ -168,7 +217,7 @@ def install(
     key_scan_row1 = key_scan_base + 1
     key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
     key_prev_row1 = key_prev_base + 1
-    c = RxCode(rx, code_off)
+    c = RxAsm(rx, code_off)
     DIR_TABLE = BASE + DIR_TABLE_OFF
     SPRITE_BASE = sprite_va
 
@@ -177,66 +226,94 @@ def install(
     # =========================================================================
     c.label("spawn_tile")
     spawn_pc = c.pc
-    c.emit("6e67")                          # PUSHM R6-R7
-    c.emit(mov(6, BOARD))                   # R6 = BOARD
-    c.emit("6601 6602")                     # R1 = empty_count = 0, R2 = i = 0
+    c.pushm(R6, R7)
+    c.mov_l(BOARD, R6)
+    c.mov_l(0, R1)                          # empty_count = 0
+    c.mov_l(0, R2)                          # i = 0
     c.label("sp_cnt_loop")
-    c.emit("fec623 6103")                   # MOVU.B [R2, R6], R3 ; CMP #0, R3
-    c.jump(0x21, "sp_cnt_next")             # BNE next
-    c.emit("6211")                          # ADD #1, R1
+    c.movu_b(idx(R2, R6), R3)
+    c.cmp(0, R3)
+    c.bne("sp_cnt_next")
+    c.add(1, R1)
     c.label("sp_cnt_next")
-    c.emit("6212 755210")                   # ADD #1, R2 ; CMP #16, R2
-    c.jump(0x23, "sp_cnt_loop")             # BLTU loop
-    c.emit("6101")                          # CMP #0, R1
-    c.jump(0x20, "sp_ret")                  # BEQ ret (board full)
+    c.add(1, R2)
+    c.cmp(16, R2)
+    c.bltu("sp_cnt_loop")
+    c.cmp(0, R1)
+    c.beq("sp_ret")                         # board full
 
     # Advance LCG: rng = rng * 1103515245 + 12345
-    c.emit(mov(4, RNG), "ec45")             # R4 = &RNG ; R5 = [R4]
-    c.emit("74156d4ec641 72553930 e345")    # MUL #0x41C64E6D, R5 ; ADD #0x3039, R5 ; MOV.L R5, [R4]
+    c.mov_l(RNG, R4)
+    c.mov_l(ind(R4), R5)
+    c.mul(0x41C64E6D, R5)
+    c.add(0x3039, R5)
+    c.mov_l(R5, ind(R4))
     # target = ((rng >> 16) & 0x7FFF) % empty_count
-    c.emit("ef53 6903 7623ff7f")            # R3 = (R5 >> 16) & 0x7FFF
-    c.emit("ef37 fc2317 4f17 4373")         # R7 = R3; DIV R1, R7; MUL R1, R7; SUB R7, R3 -> R3 % R1
+    c.mov_l(R5, R3)
+    c.shlr(16, R3)
+    c.and_(0x7FFF, R3)
+    c.mov_l(R3, R7)
+    c.div(R1, R7)
+    c.mul(R1, R7)
+    c.sub(R7, R3)                           # R3 %= R1
     # Tile value: (rng >> 8) & 7 == 0 -> 2 (4), else 1 (2)
-    c.emit("ef57 6887 6477 6107")           # R7 = (R5 >> 8) & 7 ; CMP #0, R7
-    c.emit("6614")                          # R4 = 1
-    c.jump(0x21, "sp_find")                 # BNE find
-    c.emit("6624")                          # R4 = 2
+    c.mov_l(R5, R7)
+    c.shlr(8, R7)
+    c.and_(7, R7)
+    c.cmp(0, R7)
+    c.mov_l(1, R4)
+    c.bne("sp_find")
+    c.mov_l(2, R4)
     c.label("sp_find")
-    c.emit("6602")                          # R2 = i = 0
+    c.mov_l(0, R2)                          # i = 0
     c.label("sp_find_loop")
-    c.emit("fec625 6105")                   # MOVU.B [R2, R6], R5 ; CMP #0, R5
-    c.jump(0x21, "sp_find_next")            # BNE next
-    c.emit("6103")                          # CMP #0, R3
-    c.jump(0x20, "sp_place")                # BEQ place
-    c.emit("6013")                          # SUB #1, R3
+    c.movu_b(idx(R2, R6), R5)
+    c.cmp(0, R5)
+    c.bne("sp_find_next")
+    c.cmp(0, R3)
+    c.beq("sp_place")
+    c.sub(1, R3)
     c.label("sp_find_next")
-    c.emit("6212 755210")                   # ADD #1, R2 ; CMP #16, R2
-    c.jump(0x23, "sp_find_loop")            # BLTU loop
-    c.jump(0x2E, "sp_ret")
+    c.add(1, R2)
+    c.cmp(16, R2)
+    c.bltu("sp_find_loop")
+    c.bra("sp_ret")
     c.label("sp_place")
-    c.emit("fe0624")                        # MOV.B R4, [R2, R6]
+    c.mov_b(R4, idx(R2, R6))
     c.label("sp_ret")
-    c.emit("6f67 02")                       # POPM R6-R7 ; RTS
+    c.popm(R6, R7)
+    c.rts()
 
     # =========================================================================
     # 2. init_game() -- clears board & score (keeps BEST), spawns 2 tiles, SEQ++
     # =========================================================================
     c.label("init_game")
     init_pc = c.pc
-    c.emit("6e67")                          # PUSHM R6-R7
-    c.emit(mov(6, BOARD), "6601 6602")      # R6 = BOARD, R1 = 0, R2 = 0
+    c.pushm(R6, R7)
+    c.mov_l(BOARD, R6)
+    c.mov_l(0, R1)
+    c.mov_l(0, R2)
     c.label("ig_clr")
-    c.emit("fe0621 6212 755214")            # MOV.B R1, [R2, R6] ; i++ ; CMP #20, i (board+score)
-    c.jump(0x23, "ig_clr")
+    c.mov_b(R1, idx(R2, R6))
+    c.add(1, R2)
+    c.cmp(20, R2)                           # board (16) + score (4)
+    c.bltu("ig_clr")
     # Ensure RNG is non-zero
-    c.emit(mov(6, RNG), "ec61 6101")
-    c.jump(0x21, "ig_rng_ok")
-    c.emit(mov(1, 0x13572468), "e361")
+    c.mov_l(RNG, R6)
+    c.mov_l(ind(R6), R1)
+    c.cmp(0, R1)
+    c.bne("ig_rng_ok")
+    c.mov_l(0x13572468, R1)
+    c.mov_l(R1, ind(R6))
     c.label("ig_rng_ok")
     c.call(spawn_pc)
     c.call(spawn_pc)
-    c.emit(mov(6, SEQ), "5861 6211 c361")   # SEQ++
-    c.emit("6f67 02")                       # POPM R6-R7 ; RTS
+    c.mov_l(SEQ, R6)
+    c.movu_b(ind(R6), R1)
+    c.add(1, R1)
+    c.mov_b(R1, ind(R6))                    # SEQ++
+    c.popm(R6, R7)
+    c.rts()
 
     # =========================================================================
     # 3. move_board(R1 = dir 0..3) -- slides/merges all 4 lines, updates BEST
@@ -244,189 +321,402 @@ def install(
     # =========================================================================
     c.label("move_board")
     move_pc = c.pc
-    c.emit("6e6b")                          # PUSHM R6-R11
-    c.emit("60c0")                          # SUB #12, R0
-    c.emit("6c21", mov(11, DIR_TABLE), "4b1b")
-    c.emit(mov(10, BOARD))
-    c.emit("3c0800 3c0900")                 # moved=0, line=0
+    c.pushm(R6, R11)
+    c.sub(12, R0)
+    c.shll(2, R1)
+    c.mov_l(DIR_TABLE, R11)
+    c.add(R1, R11)
+    c.mov_l(BOARD, R10)
+    c.mov_b(0, disp(R0, 8))                 # moved = 0
+    c.mov_b(0, disp(R0, 9))                 # line = 0
 
     c.label("mv_line_loop")
-    c.emit("6601 e70101")                   # MOV.L R1, 4[R0]  (clears out[0..3])
-    c.emit("58b6")                          # start
-    c.emit("cd0709")                        # line
-    c.emit("cdbe01")                        # row_step (signed)
-    c.emit("4fe7 4b76")                     # idx = start + line * row_step
-    c.emit("cdbf02")                        # col_step (signed)
+    c.mov_l(0, R1)
+    c.mov_l(R1, disp(R0, 4))                # clear out[0..3]
+    c.movu_b(ind(R11), R6)                  # start
+    c.mov_b(disp(R0, 9), R7)                # line
+    c.mov_b(disp(R11, 1), R14)              # row_step (signed)
+    c.mul(R14, R7)
+    c.add(R7, R6)                           # idx = start + line * row_step
+    c.mov_b(disp(R11, 2), R15)              # col_step (signed)
 
-    c.emit("ef67 6602")                     # R7 = idx, R2 = k = 0
+    c.mov_l(R6, R7)                         # idx
+    c.mov_l(0, R2)                          # k = 0
     c.label("mv_rd_loop")
-    c.emit("feca73 fe0023")                 # in[k] = BOARD[idx]
-    c.emit("4bf7 6212 6142")                # idx += col_step ; k++ ; CMP #4, k
-    c.jump(0x23, "mv_rd_loop")
+    c.movu_b(idx(R7, R10), R3)              # in[k] = BOARD[idx]
+    c.mov_b(R3, idx(R2, R0))
+    c.add(R15, R7)                          # idx += col_step
+    c.add(1, R2)
+    c.cmp(4, R2)
+    c.bltu("mv_rd_loop")
 
-    c.emit("6602 6608 6609")                # k=0, write_pos=0, last_merged=0
+    c.mov_l(0, R2)                          # k = 0
+    c.mov_l(0, R8)                          # write_pos = 0
+    c.mov_l(0, R9)                          # last_merged = 0
     c.label("mv_cm_loop")
-    c.emit("fec023 6103")
-    c.jump(0x20, "mv_cm_next")
-    c.emit("6108")
-    c.jump(0x20, "mv_cm_push")
-    c.emit("6109")
-    c.jump(0x21, "mv_cm_push")
-    c.emit("718403 fec045 4735")
-    c.jump(0x21, "mv_cm_push")
+    c.movu_b(idx(R2, R0), R3)
+    c.cmp(0, R3)
+    c.beq("mv_cm_next")
+    c.cmp(0, R8)
+    c.beq("mv_cm_push")
+    c.cmp(0, R9)
+    c.bne("mv_cm_push")
+    c.add(3, R8, R4)
+    c.movu_b(idx(R4, R0), R5)
+    c.cmp(R3, R5)
+    c.bne("mv_cm_push")
     # MERGE!
-    c.emit("6213 fe0043")                   # R3++ ; out[write_pos-1] = R3
-    c.emit("6615 fd6235")                   # R5 = 1 << R3
-    c.emit(mov(4, SCORE), "ec4e 4b5e e34e") # SCORE += R5 (R14 = new SCORE)
+    c.add(1, R3)
+    c.mov_b(R3, idx(R4, R0))                # out[write_pos - 1] = R3
+    c.mov_l(1, R5)
+    c.shll(R3, R5)                          # R5 = 1 << R3
+    c.mov_l(SCORE, R4)
+    c.mov_l(ind(R4), R14)
+    c.add(R5, R14)
+    c.mov_l(R14, ind(R4))                   # SCORE += R5
     # Update BEST if new SCORE > BEST
-    c.emit(mov(4, BEST), "ec45 475e")       # CMP BEST, R14 (SCORE > BEST?)
-    c.jump(0x25, "mv_best_ok")              # BLEU ok
-    c.emit("e34e")                          # BEST = R14
+    c.mov_l(BEST, R4)
+    c.mov_l(ind(R4), R5)
+    c.cmp(R5, R14)
+    c.bleu("mv_best_ok")
+    c.mov_l(R14, ind(R4))                   # BEST = R14
     c.label("mv_best_ok")
-    c.emit("6619")                          # last_merged = 1
-    c.jump(0x2E, "mv_cm_next")
+    c.mov_l(1, R9)                          # last_merged = 1
+    c.bra("mv_cm_next")
 
     c.label("mv_cm_push")
-    c.emit("718404 fe0043 6218 6609")
+    c.add(4, R8, R4)
+    c.mov_b(R3, idx(R4, R0))
+    c.add(1, R8)
+    c.mov_l(0, R9)
 
     c.label("mv_cm_next")
-    c.emit("6212 6142")
-    c.jump(0x23, "mv_cm_loop")
+    c.add(1, R2)
+    c.cmp(4, R2)
+    c.bltu("mv_cm_loop")
 
-    c.emit("ef67 6602")
+    c.mov_l(R6, R7)
+    c.mov_l(0, R2)
     c.label("mv_wr_loop")
-    c.emit("712404 fec043 fec025 4735")
-    c.jump(0x20, "mv_wr_same")
-    c.emit("3c0801")
+    c.add(4, R2, R4)
+    c.movu_b(idx(R4, R0), R3)
+    c.movu_b(idx(R2, R0), R5)
+    c.cmp(R3, R5)
+    c.beq("mv_wr_same")
+    c.mov_b(1, disp(R0, 8))                 # moved = 1
     c.label("mv_wr_same")
-    c.emit("fe0a73 4bf7 6212 6142")
-    c.jump(0x23, "mv_wr_loop")
+    c.mov_b(R3, idx(R7, R10))
+    c.add(R15, R7)
+    c.add(1, R2)
+    c.cmp(4, R2)
+    c.bltu("mv_wr_loop")
 
-    c.emit("590109 6211 c70109 6141")
-    c.jw("bne", "mv_line_loop")
+    c.movu_b(disp(R0, 9), R1)
+    c.add(1, R1)
+    c.mov_b(R1, disp(R0, 9))
+    c.cmp(4, R1)
+    c.bne("mv_line_loop", wide=True)
 
-    c.emit("590108 6101")
-    c.jump(0x20, "mv_done")
+    c.movu_b(disp(R0, 8), R1)
+    c.cmp(0, R1)
+    c.beq("mv_done")
     c.call(spawn_pc)
-    c.emit(mov(6, SEQ), "5861 6211 c361")
+    c.mov_l(SEQ, R6)
+    c.movu_b(ind(R6), R1)
+    c.add(1, R1)
+    c.mov_b(R1, ind(R6))
     c.label("mv_done")
-    c.emit("62c0 6f6b 02")
+    c.add(12, R0)
+    c.popm(R6, R11)
+    c.rts()
 
     # =========================================================================
-    # 4. Helper: draw_5digits(R6 = value, R7 = y, R10 = theme_base)
+    # 3b. Helpers: decode_pb16, blit_pb16, draw_menu_border
+    # =========================================================================
+    # decode_pb16(R1 = src, R2 = dst, R3 = pixel_count)
+    # Clobbers R1..R3, R14, R15. Preserves R4..R13.
+    c.label("decode_pb16")
+    decode_pb16_pc = c.pc
+    c.pushm(R4, R5)
+    c.label("pb_loop")
+    c.cmp(0, R3)
+    c.beq("pb_done", wide=True)
+    c.movu_b(postinc(R1), R4)               # ctrl byte
+    c.btst(7, R4)
+    c.bne("pb_rep", wide=True)
+    c.add(1, R4)                            # literal count = ctrl + 1
+    c.sub(R4, R3)
+    c.label("pb_lit_loop")
+    c.movu_b(postinc(R1), R5)
+    c.shll(8, R5)
+    c.movu_b(postinc(R1), R14)
+    c.or_(R14, R5)
+    c.mov_w(R5, postinc(R2))
+    c.sub(1, R4)
+    c.bne("pb_lit_loop")
+    c.bra("pb_loop")
+    c.label("pb_rep")
+    c.and_(0x7F, R4)
+    c.add(1, R4)                            # repeat count = (ctrl & 0x7F) + 1
+    c.sub(R4, R3)
+    c.movu_b(postinc(R1), R5)
+    c.shll(8, R5)
+    c.movu_b(postinc(R1), R14)
+    c.or_(R14, R5)
+    c.label("pb_rep_loop")
+    c.mov_w(R5, postinc(R2))
+    c.sub(1, R4)
+    c.bne("pb_rep_loop")
+    c.bra("pb_loop")
+    c.label("pb_done")
+    c.popm(R4, R5)
+    c.rts()
+
+    # decode_idx(R1 = h, R2 = w, R4 = sprite_idx) -> SCRATCHPAD
+    # Clobbers R1..R3, R14, R15. Preserves R4..R13.
+    c.label("decode_idx")
+    decode_idx_pc = c.pc
+    c.mul(R1, R2)                           # R2 = pixel_count
+    c.mov_l(R2, R3)                         # R3 = pixel_count
+    c.mov_l(SPRITE_BASE, R14)
+    c.mov_l(R4, R1)
+    c.shll(2, R1)
+    c.add(R14, R1)
+    c.mov_l(ind(R1), R1)                    # offset = *(u32*)(SPRITE_BASE + idx*4)
+    c.add(R14, R1)                          # R1 = src
+    c.mov_l(SCRATCHPAD, R2)                 # R2 = dst
+    c.bra("decode_pb16", wide=True)         # tail call
+
+    # blit_pb16(R1 = h, R2 = w, R3 = Point*, R4 = sprite_idx)
+    # Decodes sprite into SCRATCHPAD and blits via fn_11023d.
+    # Preserves R6..R13.
+    c.label("blit_pb16")
+    blit_pb16_pc = c.pc
+    c.pushm(R1, R3)                         # h, w, Point*
+    c.call(decode_idx_pc)
+    c.popm(R1, R3)
+    c.mov_l(SCRATCHPAD, R4)
+    c.bra_a(p.fn_11023d)                    # tail call fn_11023d
+
+    # draw_menu_border(R1 = is_label 0/1, R2 = rgb565)
+    # Draws a 2px selection frame inside the 106px-wide SCRATCHPAD sprite.
+    # Clobbers R1..R5. Preserves R6..R13.
+    c.label("draw_menu_border")
+    border_pc = c.pc
+    c.pushm(R1, R3)
+    c.cmp(0, R1)
+    c.bne("dmb_lbl", wide=True)
+    # Icon (106x55): top horizontal bars at rows 1 & 2, cols 1..104
+    c.mov_l(SCRATCHPAD + 212 + 2, R1)
+    c.mov_l(104, R3)
+    c.sstr_w()
+    c.mov_l(SCRATCHPAD + 424 + 2, R1)
+    c.mov_l(104, R3)
+    c.sstr_w()
+    c.mov_l(SCRATCHPAD + 212, R4)           # start at row 1
+    c.mov_l(54, R5)                         # rows 1..54
+    c.bra("dmb_sides", wide=True)
+    c.label("dmb_lbl")
+    # Label (106x24): bottom horizontal bars at rows 21 & 22, cols 1..104
+    c.mov_l(SCRATCHPAD + 21 * 212 + 2, R1)
+    c.mov_l(104, R3)
+    c.sstr_w()
+    c.mov_l(SCRATCHPAD + 22 * 212 + 2, R1)
+    c.mov_l(104, R3)
+    c.sstr_w()
+    c.mov_l(SCRATCHPAD, R4)                 # start at row 0
+    c.mov_l(23, R5)                         # rows 0..22
+    c.label("dmb_sides")
+    c.mov_w(R2, disp(R4, 2))                # col 1
+    c.mov_w(R2, disp(R4, 4))                # col 2
+    c.mov_w(R2, disp(R4, 206))              # col 103
+    c.mov_w(R2, disp(R4, 208))              # col 104
+    c.add(212, R4)
+    c.sub(1, R5)
+    c.bne("dmb_sides")
+    c.popm(R1, R3)
+    c.rts()
+
+    # =========================================================================
+    # 4. Helper: draw_5digits(R6 = value, R7 = y)
     #    Centers 1..5 digits inside the 76px card (x=8..84, center=46).
-    #    Clobbers R1..R8, R14, R15. Preserves R9, R10.
+    #    Clobbers R1..R5, R8, R14, R15. Preserves R6, R7, R9, R10.
     # =========================================================================
     c.label("draw_5digits")
     draw5_pc = c.pc
-    c.emit("6e68")                          # PUSHM R6-R8
-    c.emit("6040")                          # SUB #4, R0 (Point)
+    c.pushm(R6, R8)
+    c.sub(4, R0)                            # Point
     # Count digits R5 (1..5)
-    c.emit("6615 ef61 66a2")                # R5 = 1, R1 = value, R2 = 10
+    c.mov_l(1, R5)
+    c.mov_l(R6, R1)
+    c.mov_l(10, R2)
     c.label("d5_cnt")
-    c.emit("61a1")                          # CMP #10, R1
-    c.jump(0x23, "d5_cnt_done")             # BLTU done
-    c.emit("fc2321 6215 6155")              # R1 /= 10 ; R5++ ; CMP #5, R5
-    c.jump(0x23, "d5_cnt")                  # BLTU cnt
+    c.cmp(10, R1)
+    c.bltu("d5_cnt_done")
+    c.div(R2, R1)
+    c.add(1, R5)
+    c.cmp(5, R5)
+    c.bltu("d5_cnt")
     c.label("d5_cnt_done")
     # Rightmost digit x: R8 = 35 + ((R5 * 11) >> 1)
-    c.emit("ef58 75180b 6818 718823")       # R8 = 35 + ((R5 * 11) >> 1)
+    c.mov_l(R5, R8)
+    c.mul(11, R8)
+    c.shlr(1, R8)
+    c.add(35, R8)
     c.label("d5_loop")
-    c.emit("66a2 ef63 fc2326")              # R2=10; R3=old; R6=old/10
-    c.emit("ef64 4f24 4343")                # R3 = digit (0..9)
-    c.emit("76138c01")                      # R3 *= 396 (0x018C = DIGIT_BYTES)
-    c.emit(mov(4, TH_DIGITS), "4ba4 4b34")  # R4 = theme_base + TH_DIGITS + digit*396
-    c.emit("d308 900f")                     # MOV.W R8, [R0] (x) ; MOV.W R7, 2[R0] (y)
-    c.emit("754112 75420b ef03")            # h=18, w=11, R3=Point*
-    c.emit("7ea5")                          # PUSH.L R5
-    c.call(p.fn_11023d)
-    c.emit("7eb5")                          # POP R5
-    c.emit("7188f5 6015 6105")              # x -= 11 ; R5-- ; CMP #0, R5
-    c.jump(0x21, "d5_loop")
-    c.emit("6240 6f68 02")                  # ADD #4, R0 ; POPM R6-R8 ; RTS
+    c.mov_l(10, R2)
+    c.mov_l(R6, R3)
+    c.div(R2, R6)                           # R6 = old / 10
+    c.mov_l(R6, R4)
+    c.mul(R2, R4)
+    c.sub(R4, R3)                           # R3 = digit (0..9)
+    c.mov_l(R3, R4)
+    c.add(IDX_DIGITS, R4)                   # R4 = sprite index (12..21)
+    c.mov_w(R8, ind(R0))                    # x
+    c.mov_w(R7, disp(R0, 2))                # y
+    c.mov_l(DIGIT_H, R1)
+    c.mov_l(DIGIT_W, R2)
+    c.mov_l(R0, R3)
+    c.push_l(R5)
+    c.call(blit_pb16_pc)
+    c.pop(R5)
+    c.add(-11, R8)                          # x -= 11
+    c.sub(1, R5)
+    c.cmp(0, R5)
+    c.bne("d5_loop")
+    c.add(4, R0)
+    c.popm(R6, R8)
+    c.rts()
 
     # =========================================================================
-    # 5. render_2048() -- full 2048.io dual-theme UI via fn_11023d
+    # 5. render_2048() -- full 2048.io UI (solid canvas + PackBits16 sprites)
     # =========================================================================
     c.label("render_2048")
     render_pc = c.pc
-    c.emit("6e6a")                          # PUSHM R6-R10
-    c.emit("6040")                          # SUB #4, R0 (Point {u16 x, u16 y})
+    c.pushm(R6, R10)
+    c.sub(4, R0)                            # Point {u16 x, u16 y}
 
-    # In-game UI uses Light sprites; Main MENU icon adapts to Light/Dark.
-    c.emit(mov(10, SPRITE_BASE))
-
-    # 1) Fill 320x280 canvas using 14 strips of 320x20 (y = 0, 20, ..., 260)
-    c.emit("6606")                          # R6 = y = 0
+    # 1) Fill 320x20 canvas strip in SCRATCHPAD with solid CANVAS_COLOR, blit 14x
+    c.mov_l(SCRATCHPAD, R1)
+    c.mov_l(CANVAS_COLOR, R2)
+    c.mov_l(CANVAS_W * CANVAS_H, R3)
+    c.sstr_w()
+    c.mov_l(0, R6)                          # y = 0
     c.label("rd_bg_loop")
-    c.emit("6601 d301 900e")                # x=0, y=R6 (MOV.W R6, 2[R0])
-    c.emit("754114 fb2a4001 ef03")          # h=20, w=320 (0x0140), R3=R0
-    c.emit(mov(4, TH_CANVAS), "4ba4")       # R4 = theme_base + TH_CANVAS
+    c.mov_l(0, R1)
+    c.mov_w(R1, ind(R0))                    # x = 0
+    c.mov_w(R6, disp(R0, 2))                # y = R6
+    c.mov_l(CANVAS_H, R1)
+    c.mov_l(CANVAS_W, R2)
+    c.mov_l(R0, R3)
+    c.mov_l(SCRATCHPAD, R4)
     c.call(p.fn_11023d)
-    c.emit("716614 fb1a1801 4716")          # R6 += 20 ; CMP #280 (0x0118), R6
-    c.jump(0x23, "rd_bg_loop")
+    c.add(CANVAS_H, R6)
+    c.mov_l(280, R1)
+    c.cmp(R1, R6)
+    c.bltu("rd_bg_loop")
 
     # 2) Left sidebar static cards (Title, SCORE card, BEST card, MENU New pill, VFO Exit hint)
-    def blit_const(x: int, y: int, w: int, h: int, rel_off: int) -> None:
-        # Set Point.x and Point.y
-        c.emit(mov(1, x) if x >= 16 else f"66{x:x}1", "d301")
-        c.emit(mov(1, y) if y >= 16 else f"66{y:x}1", "9009")
-        c.emit(mov(1, h) if h >= 256 else f"7541{h:02x}")
-        c.emit(mov(2, w) if w >= 256 else f"7542{w:02x}")
-        c.emit("ef03", mov(4, rel_off), "4ba4")
-        c.call(p.fn_11023d)
+    def blit_const(x: int, y: int, w: int, h: int, spr_idx: int) -> None:
+        c.mov_l(x, R1)
+        c.mov_w(R1, ind(R0))
+        c.mov_l(y, R1)
+        c.mov_w(R1, disp(R0, 2))
+        c.mov_l(h, R1)
+        c.mov_l(w, R2)
+        c.mov_l(R0, R3)
+        c.mov_l(spr_idx, R4)
+        c.call(blit_pb16_pc)
 
-    blit_const(6, 30, TITLE_W, TITLE_H, TH_TITLE)
+    blit_const(6, 30, TITLE_W, TITLE_H, IDX_TITLE)
     if localized:
-        c.emit(mov(1, p.settings_base + 0x1AAF), "5811 6101")
-        c.jump(0x20, "sidebar_ready")
-        c.emit(mov(10, SPRITE_BASE + TOTAL_SPRITE_BYTES - TH_SCORE_CARD))
-        c.label("sidebar_ready")
-    blit_const(8, 76, CARD_W, CARD_H, TH_SCORE_CARD)
-    blit_const(8, 130, CARD_W, CARD_H, TH_BEST_CARD)
-    blit_const(8, 188, BTN_W, BTN_H, TH_NEW_BTN)
-    blit_const(8, 224, HINT_W, HINT_H, TH_EXIT_HINT)
+        c.mov_l(p.settings_base + 0x1AAF, R1)
+        c.movu_b(ind(R1), R1)
+        c.cmp(0, R1)
+        c.beq("sb_en")
+        c.mov_l(IDX_ZH_SIDEBAR - IDX_SCORE_CARD, R10)
+        c.bra("sb_draw")
+        c.label("sb_en")
+        c.mov_l(0, R10)
+        c.label("sb_draw")
 
-    if localized:
-        c.emit(mov(10, SPRITE_BASE))
+        def blit_sidebar(x: int, y: int, w: int, h: int, spr_idx: int) -> None:
+            c.mov_l(x, R1)
+            c.mov_w(R1, ind(R0))
+            c.mov_l(y, R1)
+            c.mov_w(R1, disp(R0, 2))
+            c.mov_l(h, R1)
+            c.mov_l(w, R2)
+            c.mov_l(R0, R3)
+            c.mov_l(spr_idx, R4)
+            c.add(R10, R4)                  # R4 += R10 (0 for EN, +8 for ZH)
+            c.call(blit_pb16_pc)
+
+        blit_sidebar(8, 76, CARD_W, CARD_H, IDX_SCORE_CARD)
+        blit_sidebar(8, 130, CARD_W, CARD_H, IDX_BEST_CARD)
+        blit_sidebar(8, 188, BTN_W, BTN_H, IDX_NEW_BTN)
+        blit_sidebar(8, 224, HINT_W, HINT_H, IDX_EXIT_HINT)
+    else:
+        blit_const(8, 76, CARD_W, CARD_H, IDX_SCORE_CARD)
+        blit_const(8, 130, CARD_W, CARD_H, IDX_BEST_CARD)
+        blit_const(8, 188, BTN_W, BTN_H, IDX_NEW_BTN)
+        blit_const(8, 224, HINT_W, HINT_H, IDX_EXIT_HINT)
 
     # 3) Draw SCORE & BEST 5-digit numbers inside their cards
-    c.emit(mov(6, SCORE), "ec66 754761")    # R6 = SCORE, R7 = y = 97 (0x61)
+    c.mov_l(SCORE, R6)
+    c.mov_l(ind(R6), R6)
+    c.mov_l(97, R7)                         # y = 97 (0x61)
     c.call(draw5_pc)
-    c.emit(mov(6, BEST), "ec66 754797")     # R6 = BEST,  R7 = y = 151 (0x97)
+    c.mov_l(BEST, R6)
+    c.mov_l(ind(R6), R6)
+    c.mov_l(151, R7)                        # y = 151 (0x97)
     c.call(draw5_pc)
 
     # 4) Unified 220x220 rounded board outer frame strips at (92, 30)
-    blit_const(92, 30, BRD_H_W, BRD_H_H, TH_BRD_TOP)
-    blit_const(92, 244, BRD_H_W, BRD_H_H, TH_BRD_BOT)
-    blit_const(92, 36, BRD_V_W, BRD_V_H, TH_BRD_L)
-    blit_const(306, 36, BRD_V_W, BRD_V_H, TH_BRD_R)
+    blit_const(92, 30, BRD_H_W, BRD_H_H, IDX_BRD_TOP)
+    blit_const(92, 244, BRD_H_W, BRD_H_H, IDX_BRD_BOT)
+    blit_const(92, 36, BRD_V_W, BRD_V_H, IDX_BRD_L)
+    blit_const(306, 36, BRD_V_W, BRD_V_H, IDX_BRD_R)
 
     # 5) Draw 4x4 seamless 52x52 tiles at x = 98 + c*52, y = 36 + r*52
-    c.emit(mov(9, BOARD))
-    c.emit("6606")                          # R6 = r = 0
+    c.mov_l(BOARD, R9)
+    c.mov_l(0, R6)                          # r = 0
     c.label("rd_row_loop")
-    c.emit("6607")                          # R7 = c = 0
+    c.mov_l(0, R7)                          # c = 0
     c.label("rd_col_loop")
-    c.emit("ef61 6c21 4b71 fec914")         # R4 = BOARD[r*4 + c]
-    c.emit("61b4")
-    c.jump(0x25, "rd_val_ok")
-    c.emit("66b4")
-    c.label("rd_val_ok")
-    c.emit("76142015 4ba4")                 # R4 = theme_base + val * 5408 (TH_TILES == 0)
-    c.emit("ef71 751134 72116200 d301")     # x = c*52 + 98 (0x62)
-    c.emit("ef61 751134 72112400 9009")     # y = r*52 + 36 (0x24)
-    c.emit("754134 754234 ef03")            # h=52, w=52, R3=Point*
-    c.call(p.fn_11023d)
-    c.emit("6217 6147")
-    c.jump(0x23, "rd_col_loop")
-    c.emit("6216 6146")
-    c.jump(0x23, "rd_row_loop")
+    c.mov_l(R6, R1)
+    c.shll(2, R1)
+    c.add(R7, R1)
+    c.movu_b(idx(R1, R9), R4)               # BOARD[r*4 + c]
+    c.cmp(11, R4)
+    c.bleu("rd_val_ok")
+    c.mov_l(11, R4)
+    c.label("rd_val_ok")                    # R4 = tile index 0..11 (IDX_TILES == 0)
+    c.mov_l(R7, R1)
+    c.mul(TILE_SIZE, R1)
+    c.add(98, R1)
+    c.mov_w(R1, ind(R0))                    # x = c*52 + 98
+    c.mov_l(R6, R1)
+    c.mul(TILE_SIZE, R1)
+    c.add(36, R1)
+    c.mov_w(R1, disp(R0, 2))                # y = r*52 + 36
+    c.mov_l(TILE_SIZE, R1)
+    c.mov_l(TILE_SIZE, R2)
+    c.mov_l(R0, R3)
+    c.call(blit_pb16_pc)
+    c.add(1, R7)
+    c.cmp(4, R7)
+    c.bltu("rd_col_loop")
+    c.add(1, R6)
+    c.cmp(4, R6)
+    c.bltu("rd_row_loop")
 
-    c.emit("6240 6f6a 02")                  # ADD #4, R0 ; POPM R6-R10 ; RTS
+    c.add(4, R0)
+    c.popm(R6, R10)
+    c.rts()
 
     # =========================================================================
-    # 6. Main MENU Page 2 hooks (with Light/Dark theme auto-switching):
+    # 6. Main MENU Page 2 hooks (with Light/Dark theme + runtime selection box):
     # =========================================================================
     rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes.fromhex("66bf")      # mov.l #11, r15
     rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes.fromhex("61a3")  # cmp #10, r3
@@ -434,56 +724,96 @@ def install(
 
     c.label("menu_id_hook")
     rx[p.g2048_menu_id_hook : p.g2048_menu_id_hook + 8] = branch(p.g2048_menu_id_hook, c.pc) + b"\x03\x03\x03\x03"
-    c.emit("ec78 621e 6215 5888")           # R8 = byte[[R7]], R14++, R5++
-    c.emit("61be")                          # CMP #11, R14 (was item index 10?)
-    c.jump(0x21, "mih_ret")
-    c.emit("66b8")                          # MOV.L #11, R8 (2048 icon ID)
+    c.mov_l(ind(R7), R8)
+    c.add(1, R14)
+    c.add(1, R5)
+    c.movu_b(ind(R8), R8)                   # R8 = byte[[R7]], R14++, R5++
+    c.cmp(11, R14)                          # was item index 10?
+    c.bne("mih_ret")
+    c.mov_l(11, R8)                         # 2048 icon ID
     c.label("mih_ret")
-    c.emit(branch(c.pc, p.g2048_menu_id_hook + 8))
+    c.bra_a(p.g2048_menu_id_hook + 8)
 
     c.label("menu_icon_hook")
     c.hook(p.g2048_menu_ico_hook)           # replaces ec6f cfe7 ec02 (6 bytes)
-    c.emit("61be")                          # CMP #11, R14 (icon ID == 11?)
-    c.jump(0x20, "mico_draw_2048")
-    c.emit("ec6f cfe7 ec02")
-    c.emit(branch(c.pc, p.g2048_menu_ico_hook + 6))
+    c.cmp(11, R14)                          # icon ID == 11?
+    c.beq("mico_draw_2048")
+    c.mov_l(ind(R6), R15)
+    c.mov_b(R14, R7)
+    c.mov_l(ind(R0), R2)
+    c.bra_a(p.g2048_menu_ico_hook + 6)
 
     c.label("mico_draw_2048")
     # R10 = slot, [R0] = selected slot, R6 = &slot_rects, R13 = rect_table_base
-    # Use R7 = theme_base (R7, R9, R14, R15 are scratch)
-    c.emit("ec02 472a fcdb90")              # R9 = (R10 == [R0]) ? 1 : 0
-    c.emit(mov(7, SPRITE_BASE))
-    c.emit(mov(1, p.theme_ram), "5811 6101")
-    c.jump(0x20, "mico_th_ok")
-    c.emit(mov(1, MENU_THEME_STRIDE), "4b17")    # R7 += MENU_THEME_STRIDE (Dark menu icon)
-    c.label("mico_th_ok")
+    # Use R7 = theme_is_dark (0 or 1); R9 = is_selected (0 or 1)
+    c.mov_l(ind(R0), R2)
+    c.cmp(R2, R10)
+    c.sceq_l(R9)                            # R9 = (R10 == [R0]) ? 1 : 0
+    c.mov_l(p.theme_ram, R1)
+    c.movu_b(ind(R1), R7)                   # R7 = 0 (light) or !=0 (dark)
 
-    # 1) Draw 106x55 icon at [R6] rect
-    c.emit("ec6f 6c3f 4bdf")                # R15 = R13 + ([R6] << 3)
-    c.emit("dcf1 9201 d5f00109")            # 16[R0] = x, 18[R0] = y
-    c.emit("6109")
-    c.jump(0x21, "mico_ico_sel")
-    c.emit(mov(4, TH_MENU_ICO_NORM))
-    c.jump(0x2E, "mico_ico_blit")
-    c.label("mico_ico_sel")
-    c.emit(mov(4, TH_MENU_ICO_SEL))
+    # 1) Decode & optionally border 106x55 icon, blit at [R6] rect
+    c.mov_l(ind(R6), R15)
+    c.shll(3, R15)
+    c.add(R13, R15)                         # R15 = R13 + ([R6] << 3)
+    c.mov_w(ind(R15), R1)
+    c.mov_w(R1, disp(R0, 16))               # 16[R0] = x
+    c.mov_w(disp(R15, 2), disp(R0, 18))     # 18[R0] = y
+    c.mov_l(MENU_ICO_H, R1)
+    c.mov_l(MENU_ICO_W, R2)
+    c.mov_l(IDX_MENU_ICO_LIGHT, R4)
+    c.cmp(0, R7)
+    c.beq("mico_ico_th")
+    c.mov_l(IDX_MENU_ICO_DARK, R4)
+    c.label("mico_ico_th")
+    c.call(decode_idx_pc)
+    c.cmp(0, R9)
+    c.beq("mico_ico_blit")
+    c.mov_l(0, R1)
+    c.mov_l(MENU_SEL_BLUE_LIGHT, R2)
+    c.cmp(0, R7)
+    c.beq("mico_ico_bcol")
+    c.mov_l(MENU_SEL_BLUE_DARK, R2)
+    c.label("mico_ico_bcol")
+    c.call(border_pc)
     c.label("mico_ico_blit")
-    c.emit("4b74 754137 75426a 710310")     # R4 += R7; h=55, w=106, R3=R0+16
+    c.mov_l(MENU_ICO_H, R1)
+    c.mov_l(MENU_ICO_W, R2)
+    c.add(16, R0, R3)                       # R3 = R0 + 16
+    c.mov_l(SCRATCHPAD, R4)
     c.call(p.fn_11023d)
 
-    # 2) Draw 106x24 label at 4[R6] rect
-    c.emit("ed6f01 6c3f 4bdf")              # R15 = R13 + (4[R6] << 3)
-    c.emit("dcf1 9201 d5f00109")
-    c.emit("6109")
-    c.jump(0x21, "mico_lbl_sel")
-    c.emit(mov(4, TH_MENU_LBL_NORM))
-    c.jump(0x2E, "mico_lbl_blit")
-    c.label("mico_lbl_sel")
-    c.emit(mov(4, TH_MENU_LBL_SEL))
+    # 2) Decode & optionally border 106x24 label, blit at 4[R6] rect
+    c.mov_l(disp(R6, 4), R15)
+    c.shll(3, R15)
+    c.add(R13, R15)                         # R15 = R13 + (4[R6] << 3)
+    c.mov_w(ind(R15), R1)
+    c.mov_w(R1, disp(R0, 16))               # 16[R0] = x
+    c.mov_w(disp(R15, 2), disp(R0, 18))     # 18[R0] = y
+    c.mov_l(MENU_LBL_H, R1)
+    c.mov_l(MENU_LBL_W, R2)
+    c.mov_l(IDX_MENU_LBL_LIGHT, R4)
+    c.cmp(0, R7)
+    c.beq("mico_lbl_th")
+    c.mov_l(IDX_MENU_LBL_DARK, R4)
+    c.label("mico_lbl_th")
+    c.call(decode_idx_pc)
+    c.cmp(0, R9)
+    c.beq("mico_lbl_blit")
+    c.mov_l(1, R1)
+    c.mov_l(MENU_SEL_BLUE_LIGHT, R2)
+    c.cmp(0, R7)
+    c.beq("mico_lbl_bcol")
+    c.mov_l(MENU_SEL_BLUE_DARK, R2)
+    c.label("mico_lbl_bcol")
+    c.call(border_pc)
     c.label("mico_lbl_blit")
-    c.emit("4b74 754118 75426a 710310")     # R4 += R7; h=24, w=106, R3=R0+16
+    c.mov_l(MENU_LBL_H, R1)
+    c.mov_l(MENU_LBL_W, R2)
+    c.add(16, R0, R3)                       # R3 = R0 + 16
+    c.mov_l(SCRATCHPAD, R4)
     c.call(p.fn_11023d)
-    c.emit(branch(c.pc, p.fn_12e1b9))
+    c.bra_a(p.fn_12e1b9)
 
     # =========================================================================
     # 7. Hook keypad scan loop
@@ -491,104 +821,143 @@ def install(
     c.label("key_hook")
     key_hook_pc = c.pc
     c.hook(p.g2048_key_hook)
-    c.emit(mov(6, ACTIVE), "586e 610e")
-    c.jw("bne", "kh_playing")
+    c.mov_l(ACTIVE, R6)
+    c.movu_b(ind(R6), R14)
+    c.cmp(0, R14)
+    c.bne("kh_playing", wide=True)
 
-    c.emit(mov(6, p.ram_screen), "5c6e 611e")
-    c.jump(0x21, "kh_normal")
-    c.emit(mov(6, p.ram_menu_idx), "5c6e 61ae")
-    c.jump(0x21, "kh_normal")
-    c.emit(mov(6, key_scan_row1), "586e 7c1e")
-    c.jump(0x20, "kh_normal")
-    c.emit(mov(6, key_prev_row1), "586e 7c1e")
-    c.jump(0x21, "kh_normal")
+    c.mov_l(p.ram_screen, R6)
+    c.movu_w(ind(R6), R14)
+    c.cmp(1, R14)
+    c.bne("kh_normal")
+    c.mov_l(p.ram_menu_idx, R6)
+    c.movu_w(ind(R6), R14)
+    c.cmp(10, R14)
+    c.bne("kh_normal")
+    c.mov_l(key_scan_row1, R6)
+    c.movu_b(ind(R6), R14)
+    c.btst(1, R14)
+    c.beq("kh_normal")
+    c.mov_l(key_prev_row1, R6)
+    c.movu_b(ind(R6), R14)
+    c.btst(1, R14)
+    c.bne("kh_normal")
 
     # Launch 2048!
-    c.emit(mov(6, ACTIVE), "f86401")
-    c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS), "ec6e e37e")
-    c.emit("6e15")
+    c.mov_l(ACTIVE, R6)
+    c.mov_b(1, ind(R6))
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(PREV_KEYS, R7)
+    c.mov_l(ind(R6), R14)
+    c.mov_l(R14, ind(R7))
+    c.pushm(R1, R5)
     c.call(init_pc)
     c.call(p.fn_89b03)
     c.call(p.ss_backlight)
-    c.emit("6f15")
-    c.jw("bra", "kh_swallow")
+    c.popm(R1, R5)
+    c.bra("kh_swallow", wide=True)
 
     c.label("kh_normal")
     if key_hook_next is not None:
-        c.emit(branch(c.pc, key_hook_next))
+        c.bra_a(key_hook_next)
     else:
-        c.emit(mov(6, p.g2048_key_ram))
-        c.emit(branch(c.pc, p.g2048_key_hook + 6))
+        c.mov_l(p.g2048_key_ram, R6)
+        c.bra_a(p.g2048_key_hook + 6)
 
     c.label("kh_playing")
-    c.emit(mov(6, RNG), "ec6e 621e e36e")
-    c.emit("6e15")
-    c.emit(mov(6, key_scan_base), mov(7, PREV_KEYS))
+    c.mov_l(RNG, R6)
+    c.mov_l(ind(R6), R14)
+    c.add(1, R14)
+    c.mov_l(R14, ind(R6))
+    c.pushm(R1, R5)
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(PREV_KEYS, R7)
 
     # Any front-panel key rising edge refreshes the LCD backlight auto-off timer.
-    c.emit("ec61 ec72 7e02 5321 6101")
-    c.jump(0x20, "kh_no_bl_wake")
+    c.mov_l(ind(R6), R1)
+    c.mov_l(ind(R7), R2)
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.cmp(0, R1)
+    c.beq("kh_no_bl_wake")
     c.call(p.ss_backlight)
     c.label("kh_no_bl_wake")
 
     # Row 1: LEFT (bit 1), MENU (bit 2 -> New game)
-    c.emit("5861 5872 c371 7e02 5321")
-    c.emit("7c21")
-    c.jump(0x20, "kh_chk_left")
+    c.movu_b(ind(R6), R1)
+    c.movu_b(ind(R7), R2)
+    c.mov_b(R1, ind(R7))
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.btst(2, R1)
+    c.beq("kh_chk_left")
     c.call(init_pc)
     c.call(p.fn_89b03)
-    c.jw("bra", "kh_done_keys")
+    c.bra("kh_done_keys", wide=True)
 
     c.label("kh_chk_left")
-    c.emit("7c11")
-    c.jump(0x20, "kh_row2")
-    c.emit("6601")
+    c.btst(1, R1)
+    c.beq("kh_row2")
+    c.mov_l(0, R1)
     c.call(move_pc)
     c.call(p.fn_89b03)
-    c.jw("bra", "kh_done_keys")
+    c.bra("kh_done_keys", wide=True)
 
     # Row 2: DOWN (bit 0), UP (bit 2)
     c.label("kh_row2")
-    c.emit("596101 597201 c77101 7e02 5321")
-    c.emit("7c01")
-    c.jump(0x20, "kh_chk_up")
-    c.emit("6631")
+    c.movu_b(disp(R6, 1), R1)
+    c.movu_b(disp(R7, 1), R2)
+    c.mov_b(R1, disp(R7, 1))
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.btst(0, R1)
+    c.beq("kh_chk_up")
+    c.mov_l(3, R1)
     c.call(move_pc)
     c.call(p.fn_89b03)
-    c.jump(0x2E, "kh_done_keys")
+    c.bra("kh_done_keys")
 
     c.label("kh_chk_up")
-    c.emit("7c21")
-    c.jump(0x20, "kh_row3")
-    c.emit("6621")
+    c.btst(2, R1)
+    c.beq("kh_row3")
+    c.mov_l(2, R1)
     c.call(move_pc)
     c.call(p.fn_89b03)
-    c.jump(0x2E, "kh_done_keys")
+    c.bra("kh_done_keys")
 
     # Row 3: RIGHT (bit 1), V_MHZ / VFO (bit 2 -> Exit)
     c.label("kh_row3")
-    c.emit("596102 597202 c77102 7e02 5321")
-    c.emit("7c21")
-    c.jump(0x20, "kh_chk_right")
-    c.emit(mov(6, ACTIVE), "f86400")
+    c.movu_b(disp(R6, 2), R1)
+    c.movu_b(disp(R7, 2), R2)
+    c.mov_b(R1, disp(R7, 2))
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.btst(2, R1)
+    c.beq("kh_chk_right")
+    c.mov_l(ACTIVE, R6)
+    c.mov_b(0, ind(R6))
     c.call(p.fn_89b03)
-    c.jump(0x2E, "kh_done_keys")
+    c.bra("kh_done_keys")
 
     c.label("kh_chk_right")
-    c.emit("7c11")
-    c.jump(0x20, "kh_done_keys")
-    c.emit("6611")
+    c.btst(1, R1)
+    c.beq("kh_done_keys")
+    c.mov_l(1, R1)
     c.call(move_pc)
     c.call(p.fn_89b03)
 
     c.label("kh_done_keys")
     for fn_pc in on_activity_fns or ():
         c.call(fn_pc)
-    c.emit("6f15")
+    c.popm(R1, R5)
 
     c.label("kh_swallow")
-    c.emit(mov(6, key_scan_base), mov(7, key_prev_base), "ec6e e37e")
-    c.emit("6f6a 02")
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(key_prev_base, R7)
+    c.mov_l(ind(R6), R14)
+    c.mov_l(R14, ind(R7))
+    c.popm(R6, R10)
+    c.rts()
 
     # =========================================================================
     # 8. LCD compare & render hooks (chained via generic next-handler vectors)
@@ -596,55 +965,83 @@ def install(
     c.label("lcd_cmp_hook")
     lcd_cmp_pc = c.pc
     rx[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, lcd_cmp_pc, 5)
-    c.emit(mov(14, ACTIVE), "58ef 59e503 475f")
-    c.jump(0x21, "lc_changed")
-    c.emit("610f")
-    c.jump(0x20, "lc_chain_next")
-    c.emit("59ef02 59e501 475f")
-    c.jump(0x21, "lc_changed")
+    c.mov_l(ACTIVE, R14)
+    c.movu_b(ind(R14), R15)
+    c.movu_b(disp(R14, 3), R5)
+    c.cmp(R5, R15)
+    c.bne("lc_changed")
+    c.cmp(0, R15)
+    c.beq("lc_chain_next")
+    c.movu_b(disp(R14, 2), R15)
+    c.movu_b(disp(R14, 1), R5)
+    c.cmp(R5, R15)
+    c.bne("lc_changed")
     c.label("lc_chain_next")
-    c.emit(branch(c.pc, lcd_cmp_next))
+    c.bra_a(lcd_cmp_next)
     c.label("lc_changed")
-    c.emit("6611 02")
+    c.mov_l(1, R1)
+    c.rts()
 
     c.label("lcd_draw_hook")
     lcd_draw_pc = c.pc
-    rx[p.ss_lcd_draw : p.ss_lcd_draw + 6] = branch(p.ss_lcd_draw, lcd_draw_pc) + b"\x03\x03"
-    c.emit(mov(15, ACTIVE), "58ff 610f")
-    c.jump(0x21, "ld_game")
-    c.emit(mov(1, LAST_ACTIVE), "5812 6102")
-    c.jump(0x20, "ld_chain_next")
-    c.emit("f81400", mov(8, 0xFFFF), "ef81")
+    c.hook(p.ss_lcd_draw)
+    c.mov_l(ACTIVE, R15)
+    c.movu_b(ind(R15), R15)
+    c.cmp(0, R15)
+    c.bne("ld_game")
+    c.mov_l(LAST_ACTIVE, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("ld_chain_next")
+    c.mov_b(0, ind(R1))
+    c.mov_l(0xFFFF, R8)
+    c.mov_l(R8, R1)
     c.call(p.fn_12d808)
-    c.emit("5b7e")
+    c.movu_b(R7, R14)
     c.label("ld_chain_next")
     if lcd_draw_next is not None:
-        c.emit(branch(c.pc, lcd_draw_next))
+        c.bra_a(lcd_draw_next)
     else:
-        c.emit(mov(15, p.ss_lcd_draw_imm))
-        c.emit(branch(c.pc, p.ss_lcd_draw + 6))
+        c.mov_l(p.ss_lcd_draw_imm, R15)
+        c.bra_a(p.ss_lcd_draw + 6)
 
     c.label("ld_game")
-    c.emit(mov(1, LAST_ACTIVE), "5812 6102")
-    c.jump(0x20, "ld_do_draw")
-    c.emit(mov(2, SEQ), "5822", mov(1, DRAWN_SEQ), "5813 4723")
-    c.jump(0x21, "ld_do_draw")
-    c.emit(branch(c.pc, p.fn_12b91b))
+    c.mov_l(LAST_ACTIVE, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("ld_do_draw")
+    c.mov_l(SEQ, R2)
+    c.movu_b(ind(R2), R2)
+    c.mov_l(DRAWN_SEQ, R1)
+    c.movu_b(ind(R1), R3)
+    c.cmp(R2, R3)
+    c.bne("ld_do_draw")
+    c.bra_a(p.fn_12b91b)
     c.label("ld_do_draw")
-    c.emit(mov(1, LAST_ACTIVE), "f81401")
-    c.emit(mov(2, SEQ), "5822", mov(1, DRAWN_SEQ), "c312")
-    c.emit(mov(1, 0xFFFF))
+    c.mov_l(LAST_ACTIVE, R1)
+    c.mov_b(1, ind(R1))
+    c.mov_l(SEQ, R2)
+    c.movu_b(ind(R2), R2)
+    c.mov_l(DRAWN_SEQ, R1)
+    c.mov_b(R2, ind(R1))
+    c.mov_l(0xFFFF, R1)
     c.call(p.fn_12d808)
     c.call(render_pc)
-    c.emit(branch(c.pc, p.fn_12b91b))
+    c.bra_a(p.fn_12b91b)
 
     # =========================================================================
     # 9. Startup state clear (36 bytes = 9 words at GSTATE)
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
-    stores = [bytes([0xE7, 0xEF, i]) for i in range(1, GSTATE_SIZE // 4)]
-    c.startup(p, startup_next, mov(14, GSTATE), "660f e3ef", *stores)
+
+    def _clear_state() -> None:
+        c.mov_l(GSTATE, R14)
+        c.mov_l(0, R15)
+        for off in range(0, GSTATE_SIZE, 4):
+            c.mov_l(R15, disp(R14, off))
+
+    c.startup(p, startup_next, _clear_state)
 
     c.finish()
     code_size = c.pc - code_off
@@ -671,21 +1068,20 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ram_addr = ctx.alloc_ram_state(GSTATE_SIZE, "game_2048")
     assert ram_addr == GSTATE, f"Expected GSTATE {GSTATE:#x}, got {ram_addr:#x}"
 
-    # Pack Light + Dark dual-theme RGB565 sprites with NorResHeader into component4.bin
-    sprites = build_sprites()
+    # Pack PackBits16 indexed sprites with NorResHeader into component4.bin
     labels = ctx.app_labels.get("game_2048")
+    extra_sidebar: list[bytes] | None = None
     if labels:
         translated = {k.decode("ascii"): firmware_text.decode_text(v, ctx.zh_mapping) for k, v in labels.items()}
         font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
-        sidebar = b"".join(image_to_rgb565_be(im) for im in localized_sidebar(translated, font_path))
-        assert len(sidebar) == TH_MENU_ICO_NORM - TH_SCORE_CARD
-        sprites += sidebar
+        extra_sidebar = [image_to_rgb565_be(im) for im in localized_sidebar(translated, font_path)]
+    sprites = build_sprites(extra_sidebar=extra_sidebar)
     nor_blob = hub.pack_nor_resource(
         app_id,
         RES_VER,
         sprites,
-        theme_stride=MENU_THEME_STRIDE,
-        flags=hub.NOR_FLAG_RGB565_DIRECT,
+        theme_stride=0,
+        flags=hub.NOR_FLAG_PACKBITS16,
     )
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "game_2048")
     sprite_va = nor_va + hub.NOR_RES_HDR_SIZE
@@ -730,7 +1126,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.register_app(
         hub.AppDescriptor(
             app_id=app_id,
-            flags=hub.FLAG_MAIN_MENU | hub.FLAG_DUAL_THEME,
+            flags=hub.FLAG_MAIN_MENU | hub.FLAG_DUAL_THEME | hub.FLAG_USES_SCRATCHPAD,
             app_ver=APP_VER,
             slug="game_2048",
             code_start=BASE + code_off,

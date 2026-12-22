@@ -16,10 +16,10 @@ from emu.runtime.models import ID52_PLUS_MODEL
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 from tools._id52.dat import pack, unpack, word_swap
+from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES, PROBES
+from tools.apps.fw_resolve import BASE, resolve_profile
 from tools.apps.memory_scope import FREQ, OUT, SCOPE, SLOTS, STATE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
-from tools.analysis.paths import DEFAULT_EEPROM, PROBES, FIXTURES
-from tools.apps.fw_resolve import BASE, resolve_profile
 
 
 def check_mr_samples(samples, *, delayed=False):
