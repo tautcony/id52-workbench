@@ -138,8 +138,6 @@ class FirmwareProfile:
     fn_band_chk: int
     fn_get_step: int
     fn_scope_clear_all: int
-    fn_ef9da3: int
-    fn_988d0: int
 
     # Screen Saver hooks & displaced operands
     ss_startup: int
@@ -158,11 +156,7 @@ class FirmwareProfile:
     scope_quick: int
     scope_hide_mode: int
     scope_validate: int
-    scope_rx_latch: int
-    fn_scope_swap_active: int
     fn_validate_mode_freq: int
-    fn_rx_flag32: int
-    fn_dual_band: int
     scope_freq: int
     scope_disp1: int
     scope_disp2: int
@@ -186,10 +180,6 @@ class FirmwareProfile:
     scope_mode_band_clr: int
     scope_mode_cursor_wr: int
     scope_empty_rf_guard: int
-    scope_tone_hw_bypass: int
-    scope_sq_empty_ch: int
-    scope_sq_tone_bypass: int
-    scope_sq_mode_chk: int
 
     # 2048 hooks & displaced operand
     g2048_menu_cnt: int
@@ -397,22 +387,15 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         rx, "7e a6 ef 16 39 ?? ?? fb e2 ?? ?? 04 00 58 ee 61 0e 13 66 16 5b 62 66 03 ef 34 05",
         name="scope_validate", lo=scope_freq, hi=scope_freq + 0x800,
     )
-    scope_rx_latch = find_unique(
+    rx_dispatch = find_unique(
         rx, "c5 0a 07 28 05 ?? ?? ?? fb e2 ?? ?? 03 00 c7 a1 29 ef 81",
-        name="scope_rx_latch", lo=0xF0000, hi=0x120000, offset=4,
+        name="rx_dispatch", lo=0xF0000, hi=0x120000, offset=4,
     )
-    fn_scope_swap_active = _read_branch24_target(rx, scope_rx_latch)
-    fn_dual_band = _read_branch24_target(rx, fn_scope_swap_active + 2)
     validate_call = find_unique(
         rx, "b2 7a a0 7b 05 ?? ?? ?? 85 ?? 3f 6b 08",
-        name="validate_call", lo=scope_rx_latch, hi=scope_rx_latch + 0x200, offset=4,
+        name="validate_call", lo=rx_dispatch, hi=rx_dispatch + 0x200, offset=4,
     )
     fn_validate_mode_freq = _read_branch24_target(rx, validate_call)
-    flag_call = find_unique(
-        rx, "85 f1 ef d1 05 ?? ?? ?? c7 71 20 ef d1 05 ?? ?? ?? c7 71 21",
-        name="flag_call", lo=validate_call, hi=validate_call + 0x200, offset=4,
-    )
-    fn_rx_flag32 = _read_branch24_target(rx, flag_call)
     scope_disp1 = find_unique(
         rx,
         "e9 75 4e ff 2e 3c ef 81 05 ?? ?? ?? 66 1e ef 19 2e 30 fb e2",
@@ -606,41 +589,6 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=0xF8000,
         hi=0x108000,
     )
-    scope_tone_hw_bypass = find_unique(
-        rx,
-        "71 03 07 71 02 06 ef 61 05 ?? ?? ?? ef 61 05",
-        name="scope_tone_hw_bypass",
-        lo=0xF8000,
-        hi=0x108000,
-        offset=8,
-    )
-    fn_ef9da3 = _read_branch24_target(rx, scope_tone_hw_bypass)
-    scope_sq_empty_ch = find_unique(
-        rx,
-        "59 ee 28 61 1e 24 35 ef 61 05 ?? ?? ?? 61 01 20 2b",
-        name="scope_sq_empty_ch",
-        lo=0xF0000,
-        hi=0x102000,
-        offset=9,
-    )
-    scope_sq_tone_bypass = find_unique(
-        rx,
-        "6e 6a ef 16 39 ?? ?? ef 17 ef 61 05 ?? ?? ?? ef 18",
-        name="scope_sq_tone_bypass",
-        lo=0xF0000,
-        hi=0x102000,
-        offset=11,
-    )
-    fn_988d0 = _read_branch24_target(rx, scope_sq_tone_bypass)
-    scope_sq_mode_chk = find_unique(
-        rx,
-        "ff 2e 69 ef 61 f0 ee 39 ?? ?? 61 51 fb a2",
-        name="scope_sq_mode_chk",
-        lo=0xF0000,
-        hi=0x102000,
-        offset=3,
-    )
-
     # 7. Game 2048 hooks
     g2048_menu_cnt = find_unique(
         rx,
@@ -926,8 +874,6 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         fn_band_chk=fn_band_chk,
         fn_get_step=fn_get_step,
         fn_scope_clear_all=fn_scope_clear_all,
-        fn_ef9da3=fn_ef9da3,
-        fn_988d0=fn_988d0,
         ss_startup=ss_startup,
         ss_startup_op=ss_startup_op,
         ss_startup_ram=ss_startup_ram,
@@ -942,11 +888,7 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         scope_quick=scope_quick,
         scope_hide_mode=scope_hide_mode,
         scope_validate=scope_validate,
-        scope_rx_latch=scope_rx_latch,
-        fn_scope_swap_active=fn_scope_swap_active,
         fn_validate_mode_freq=fn_validate_mode_freq,
-        fn_rx_flag32=fn_rx_flag32,
-        fn_dual_band=fn_dual_band,
         scope_freq=scope_freq,
         scope_disp1=scope_disp1,
         scope_disp2=scope_disp2,
@@ -970,10 +912,6 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         scope_mode_band_clr=scope_mode_band_clr,
         scope_mode_cursor_wr=scope_mode_cursor_wr,
         scope_empty_rf_guard=scope_empty_rf_guard,
-        scope_tone_hw_bypass=scope_tone_hw_bypass,
-        scope_sq_empty_ch=scope_sq_empty_ch,
-        scope_sq_tone_bypass=scope_sq_tone_bypass,
-        scope_sq_mode_chk=scope_sq_mode_chk,
         g2048_menu_cnt=g2048_menu_cnt,
         g2048_menu_rwrap=g2048_menu_rwrap,
         g2048_menu_lwrap=g2048_menu_lwrap,

@@ -14,22 +14,47 @@ from tools.analysis.probe_hw import create_session
 from tools.analysis.sd_image import make_fat32_image
 
 
-def probe_qso(dat: Path, out: Path):
+def probe_qso(dat: Path, out: Path, *, after_scope=False):
     """Exercise RX recording with a simulated carrier, without injecting microphone audio."""
     rom, _, dsp, flash = [data for _, data in unpack(dat.read_bytes())[0]]
     sd = make_fat32_image()
     session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(),
                          diagnostics=False, sd_image=sd)
     session._advance_ticks(11400)
+    # ID-52E 1.27, receiver A. Record the snapshot used by scope and QSO separately.
+    def snapshot():
+        return tuple(session.mem.read_u8(0x41B18 + off) for off in (0x464, 0x466, 0x467))
+
     hz = session.rf.tuned[0]
     session.rf.configure([dict(frequency_hz=hz, bandwidth_hz=4000, strength=100)])
     session._advance_ticks(1200)
+    print("carrier", hz, snapshot(), flush=True)
     assert session.busy_led_on()
+    assert snapshot() == (1, 1, 1), snapshot()
     out.mkdir(parents=True, exist_ok=True)
 
     def press(key):
         session.handle_action({"type": "key", "key": key, "ticks": 150})
         session._advance_ticks(550)
+
+    if after_scope:
+        for key in ("M_CALL", "MENU", "DOWN", "ENT"):
+            press(key)
+        session._advance_ticks(2200)
+        assert session.mem.read_u8(0x3D738) & 7 == 7
+        (out / "scope.png").write_bytes(session.render_png())
+        press("QUICK")
+        session._advance_ticks(1200)
+        press("ENT")
+        session._advance_ticks(2000)
+        assert not session.mem.read_u8(0x3D738) & 4
+        assert session.rf.tuned[0] == hz and session.busy_led_on()
+        assert snapshot() == (1, 1, 1), snapshot()
+        (out / "off.png").write_bytes(session.render_png())
+        press("V_MHZ")
+        session._advance_ticks(1200)
+        assert session.mem.read_u8(0x3D73C) & 0x20
+        assert snapshot() == (1, 1, 1), snapshot()
 
     press("QUICK")
     for _ in range(13):
@@ -38,6 +63,7 @@ def probe_qso(dat: Path, out: Path):
     press("ENT")
     session._advance_ticks(1300)
     (out / "recording.png").write_bytes(session.render_png())
+    assert snapshot() == (1, 1, 1), snapshot()
     press("QUICK")
     press("ENT")
     session._advance_ticks(1300)
@@ -47,9 +73,15 @@ def probe_qso(dat: Path, out: Path):
     data = volume.read_file(item["path"])
     (out / "rx.wav").write_bytes(data)
     with wave.open(io.BytesIO(data)) as wav:
+        assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (8000, 1, 2)
         assert wav.getnframes() > 0
         pcm = wav.readframes(wav.getnframes())
         print(dat, hz, item["path"], wav.getparams(), "nonzero PCM:", any(pcm))
+    session.rf.configure([dict(frequency_hz=hz, bandwidth_hz=4000, strength=0)])
+    session._advance_ticks(1200)
+    print("quiet", snapshot())
+    assert not session.busy_led_on()
+    assert snapshot() == (0, 0, 0), snapshot()
 
 
 def main() -> None:
@@ -57,11 +89,14 @@ def main() -> None:
     parser.add_argument("--voice-tx", action="store_true")
     parser.add_argument("--qso-dat", type=Path, help="Test RX recording on an ID-52E 1.27 DAT with the default EEPROM")
     parser.add_argument("--out", type=Path, help="Separate output directory for RX recording")
+    parser.add_argument("--after-scope", action="store_true", help="Open MR Scope, turn it off and return to VFO before REC")
     args = parser.parse_args()
+    if args.after_scope and not args.qso_dat:
+        parser.error("--after-scope requires --qso-dat")
     if args.qso_dat:
         if args.voice_tx or not args.out:
             parser.error("--qso-dat requires --out and excludes --voice-tx")
-        return probe_qso(args.qso_dat, args.out)
+        return probe_qso(args.qso_dat, args.out, after_scope=args.after_scope)
     out = PROBES / "127/rec"
     out.mkdir(parents=True, exist_ok=True)
     sd = make_fat32_image()
