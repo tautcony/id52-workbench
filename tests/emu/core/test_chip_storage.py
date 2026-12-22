@@ -8,7 +8,7 @@ from emu.core.storage import Mounts
 from emu.hardware.onchip.gpio import GPIO_BASE, PORTG
 from emu.runtime.monitor import storage_bytes, storage_map
 from emu.runtime.session import EmuSession
-from tests.runtime.test_snapshot import _make_rom
+from tests.emu.runtime.test_snapshot import _make_rom
 
 
 def _init_faci_fcu(mem) -> None:

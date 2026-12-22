@@ -12,7 +12,7 @@ from urllib.request import urlopen
 
 from emu.runtime.session import EmuSession
 from emu.ui_server import make_handler
-from tests.runtime.test_snapshot import _make_rom
+from tests.emu.runtime.test_snapshot import _make_rom
 
 
 class MonitorTests(unittest.TestCase):

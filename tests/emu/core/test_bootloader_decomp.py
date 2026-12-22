@@ -17,7 +17,7 @@ from emu.core import faci
 from emu.core.storage import Chip
 from tests.support.firmware_cache import load_rom_only
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+REPO_ROOT = Path(__file__).resolve().parents[3]
 DECOMP_C = REPO_ROOT / "docs" / "evidence" / "bootloader-decompiled.c"
 
 _HARNESS_CPP = r"""

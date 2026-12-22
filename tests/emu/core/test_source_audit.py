@@ -15,7 +15,7 @@ from tests.support.firmware_cache import load_rom_only
 from tools.analysis.peripheral_audit import report, start_window
 from tools.analysis.probe_hw import main
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 
 
 class HardwareSourceTests(unittest.TestCase):
@@ -171,7 +171,7 @@ class ArtifactIsolationTests(unittest.TestCase):
     )
     # Mocked CLI parser tests that never touch the filesystem.
     _ALLOWLIST = {
-        ("tests/runtime/test_probe_runtime.py", "build/probes/127/radio"),
+        ("tests/tools/analysis/test_probe_runtime.py", "build/probes/127/radio"),
     }
 
     def test_fixture_paths_live_exclusively_under_build_tests_fixtures(self):

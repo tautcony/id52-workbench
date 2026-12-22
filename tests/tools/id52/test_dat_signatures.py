@@ -3,7 +3,7 @@ from pathlib import Path
 
 from tools.analysis import probe_dat_signatures as probe
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 EXPECTED = {
     "52PLUSE113.dat": {
         "model": "ID-52",

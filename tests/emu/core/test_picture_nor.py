@@ -4,7 +4,7 @@ from tempfile import TemporaryDirectory
 
 from emu.core.nor import END, START
 from emu.runtime.session import EmuSession
-from tests.runtime.test_snapshot import _make_rom
+from tests.emu.runtime.test_snapshot import _make_rom
 
 
 class PictureNorTests(unittest.TestCase):

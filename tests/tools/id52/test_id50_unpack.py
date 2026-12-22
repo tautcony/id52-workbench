@@ -16,7 +16,7 @@ from tools.analysis.probe_id50 import EXPECTED
 class ID50UnpackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.source = Path(__file__).resolve().parents[2] / "50J105.dat"
+        cls.source = Path(__file__).resolve().parents[3] / "50J105.dat"
         if not cls.source.exists():
             raise unittest.SkipTest("缺少 50J105.dat")
         cls.raw = cls.source.read_bytes()

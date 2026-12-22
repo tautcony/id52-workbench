@@ -9,7 +9,7 @@ from emu.runtime.display_text import _GLYPH_LOOP
 from emu.runtime.screen_layout import classify
 from emu.runtime.session import EmuSession
 from emu.utils import glyph_map
-from tests.runtime.test_snapshot import _make_rom
+from tests.emu.runtime.test_snapshot import _make_rom
 
 _WHITE = b"\xff\xff"
 _BLACK = b"\x00\x00"
