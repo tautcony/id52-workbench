@@ -1,4 +1,12 @@
-"""Main MENU icon & label sprite generator for SD App Loader (Light & Dark themes)."""
+"""Main MENU icon & label sprite generator & loader for SD App Loader (Light & Dark themes).
+
+Regenerates SD App Loader PNG assets:
+    python3 -m tools.apps.sd_loader.menu_assets
+
+`id52 bundle` loads the base Light & Dark icon/label PNGs from
+`tools/apps/sd_loader/assets/{light,dark}/*.png` and renders optional localized
+Chinese labels via firmware font 3 when `zh_cn` is bundled.
+"""
 
 from __future__ import annotations
 
@@ -7,8 +15,11 @@ from struct import pack
 
 from PIL import Image, ImageDraw, ImageFont
 
+from tools._id52 import dat, menu_tiles
 from tools.apps import app_hub as hub
 from tools.apps.screensaver.extract_assets import image_to_rgb565_be
+
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 MENU_ICO_W, MENU_ICO_H = 106, 55
 MENU_LBL_W, MENU_LBL_H = 106, 24
@@ -23,6 +34,37 @@ IDX_LBL_LIGHT_ZH = 4
 IDX_LBL_DARK_ZH = 5
 
 SS = 4  # 4x supersampling
+
+_MENU_FILES: list[tuple[str, tuple[int, int]]] = [
+    ("menu_icon_norm.png", (MENU_ICO_W, MENU_ICO_H)),
+    ("menu_label_norm.png", (MENU_LBL_W, MENU_LBL_H)),
+]
+
+_STOCK_FONT3_CACHE: tuple[dict, bytes] | None = None
+
+
+def _load_stock_font3() -> tuple[dict, bytes] | None:
+    """Load stock ID-52E font 3 from local fixtures or 52E127.dat for exact menu label matching."""
+    global _STOCK_FONT3_CACHE
+    if _STOCK_FONT3_CACHE is not None:
+        return _STOCK_FONT3_CACHE
+    from tools._id52.build import ROOT
+    from tools.analysis.paths import FIXTURES
+
+    c1 = c4 = None
+    fixture_dir = FIXTURES / "127"
+    if (fixture_dir / "component1.bin").exists() and (fixture_dir / "component4.bin").exists():
+        c1 = (fixture_dir / "component1.bin").read_bytes()
+        c4 = (fixture_dir / "component4.bin").read_bytes()
+    elif (ROOT / "52E127.dat").exists():
+        pairs, _ = dat.unpack(dat.read_source(ROOT / "52E127.dat"))
+        imgs = dict(pairs)
+        c1, c4 = imgs["component1.bin"], imgs["component4.bin"]
+    if c1 is None or c4 is None:
+        return None
+    f3 = next(f for f in dat.read_fonts(c1, c4) if f["index"] == 3)
+    _STOCK_FONT3_CACHE = (f3, c4)
+    return _STOCK_FONT3_CACHE
 
 
 def _load_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -130,35 +172,83 @@ def make_menu_icon(dark: bool) -> Image.Image:
     return im.resize((MENU_ICO_W, MENU_ICO_H), Image.Resampling.LANCZOS)
 
 
-def make_menu_label(dark: bool, text: str = "SD Apps", font_path: Path | None = None) -> Image.Image:
-    """Render a 106x24 Main MENU label for Light or Dark theme."""
+def make_menu_label(dark: bool, text: str = "SD APPS", font_path: Path | None = None) -> Image.Image:
+    """Render a 106x24 Main MENU label using firmware font 3 when available."""
+    if font_path is None:
+        stock = _load_stock_font3()
+        if stock is not None:
+            f3, c4 = stock
+            return menu_tiles.render_label_image(c4, f3, text, dark=dark)
     W, H = MENU_LBL_W * SS, MENU_LBL_H * SS
     bg = (0, 0, 0) if dark else (255, 255, 255)
-    fg = (242, 242, 242) if dark else (30, 30, 30)
+    fg = (189, 190, 189) if dark else (41, 40, 41)
     im = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(im)
     if font_path is not None and font_path.exists():
         f = ImageFont.truetype(str(font_path), 16 * SS)
     else:
-        f = _load_font(16 * SS, bold=True)
-    _draw_centered(d, (0, 0, W, H - 2 * SS), text, f, fg)
+        f = _load_font(19 * SS, bold=False)
+    _draw_centered(d, (0, 1 * SS, W, H - 3 * SS), text, f, fg)
     return im.resize((MENU_LBL_W, MENU_LBL_H), Image.Resampling.LANCZOS)
 
 
-def build_menu_sprites(*, localized: bool = False) -> bytes:
-    """Build PackBits16 indexed NOR payload for SD App Loader Main MENU icon & label."""
-    raw_sprites = [
-        image_to_rgb565_be(make_menu_icon(False)),
-        image_to_rgb565_be(make_menu_label(False, "SD Apps")),
-        image_to_rgb565_be(make_menu_icon(True)),
-        image_to_rgb565_be(make_menu_label(True, "SD Apps")),
-    ]
+def _load_png_items(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> list[bytes]:
+    if not folder.is_dir():
+        raise FileNotFoundError(
+            f"Missing sd_loader assets directory {folder}. "
+            "Run `python3 -m tools.apps.sd_loader.menu_assets` to generate them."
+        )
+    items: list[bytes] = []
+    for fname, expected_size in files:
+        p = folder / fname
+        if not p.exists():
+            raise FileNotFoundError(f"Missing sd_loader sprite {p}")
+        with Image.open(p) as img:
+            if img.size != expected_size:
+                raise ValueError(f"Sprite {p} size {img.size} != expected {expected_size}")
+            items.append(image_to_rgb565_be(img))
+    return items
+
+
+def build_raw_sprites(assets_dir: Path = ASSETS_DIR) -> list[bytes]:
+    """Load raw RGB565 BE bytes for the 4 base Light & Dark Main MENU sprites from assets/."""
+    return (
+        _load_png_items(assets_dir / "light", _MENU_FILES)
+        + _load_png_items(assets_dir / "dark", _MENU_FILES)
+    )
+
+
+def build_menu_sprites(
+    *,
+    localized: bool = False,
+    assets_dir: Path = ASSETS_DIR,
+    comp1: bytes | None = None,
+    comp4: bytes | None = None,
+    zh_mapping: dict[str, int] | None = None,
+    zh_label: str = "SD应用",
+) -> bytes:
+    """Build PackBits16 indexed NOR payload for SD App Loader Main MENU icon & label.
+
+    Loads the 4 base Light/Dark PNGs from ``assets/{light,dark}/``. When
+    ``localized`` is True, appends Light/Dark Chinese labels rendered with
+    firmware font 3 (matching ``tools/_id52/menu_tiles.py``).
+    """
+    raw_sprites = build_raw_sprites(assets_dir)
     if localized:
-        font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
-        raw_sprites.extend([
-            image_to_rgb565_be(make_menu_label(False, "SD应用", font_path=font_path)),
-            image_to_rgb565_be(make_menu_label(True, "SD应用", font_path=font_path)),
-        ])
+        font3 = None
+        if comp1 is not None and comp4 is not None:
+            font3 = next(f for f in dat.read_fonts(comp1, comp4) if f["index"] == 3)
+        if font3 is not None and comp4 is not None:
+            raw_sprites.extend([
+                menu_tiles.render_label_rgb565(comp4, font3, zh_label, dark=False, mapping=zh_mapping),
+                menu_tiles.render_label_rgb565(comp4, font3, zh_label, dark=True, mapping=zh_mapping),
+            ])
+        else:
+            font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
+            raw_sprites.extend([
+                image_to_rgb565_be(make_menu_label(False, zh_label, font_path=font_path)),
+                image_to_rgb565_be(make_menu_label(True, zh_label, font_path=font_path)),
+            ])
     header_size = len(raw_sprites) * 4
     offsets: list[int] = []
     payload = bytearray()
@@ -166,3 +256,20 @@ def build_menu_sprites(*, localized: bool = False) -> bytes:
         offsets.append(header_size + len(payload))
         payload.extend(hub.packbits16_encode(raw))
     return b"".join(pack(">I", off) for off in offsets) + bytes(payload)
+
+
+def generate_all(assets_dir: Path = ASSETS_DIR) -> int:
+    """Generate Light & Dark Main MENU icon and label PNGs into assets/{light,dark}/."""
+    count = 0
+    for dark, subdir in ((False, "light"), (True, "dark")):
+        out_dir = assets_dir / subdir
+        out_dir.mkdir(parents=True, exist_ok=True)
+        make_menu_icon(dark).save(out_dir / "menu_icon_norm.png", format="PNG")
+        make_menu_label(dark, "SD APPS").save(out_dir / "menu_label_norm.png", format="PNG")
+        count += 2
+    print(f"Generated {count} sd_loader Main MENU PNG sprites -> {assets_dir}")
+    return count
+
+
+if __name__ == "__main__":
+    generate_all()

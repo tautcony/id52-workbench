@@ -64,20 +64,11 @@ def _lerp(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple
     )
 
 
-def _make_menu_icon(dark: bool, selected: bool) -> Image.Image:
+def _make_menu_icon(dark: bool) -> Image.Image:
     W, H = MENU_ICO_W * SS, MENU_ICO_H * SS
     bg = (0, 0, 0) if dark else (255, 255, 255)
     im = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(im)
-
-    if selected:
-        blue = (36, 130, 246) if dark else (18, 98, 212)
-        d.rounded_rectangle(
-            [1 * SS, 1 * SS, (MENU_ICO_W - 2) * SS, (MENU_ICO_H + 14) * SS],
-            radius=8 * SS,
-            outline=blue,
-            width=4 * SS,
-        )
 
     bx0, by0, bx1, by1 = 30 * SS, 5 * SS, 76 * SS, 49 * SS
     rad = 9 * SS
@@ -128,22 +119,49 @@ def _make_menu_icon(dark: bool, selected: bool) -> Image.Image:
     return _down(im, MENU_ICO_W, MENU_ICO_H)
 
 
-def _make_menu_label(dark: bool, selected: bool) -> Image.Image:
+_STOCK_FONT3_CACHE: tuple[dict, bytes] | None = None
+
+
+def _load_stock_font3() -> tuple[dict, bytes] | None:
+    """Load stock ID-52E font 3 from local fixtures or 52E127.dat for exact menu label matching."""
+    global _STOCK_FONT3_CACHE
+    if _STOCK_FONT3_CACHE is not None:
+        return _STOCK_FONT3_CACHE
+    from tools._id52 import dat
+    from tools._id52.build import ROOT
+    from tools.analysis.paths import FIXTURES
+
+    c1 = c4 = None
+    fixture_dir = FIXTURES / "127"
+    if (fixture_dir / "component1.bin").exists() and (fixture_dir / "component4.bin").exists():
+        c1 = (fixture_dir / "component1.bin").read_bytes()
+        c4 = (fixture_dir / "component4.bin").read_bytes()
+    elif (ROOT / "52E127.dat").exists():
+        pairs, _ = dat.unpack(dat.read_source(ROOT / "52E127.dat"))
+        imgs = dict(pairs)
+        c1, c4 = imgs["component1.bin"], imgs["component4.bin"]
+    if c1 is None or c4 is None:
+        return None
+    f3 = next(f for f in dat.read_fonts(c1, c4) if f["index"] == 3)
+    _STOCK_FONT3_CACHE = (f3, c4)
+    return _STOCK_FONT3_CACHE
+
+
+def _make_menu_label(dark: bool) -> Image.Image:
+    stock = _load_stock_font3()
+    if stock is not None:
+        from tools._id52 import menu_tiles
+
+        f3, c4 = stock
+        return menu_tiles.render_label_image(c4, f3, "2048", dark=dark)
+
     W, H = MENU_LBL_W * SS, MENU_LBL_H * SS
     bg = (0, 0, 0) if dark else (255, 255, 255)
-    fg = (242, 242, 242) if dark else (30, 30, 30)
+    fg = (189, 190, 189) if dark else (41, 40, 41)
     im = Image.new("RGB", (W, H), bg)
     d = ImageDraw.Draw(im)
-    if selected:
-        blue = (36, 130, 246) if dark else (18, 98, 212)
-        d.rounded_rectangle(
-            [1 * SS, -14 * SS, (MENU_LBL_W - 2) * SS, (MENU_LBL_H - 2) * SS],
-            radius=8 * SS,
-            outline=blue,
-            width=4 * SS,
-        )
-    f = _load_font(17 * SS, bold=True)
-    _draw_centered(d, (0, 0, W, H - 2 * SS), "2048", f, fg)
+    f = _load_font(19 * SS, bold=False)
+    _draw_centered(d, (0, 1 * SS, W, H - 3 * SS), "2048", f, fg)
     return _down(im, MENU_LBL_W, MENU_LBL_H)
 
 
@@ -280,22 +298,20 @@ def generate_theme(dark: bool, out_dir: Path) -> int:
     _draw_centered(ImageDraw.Draw(im), (0, 0, HINT_W * SS, HINT_H * SS), "VFO Exit", _load_font(10 * SS, bold=True), hint_fg)
     save("exit_hint.png", _down(im, HINT_W, HINT_H))
 
-    # 5. Main MENU icons & labels
-    save("menu_icon_norm.png", _make_menu_icon(dark, False))
-    save("menu_icon_sel.png", _make_menu_icon(dark, True))
-    save("menu_label_norm.png", _make_menu_label(dark, False))
-    save("menu_label_sel.png", _make_menu_label(dark, True))
+    # 5. Main MENU icon & label (selection border is drawn at runtime)
+    save("menu_icon_norm.png", _make_menu_icon(dark))
+    save("menu_label_norm.png", _make_menu_label(dark))
+    for obsolete in ("menu_icon_sel.png", "menu_label_sel.png"):
+        (out_dir / obsolete).unlink(missing_ok=True)
     return count
 
 
 def generate_dark_menu_only(out_dir: Path) -> int:
-    """Generate only the 4 Dark-theme Main MENU icon/label PNGs (in-game UI is Light-only)."""
+    """Generate only the 2 Dark-theme Main MENU icon/label PNGs (in-game UI is Light-only)."""
     out_dir.mkdir(parents=True, exist_ok=True)
     files = {
-        "menu_icon_norm.png": _make_menu_icon(True, False),
-        "menu_icon_sel.png": _make_menu_icon(True, True),
-        "menu_label_norm.png": _make_menu_label(True, False),
-        "menu_label_sel.png": _make_menu_label(True, True),
+        "menu_icon_norm.png": _make_menu_icon(True),
+        "menu_label_norm.png": _make_menu_label(True),
     }
     for fname, img in files.items():
         img.save(out_dir / fname, format="PNG")

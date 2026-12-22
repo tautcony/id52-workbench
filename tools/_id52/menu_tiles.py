@@ -61,9 +61,48 @@ def _background(data, index):
     return layers
 
 
+LABEL_W, LABEL_H = 106, 24
+LABEL_FG_LIGHT = 0x2945
+LABEL_FG_DARK = 0xBDF7
+LABEL_BG_LIGHT = 0xFFFF
+LABEL_BG_DARK = 0x0000
+
+
 def _blend(bg, fg, level):
     return sum((((fg >> shift & mask) * (15 - level) + (bg >> shift & mask) * level + 7)
                 // 15) << shift for shift, mask in CHANNELS)
+
+
+def render_label_rgb565(data, font, label, *, dark=False, mapping=None):
+    """用固件 font 3 渲染 106×24 主菜单标签，返回大端 RGB565 字节流。"""
+    encoded, missing = text.encode_zh(label, mapping or {})
+    run = text.run_text(encoded, font, data)
+    if missing or run["advance_px"] > 96:
+        raise ValueError(f"主菜单标签无法绘制：{label}")
+    bg = LABEL_BG_DARK if dark else LABEL_BG_LIGHT
+    fg = LABEL_FG_DARK if dark else LABEL_FG_LIGHT
+    pixels = [bg] * (LABEL_W * LABEL_H)
+    x = (LABEL_W - run["advance_px"]) // 2
+    for event in run["events"]:
+        code = int(event["code"], 16)
+        glyph = dat.glyph_of(font, data, code)
+        rows = dat.glyph_raster(font, data, code)
+        if rows and glyph is not None:
+            y0 = glyph["top"]
+            if y0 + len(rows) > 21:
+                raise ValueError(f"主菜单标签字形超界：{label}")
+            for y, row in enumerate(rows, y0):
+                for dx, level in enumerate(row):
+                    if 0 <= x + dx < LABEL_W and 0 <= y < LABEL_H:
+                        pixels[LABEL_W * y + x + dx] = _blend(pixels[LABEL_W * y + x + dx], fg, level)
+        x += event["width_px"]
+    return TILE.pack(*pixels)
+
+
+def render_label_image(data, font, label, *, dark=False, mapping=None):
+    """用固件 font 3 渲染 106×24 主菜单标签，返回 PIL RGB 图像。"""
+    raw = render_label_rgb565(data, font, label, dark=dark, mapping=mapping)
+    return bitmaps.rgb_image(raw, 0, LABEL_W, LABEL_H)
 
 
 def render(data, font, mapping, labels):

@@ -2436,7 +2436,19 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
     # Pack PackBits16 Main MENU sprites (Light/Dark icon + EN/optional ZH label) into comp4 NOR
     localized = bool(ctx.zh_mapping)
-    sprites = menu_assets.build_menu_sprites(localized=localized)
+    sd_labels = ctx.app_labels.get("sd_loader") or {}
+    zh_label = "SD应用"
+    if localized and b"SD APPS" in sd_labels:
+        from tools._id52 import text as firmware_text
+
+        zh_label = firmware_text.decode_text(sd_labels[b"SD APPS"], ctx.zh_mapping)
+    sprites = menu_assets.build_menu_sprites(
+        localized=localized,
+        comp1=bytes(ctx.comp1),
+        comp4=bytes(ctx.comp4),
+        zh_mapping=ctx.zh_mapping,
+        zh_label=zh_label,
+    )
     nor_blob = hub.pack_nor_resource(
         app_id,
         RES_VER,

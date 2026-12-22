@@ -45,6 +45,9 @@
         "mem_scope": {
             "ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)": "频谱模式(VFO/CALL)",
             "メモリースコープ": "记忆频谱"
+        },
+        "sd_loader": {
+            "SD APPS": "SD应用"
         }
     },
     "bitmap_translations": {

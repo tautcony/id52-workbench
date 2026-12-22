@@ -343,10 +343,21 @@ def load_components(root: Path) -> tuple[bytes, bytes]:
     return c1, c4
 
 
+FONT0_SIGNATURE = bytes.fromhex("220020df8140e0409ffceaa4")
+
+
+def _font_directory_offset(c1: bytes) -> int:
+    if c1[FONT_DIRECTORY:FONT_DIRECTORY + len(FONT0_SIGNATURE)] == FONT0_SIGNATURE:
+        return FONT_DIRECTORY
+    pos = c1.find(FONT0_SIGNATURE)
+    return pos if pos >= 0 else FONT_DIRECTORY
+
+
 def read_fonts(c1: bytes, c4: bytes) -> list[dict]:
+    dir_off = _font_directory_offset(c1)
     fonts = []
     for index in range(9):
-        base = FONT_DIRECTORY + FONT_RECORD.size * index
+        base = dir_off + FONT_RECORD.size * index
         height, mode, lo, hi, lo2, lo3, hi2, hi3, p1, p2, p3 = FONT_RECORD.unpack_from(c1, base)
         groups = [(a, b, ptr - RESOURCE_BASE) for a, b, ptr in
                   ((lo, hi, p1), (lo2, hi2, p2), (lo3, hi3, p3)) if ptr]
