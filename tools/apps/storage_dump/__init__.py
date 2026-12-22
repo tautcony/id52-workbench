@@ -30,7 +30,32 @@ from struct import pack
 from tools._id52 import dat
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
-from tools.apps.rx_asm import BASE, RxCode, branch, mov
+from tools.apps.rx_asm import (
+    BASE,
+    PSW,
+    R0,
+    R1,
+    R2,
+    R3,
+    R4,
+    R5,
+    R6,
+    R7,
+    R8,
+    R9,
+    R10,
+    R11,
+    R12,
+    R13,
+    R14,
+    R15,
+    RxAsm,
+    branch,
+    disp,
+    idx,
+    ind,
+    postinc,
+)
 from tools.apps.storage_dump.font8x8 import build_font_blob
 
 APP_VER = 0x00010100  # v1.1.0
@@ -235,25 +260,35 @@ def install(
     S_RAM_ON = ram_base + 36
     S_OSIS_SHOW = ram_base + 37
 
-    c = RxCode(rx, code_off)
+    c = RxAsm(rx, code_off)
 
     # =========================================================================
     # 1. blit_strip(R1 = y) -- blits 320x16 RGB565 from LCD_BUF to (0, y)
     # =========================================================================
     c.label("blit_strip")
     blit_pc = c.pc
-    c.emit("6040")                           # SUB #4, R0 (Point {u16 x, u16 y})
-    c.emit("6602 d302 9009")                 # x=0 ([R0]), y=R1 (2[R0])
-    c.emit("754110 fb2a4001 ef03", mov(4, LCD_BUF))  # h=16, w=320, R3=R0, R4=LCD_BUF
+    c.sub(4, R0)                             # Point {u16 x, u16 y}
+    c.mov_l(0, R2)
+    c.mov_w(R2, ind(R0))
+    c.mov_w(R1, disp(R0, 2))
+    c.mov_l(16, R1)                          # h = 16
+    c.mov_l(320, R2)                         # w = 320
+    c.mov_l(R0, R3)
+    c.mov_l(LCD_BUF, R4)
     c.call(p.fn_11023d)
-    c.emit("6240 02")                        # ADD #4, R0 ; RTS
+    c.add(4, R0)
+    c.rts()
 
     # =========================================================================
     # 2. fill_strip(R1 = rgb565) -- fills 320x16 LCD_BUF with R1 via SSTR.W
     # =========================================================================
     c.label("fill_strip")
     fill_pc = c.pc
-    c.emit("ef12", mov(1, LCD_BUF), mov(3, 320 * 16), "7f89 02")  # SSTR.W ; RTS
+    c.mov_l(R1, R2)
+    c.mov_l(LCD_BUF, R1)
+    c.mov_l(320 * 16, R3)
+    c.sstr_w()
+    c.rts()
 
     # =========================================================================
     # 3. draw_text(R1 = cstr, R2 = y, R3 = fg_rgb565, R4 = bg_rgb565)
@@ -261,94 +296,130 @@ def install(
     # =========================================================================
     c.label("draw_text")
     text_pc = c.pc
-    c.emit("6e6d")                           # PUSHM R6-R13
-    c.emit("ef16 ef27 ef38 ef41")            # R6=cstr, R7=y, R8=fg, R1=bg
+    c.pushm(R6, R13)
+    c.mov_l(R1, R6)                          # cstr
+    c.mov_l(R2, R7)                          # y
+    c.mov_l(R3, R8)                          # fg
+    c.mov_l(R4, R1)                          # bg
     c.call(fill_pc)
-    c.emit("6689")                           # R9 = x = 8
+    c.mov_l(8, R9)                           # x = 8
     c.label("dt_ch")
-    c.emit("fd286a 610a")                    # R10 = *R6++ (u8) ; CMP #0, R10
-    c.jw("beq", "dt_blit")
-    c.emit("fb1a3801 4719")                  # CMP #312, R9 (right margin)
-    c.jw("beq", "dt_blit")
-    c.emit("755a20")                         # CMP #0x20, R10
-    c.jump(0x23, "dt_sp")                    # BLTU -> space
-    c.emit("755a80")                         # CMP #0x80, R10
-    c.jump(0x23, "dt_ok")                    # BLTU -> ok
+    c.movu_b(postinc(R6), R10)
+    c.cmp(0, R10)
+    c.beq("dt_blit", wide=True)
+    c.mov_l(312, R1)                         # right margin
+    c.cmp(R1, R9)
+    c.beq("dt_blit", wide=True)
+    c.cmp(0x20, R10)
+    c.bltu("dt_sp")
+    c.cmp(0x80, R10)
+    c.bltu("dt_ok")
     c.label("dt_sp")
-    c.emit("754a20")                         # R10 = ' '
+    c.mov_l(0x20, R10)                       # ' '
     c.label("dt_ok")
-    c.emit("71aae0 6c3a", mov(1, sym["font"]), "4b1a")  # R10 = font + (ch-0x20)*8
-    c.emit("660b")                           # R11 = row = 0
+    c.sub(0x20, R10)
+    c.shll(3, R10)
+    c.mov_l(sym["font"], R1)
+    c.add(R1, R10)                           # R10 = font + (ch - 0x20) * 8
+    c.mov_l(0, R11)                          # row = 0
     c.label("dt_row")
-    c.emit("fecab5")                         # R5 = glyph[R11]
+    c.movu_b(idx(R11, R10), R5)              # R5 = glyph[row]
     # dst = LCD_BUF + (row * 2 * 320 + x) * 2 = LCD_BUF + row * 1280 + x * 2
-    c.emit("efb1 76110005", mov(2, LCD_BUF), "4b21 ef92 6c12 4b21")
-    c.emit("660c")                           # R12 = col = 0
+    c.mov_l(R11, R1)
+    c.mul(1280, R1)
+    c.mov_l(LCD_BUF, R2)
+    c.add(R2, R1)
+    c.mov_l(R9, R2)
+    c.shll(1, R2)
+    c.add(R2, R1)
+    c.mov_l(0, R12)                          # col = 0
     c.label("dt_col")
-    c.emit("ef52 fd60c2 6412 6102")          # R2 = (R5 >> R12) & 1 (LSB = leftmost)
-    c.jump(0x20, "dt_nopix")
-    c.emit("d318")                           # MOV.W R8, [R1]
-    c.emit("72128002 d328")                  # R2 = R1 + 640 ; MOV.W R8, [R2]
+    c.mov_l(R5, R2)
+    c.shlr(R12, R2)
+    c.and_(1, R2)
+    c.cmp(0, R2)
+    c.beq("dt_nopix")
+    c.mov_w(R8, ind(R1))
+    c.add(640, R1, R2)
+    c.mov_w(R8, ind(R2))
     c.label("dt_nopix")
-    c.emit("6221 621c 618c")                 # R1 += 2 ; col++ ; CMP #8, col
-    c.jump(0x23, "dt_col")
-    c.emit("621b 618b")                      # row++ ; CMP #8, row
-    c.jump(0x23, "dt_row")
-    c.emit("6289")                           # x += 8
-    c.jw("bra", "dt_ch")
+    c.add(2, R1)
+    c.add(1, R12)
+    c.cmp(8, R12)
+    c.bltu("dt_col")
+    c.add(1, R11)
+    c.cmp(8, R11)
+    c.bltu("dt_row")
+    c.add(8, R9)                             # x += 8
+    c.bra("dt_ch", wide=True)
     c.label("dt_blit")
-    c.emit("ef71")                           # R1 = y
+    c.mov_l(R7, R1)                          # y
     c.call(blit_pc)
-    c.emit("6f6d 02")                        # POPM R6-R13 ; RTS
+    c.popm(R6, R13)
+    c.rts()
 
     # =========================================================================
     # 4. draw_bar(R1 = fill_px 0..304, R2 = y)
     # =========================================================================
     c.label("draw_bar")
     bar_pc = c.pc
-    c.emit("6e69")                           # PUSHM R6-R9
-    c.emit("ef16 ef27")                      # R6 = fill_px, R7 = y
-    c.emit(mov(1, COL_BG))
+    c.pushm(R6, R9)
+    c.mov_l(R1, R6)                          # fill_px
+    c.mov_l(R2, R7)                          # y
+    c.mov_l(COL_BG, R1)
     c.call(fill_pc)
-    c.emit("6628")                           # R8 = row = 2
+    c.mov_l(2, R8)                           # row = 2
     c.label("db_row")
-    c.emit("ef81 76118002", mov(2, LCD_BUF + 16), "4b21")
-    c.emit("6609")                           # R9 = px = 0
+    c.mov_l(R8, R1)
+    c.mul(640, R1)
+    c.mov_l(LCD_BUF + 16, R2)
+    c.add(R2, R1)
+    c.mov_l(0, R9)                           # px = 0
     c.label("db_px")
-    c.emit("4769")                           # CMP R6, R9 (px < fill_px?)
-    c.jump(0x22, "db_gray")                  # BGEU -> gray
-    c.emit(mov(2, COL_GREEN))
-    c.jump(0x2E, "db_put")
+    c.cmp(R6, R9)                            # px < fill_px?
+    c.bgeu("db_gray")
+    c.mov_l(COL_GREEN, R2)
+    c.bra("db_put")
     c.label("db_gray")
-    c.emit(mov(2, COL_GRAY))
+    c.mov_l(COL_GRAY, R2)
     c.label("db_put")
-    c.emit("fd2112 6219 fb2a3001 4729")      # MOV.W R2, [R1+] ; px++ ; CMP #304, px
-    c.jump(0x23, "db_px")
-    c.emit("6218 61e8")                      # row++ ; CMP #14, row
-    c.jump(0x23, "db_row")
-    c.emit("ef71")                           # R1 = y
+    c.mov_w(R2, postinc(R1))
+    c.add(1, R9)
+    c.mov_l(304, R2)
+    c.cmp(R2, R9)
+    c.bltu("db_px")
+    c.add(1, R8)
+    c.cmp(14, R8)
+    c.bltu("db_row")
+    c.mov_l(R7, R1)
     c.call(blit_pc)
-    c.emit("6f69 02")                        # POPM R6-R9 ; RTS
+    c.popm(R6, R9)
+    c.rts()
 
     # =========================================================================
     # 4b. fmt_hex8 / fmt_hex32(R1 = dst, R2 = val) -> R1 = advanced dst
     # =========================================================================
     c.label("fmt_hex8")
     hex8_pc = c.pc
-    c.emit("6d82 6623")                      # SHLL #24, R2 ; R3 = 2 nibbles
-    c.jump(0x2E, "fh_loop")
+    c.shll(24, R2)
+    c.mov_l(2, R3)                           # 2 nibbles
+    c.bra("fh_loop")
     c.label("fmt_hex32")
     hex32_pc = c.pc
-    c.emit("6683")                           # R3 = 8 nibbles
+    c.mov_l(8, R3)                           # 8 nibbles
     c.label("fh_loop")
-    c.emit("ef24 69c4 61a4")                 # R4 = R2 >> 28 ; CMP #10, R4
-    c.jump(0x23, "fh_dig")
-    c.emit("6274")                           # R4 += 7 ('A'-'0'-10)
+    c.mov_l(R2, R4)
+    c.shlr(28, R4)
+    c.cmp(10, R4)
+    c.bltu("fh_dig")
+    c.add(7, R4)                             # 'A' - '0' - 10
     c.label("fh_dig")
-    c.emit("714430 fd2014")                  # R4 += '0' ; MOV.B R4, [R1+]
-    c.emit("6c42 6013")                      # R2 <<= 4 ; R3 -= 1
-    c.jump(0x21, "fh_loop")
-    c.emit("02")                             # RTS
+    c.add(ord("0"), R4)
+    c.mov_b(R4, postinc(R1))
+    c.shll(4, R2)
+    c.sub(1, R3)
+    c.bne("fh_loop")
+    c.rts()
 
     # =========================================================================
     # 4c. draw_osis() -- renders RX71M SPCC protection state + 16-byte OSIS ID
@@ -358,265 +429,341 @@ def install(
     # =========================================================================
     c.label("draw_osis")
     osis_pc = c.pc
-    c.emit("6e69")                           # PUSHM R6-R9
+    c.pushm(R6, R9)
     # Line 0 (y=0xD4): SPCC byte 0 (0x00120040) + active-low protection flags
-    c.emit(mov(6, SPCC_ADDR), "5866")        # R6 = *(uint8_t *)0x00120040
-    c.emit(mov(1, COPY_BUF))
-    c.emit(
-        "754453 fd2014 754450 fd2014 754443 fd2014 "
-        "754443 fd2014 75443a fd2014 754420 fd2014"
-    )                                        # "SPCC: "
-    c.emit("ef62")
+    c.mov_l(SPCC_ADDR, R6)
+    c.movu_b(ind(R6), R6)
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "SPCC: ")
+    c.mov_l(R6, R2)
     c.call(hex8_pc)
-    c.emit("754420 fd2014")                  # " "
-    c.emit("7556ff")                         # CMP #0xFF, R6
-    c.jump(0x21, "sp_locked")
-    c.emit(
-        "754420 fd2014 754455 fd2014 75444e fd2014 75444c fd2014 "
-        "75444f fd2014 754443 fd2014 75444b fd2014 754445 fd2014 "
-        "754444 fd2014"
-    )                                        # " UNLOCKED"
-    c.emit(mov(3, COL_GREEN))
-    c.jw("bra", "sp_draw")
+    c.store_ascii(R1, R4, " ")
+    c.cmp(0xFF, R6)
+    c.bne("sp_locked")
+    c.store_ascii(R1, R4, " UNLOCKED")
+    c.mov_l(COL_GREEN, R3)
+    c.bra("sp_draw", wide=True)
     c.label("sp_locked")
-    c.emit("7c76")                           # BTST #7, R6 (RDPR=0 -> active)
-    c.jump(0x21, "sp_no_rd")
-    c.emit("754420 fd2014 754452 fd2014 754444 fd2014")  # " RD"
+    c.btst(7, R6)                            # RDPR=0 -> active
+    c.bne("sp_no_rd")
+    c.store_ascii(R1, R4, " RD")
     c.label("sp_no_rd")
-    c.emit("7c66")                           # BTST #6, R6 (WRPR=0 -> active)
-    c.jump(0x21, "sp_no_wr")
-    c.emit("754420 fd2014 754457 fd2014 754452 fd2014")  # " WR"
+    c.btst(6, R6)                            # WRPR=0 -> active
+    c.bne("sp_no_wr")
+    c.store_ascii(R1, R4, " WR")
     c.label("sp_no_wr")
-    c.emit("7c56")                           # BTST #5, R6 (SEPR=0 -> active)
-    c.jump(0x21, "sp_no_se")
-    c.emit("754420 fd2014 754453 fd2014 754445 fd2014")  # " SE"
+    c.btst(5, R6)                            # SEPR=0 -> active
+    c.bne("sp_no_se")
+    c.store_ascii(R1, R4, " SE")
     c.label("sp_no_se")
-    c.emit("7c36")                           # BTST #3, R6 (SPE=0 -> disabled)
-    c.jump(0x21, "sp_no_spe")
-    c.emit(
-        "754420 fd2014 75444e fd2014 75444f fd2014 "
-        "75442d fd2014 754453 fd2014 754450 fd2014"
-    )                                        # " NO-SP"
+    c.btst(3, R6)                            # SPE=0 -> disabled
+    c.bne("sp_no_spe")
+    c.store_ascii(R1, R4, " NO-SP")
     c.label("sp_no_spe")
-    c.emit("7c06")                           # BTST #0, R6 (IDE=0 -> active)
-    c.jump(0x21, "sp_no_id")
-    c.emit("754420 fd2014 754449 fd2014 754444 fd2014")  # " ID"
+    c.btst(0, R6)                            # IDE=0 -> active
+    c.bne("sp_no_id")
+    c.store_ascii(R1, R4, " ID")
     c.label("sp_no_id")
-    c.emit(mov(3, COL_YELLOW))
+    c.mov_l(COL_YELLOW, R3)
     c.label("sp_draw")
-    c.emit("6604 fd2014")                    # NUL
-    c.emit(mov(1, COPY_BUF), "7542d4", mov(4, COL_BG))
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(0xD4, R2)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
 
     # Lines 1..2 (y=0xE8, 0xFC): masked by default for safe photos; [MENU] reveals plaintext
-    c.emit(mov(6, S_OSIS_SHOW), "5866 6106")
-    c.jump(0x21, "do_plain")
-    c.emit(mov(1, sym["osis_mask"]), "7542e8", mov(3, COL_MUTED), mov(4, COL_BG))
+    c.mov_l(S_OSIS_SHOW, R6)
+    c.movu_b(ind(R6), R6)
+    c.cmp(0, R6)
+    c.bne("do_plain")
+    c.mov_l(sym["osis_mask"], R1)
+    c.mov_l(0xE8, R2)
+    c.mov_l(COL_MUTED, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.emit(mov(1, sym["osis_hint"]), "7542fc", mov(3, COL_MUTED), mov(4, COL_BG))
+    c.mov_l(sym["osis_hint"], R1)
+    c.mov_l(0xFC, R2)
+    c.mov_l(COL_MUTED, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.jw("bra", "do_ret")
+    c.bra("do_ret", wide=True)
 
     c.label("do_plain")
-    c.emit(mov(6, OSIS_ADDR), "7547e8")      # R6 = 0x00120050, R7 = y = 0xE8 (232)
+    c.mov_l(OSIS_ADDR, R6)
+    c.mov_l(0xE8, R7)                        # y = 0xE8 (232)
     c.label("do_line")
-    c.emit(mov(1, COPY_BUF), "7557e8")       # R1 = COPY_BUF ; CMP #0xE8, R7
-    c.jump(0x21, "do_spaces")
-    c.emit(
-        "75444f fd2014 754453 fd2014 754449 fd2014 "
-        "754453 fd2014 75443a fd2014 754420 fd2014"
-    )                                        # "OSIS: "
-    c.jump(0x2E, "do_bytes")
+    c.mov_l(COPY_BUF, R1)
+    c.cmp(0xE8, R7)
+    c.bne("do_spaces")
+    c.store_ascii(R1, R4, "OSIS: ")
+    c.bra("do_bytes")
     c.label("do_spaces")
-    c.emit("6668 754420")                    # R8 = 6, R4 = ' '
+    c.mov_l(6, R8)
+    c.mov_l(ord(" "), R4)
     c.label("do_sp_loop")
-    c.emit("fd2014 6018")                    # MOV.B R4, [R1+] ; R8 -= 1
-    c.jump(0x21, "do_sp_loop")
+    c.mov_b(R4, postinc(R1))
+    c.sub(1, R8)
+    c.bne("do_sp_loop")
     c.label("do_bytes")
-    c.emit("6688")                           # R8 = 8 bytes per line
+    c.mov_l(8, R8)                           # 8 bytes per line
     c.label("do_byte_loop")
-    c.emit("fd2862")                         # R2 = *R6++ (u8)
+    c.movu_b(postinc(R6), R2)
     c.call(hex8_pc)
-    c.emit("6018")                           # R8 -= 1
-    c.jump(0x20, "do_eol")
-    c.emit("754420 fd2014")                  # MOV.B #' ', [R1+]
-    c.jump(0x2E, "do_byte_loop")
+    c.sub(1, R8)
+    c.beq("do_eol")
+    c.store_ascii(R1, R4, " ")
+    c.bra("do_byte_loop")
     c.label("do_eol")
-    c.emit("6604 fd2014")                    # NUL
-    c.emit(mov(1, COPY_BUF), "ef72", mov(3, COL_CYAN), mov(4, COL_BG))
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(R7, R2)
+    c.mov_l(COL_CYAN, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.emit("717714 7557fc")                  # y += 20 (0xE8 -> 0xFC) ; CMP #0xFC, R7
-    c.jw("beq", "do_line")
+    c.add(20, R7)                            # 0xE8 -> 0xFC
+    c.cmp(0xFC, R7)
+    c.beq("do_line", wide=True)
     c.label("do_ret")
-    c.emit("6f69 02")                        # POPM R6-R9 ; RTS
+    c.popm(R6, R9)
+    c.rts()
 
     # =========================================================================
     # 5. render_ui() -- draws full 320x280 Storage Dump v1.1 status screen
     # =========================================================================
     c.label("render_ui")
     render_pc = c.pc
-    c.emit("6e69")                           # PUSHM R6-R9
-    c.emit(mov(1, COL_BG))
+    c.pushm(R6, R9)
+    c.mov_l(COL_BG, R1)
     c.call(fill_pc)
-    c.emit("6606")                           # R6 = y = 0
+    c.mov_l(0, R6)                           # y = 0
     c.label("ru_clr")
-    c.emit("ef61")
+    c.mov_l(R6, R1)
     c.call(blit_pc)
-    c.emit("716610 fb1a1001 4716")           # y += 16 ; CMP #272, y
-    c.jump(0x23, "ru_clr")
-    c.emit(mov(1, 264))
+    c.add(16, R6)
+    c.mov_l(272, R1)
+    c.cmp(R1, R6)
+    c.bltu("ru_clr")
+    c.mov_l(264, R1)
     c.call(blit_pc)
 
     # Header & static info
-    c.emit(mov(1, sym["title"]), "75420c", mov(3, COL_WHITE), mov(4, COL_HDR_BG))
+    c.mov_l(sym["title"], R1)
+    c.mov_l(0x0C, R2)
+    c.mov_l(COL_WHITE, R3)
+    c.mov_l(COL_HDR_BG, R4)
     c.call(text_pc)
-    c.emit(mov(1, sym["dest"]), "754226", mov(3, COL_CYAN), mov(4, COL_BG))
+    c.mov_l(sym["dest"], R1)
+    c.mov_l(0x26, R2)
+    c.mov_l(COL_CYAN, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
 
     # Mode line (y=0x3C): yellow in ST_CONFIRM, muted otherwise
-    c.emit(mov(6, S_STATE), "5866")          # R6 = S_STATE
-    c.emit(mov(1, S_RAM_ON), "5811 6101")
-    c.jump(0x21, "ru_mode_all")
-    c.emit(mov(1, sym["mode_nvm"]))
-    c.jump(0x2E, "ru_mode_col")
+    c.mov_l(S_STATE, R6)
+    c.movu_b(ind(R6), R6)                    # R6 = S_STATE
+    c.mov_l(S_RAM_ON, R1)
+    c.movu_b(ind(R1), R1)
+    c.cmp(0, R1)
+    c.bne("ru_mode_all")
+    c.mov_l(sym["mode_nvm"], R1)
+    c.bra("ru_mode_col")
     c.label("ru_mode_all")
-    c.emit(mov(1, sym["mode_all"]))
+    c.mov_l(sym["mode_all"], R1)
     c.label("ru_mode_col")
-    c.emit("6116")
-    c.jump(0x20, "ru_mode_hi")
-    c.emit(mov(3, COL_MUTED))
-    c.jump(0x2E, "ru_mode_draw")
+    c.cmp(ST_CONFIRM, R6)
+    c.beq("ru_mode_hi")
+    c.mov_l(COL_MUTED, R3)
+    c.bra("ru_mode_draw")
     c.label("ru_mode_hi")
-    c.emit(mov(3, COL_YELLOW))
+    c.mov_l(COL_YELLOW, R3)
     c.label("ru_mode_draw")
-    c.emit("75423c", mov(4, COL_BG))
+    c.mov_l(0x3C, R2)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
     c.call(osis_pc)
 
     # Branch on S_STATE (skip progress bar on ST_ERROR so hex diagnostics fit cleanly)
-    c.emit("6166")
-    c.jw("beq", "ru_error")
+    c.cmp(ST_ERROR, R6)
+    c.beq("ru_error", wide=True)
 
     # Progress bar: fill_px = (DONE_BYTES >> 10) * 304 / (TOTAL_BYTES >> 10)
-    c.emit(mov(1, S_DONE), "ec11 68a1")      # R1 = DONE_KB
-    c.emit(mov(2, 304), "4f21")
-    c.emit(mov(3, S_RAM_ON), "5833 6103")
-    c.jump(0x21, "ru_tot_all")
-    c.emit(mov(2, TOTAL_NVM_BYTES >> 10))
-    c.jump(0x2E, "ru_div")
+    c.mov_l(S_DONE, R1)
+    c.mov_l(ind(R1), R1)
+    c.shlr(10, R1)                           # R1 = DONE_KB
+    c.mov_l(304, R2)
+    c.mul(R2, R1)
+    c.mov_l(S_RAM_ON, R3)
+    c.movu_b(ind(R3), R3)
+    c.cmp(0, R3)
+    c.bne("ru_tot_all")
+    c.mov_l(TOTAL_NVM_BYTES >> 10, R2)
+    c.bra("ru_div")
     c.label("ru_tot_all")
-    c.emit(mov(2, TOTAL_DUMP_BYTES >> 10))
+    c.mov_l(TOTAL_DUMP_BYTES >> 10, R2)
     c.label("ru_div")
-    c.emit("fc2721")                         # DIVU R2, R1
-    c.emit(mov(2, 304), "4721")
-    c.jump(0x25, "ru_bar_ok")
-    c.emit("ef21")
+    c.divu(R2, R1)
+    c.mov_l(304, R2)
+    c.cmp(R2, R1)
+    c.bleu("ru_bar_ok")
+    c.mov_l(R2, R1)
     c.label("ru_bar_ok")
-    c.emit("754288")                         # y = 136 (0x88)
+    c.mov_l(0x88, R2)                        # y = 136
     c.call(bar_pc)
 
-    c.emit("6116")
-    c.jw("beq", "ru_confirm")
-    c.emit("6156")
-    c.jw("beq", "ru_done")
+    c.cmp(ST_CONFIRM, R6)
+    c.beq("ru_confirm", wide=True)
+    c.cmp(ST_DONE, R6)
+    c.beq("ru_done", wide=True)
 
     # Running (2, 3, 4)
-    c.emit(mov(1, S_FIDX), f"5811 61{len(DUMP_TARGETS):x}1")
-    c.jump(0x22, "ru_run_hint")
-    c.emit("6c41", mov(2, sym["target_tbl"]), "4b21")
-    c.emit("5d1107", mov(2, data_va), "4b21")  # label_va = data_va + 14[R1]
-    c.emit("75426c", mov(3, COL_YELLOW), mov(4, COL_BG))
+    c.mov_l(S_FIDX, R1)
+    c.movu_b(ind(R1), R1)
+    c.cmp(len(DUMP_TARGETS), R1)
+    c.bgeu("ru_run_hint")
+    c.shll(4, R1)
+    c.mov_l(sym["target_tbl"], R2)
+    c.add(R2, R1)
+    c.movu_w(disp(R1, 14), R1)               # label_rel
+    c.mov_l(data_va, R2)
+    c.add(R2, R1)                            # label_va = data_va + 14[R1]
+    c.mov_l(0x6C, R2)
+    c.mov_l(COL_YELLOW, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
     c.label("ru_run_hint")
-    c.emit(mov(1, sym["running"]), "7542b4", mov(3, COL_WHITE), mov(4, COL_BG))
+    c.mov_l(sym["running"], R1)
+    c.mov_l(0xB4, R2)
+    c.mov_l(COL_WHITE, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.jw("bra", "ru_ret")
+    c.bra("ru_ret", wide=True)
 
     c.label("ru_confirm")
-    c.emit(mov(1, sym["mode_hint"]), "754252", mov(3, COL_MUTED), mov(4, COL_BG))
+    c.mov_l(sym["mode_hint"], R1)
+    c.mov_l(0x52, R2)
+    c.mov_l(COL_MUTED, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.emit(mov(1, sym["confirm"]), "7542b4", mov(3, COL_GREEN), mov(4, COL_BG))
+    c.mov_l(sym["confirm"], R1)
+    c.mov_l(0xB4, R2)
+    c.mov_l(COL_GREEN, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.jw("bra", "ru_ret")
+    c.bra("ru_ret", wide=True)
 
     c.label("ru_done")
-    c.emit(mov(1, sym["done"]), "75426c", mov(3, COL_GREEN), mov(4, COL_BG))
+    c.mov_l(sym["done"], R1)
+    c.mov_l(0x6C, R2)
+    c.mov_l(COL_GREEN, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.emit(mov(1, sym["exit_hint"]), "7542b4", mov(3, COL_WHITE), mov(4, COL_BG))
+    c.mov_l(sym["exit_hint"], R1)
+    c.mov_l(0xB4, R2)
+    c.mov_l(COL_WHITE, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
-    c.jw("bra", "ru_ret")
+    c.bra("ru_ret", wide=True)
 
     c.label("ru_error")
-    c.emit(mov(1, S_ERR), "5817")            # R7 = S_ERR
-    c.emit("6117")
-    c.jump(0x20, "ru_e1")
-    c.emit("6127")
-    c.jump(0x20, "ru_e2")
-    c.emit(mov(1, sym["err_abort"]))
-    c.jump(0x2E, "ru_eshow")
+    c.mov_l(S_ERR, R1)
+    c.movu_b(ind(R1), R7)                    # R7 = S_ERR
+    c.cmp(ERR_OPEN, R7)
+    c.beq("ru_e1")
+    c.cmp(ERR_WRITE, R7)
+    c.beq("ru_e2")
+    c.mov_l(sym["err_abort"], R1)
+    c.bra("ru_eshow")
     c.label("ru_e1")
-    c.emit(mov(1, sym["err_open"]))
-    c.jump(0x2E, "ru_eshow")
+    c.mov_l(sym["err_open"], R1)
+    c.bra("ru_eshow")
     c.label("ru_e2")
-    c.emit(mov(1, sym["err_write"]))
+    c.mov_l(sym["err_write"], R1)
     c.label("ru_eshow")
-    c.emit("75426c", mov(3, COL_RED), mov(4, COL_BG))
+    c.mov_l(0x6C, R2)
+    c.mov_l(COL_RED, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
     # Show raw GRP_FS hex diagnostics for ERR_OPEN / ERR_WRITE
-    c.emit("6137")
-    c.jw("beq", "ru_ehint")
+    c.cmp(ERR_ABORT, R7)
+    c.beq("ru_ehint", wide=True)
     # Line 1 (y=0x84): "MK=XXXXXXXX OP=XXXXXXXX"
-    c.emit(mov(1, COPY_BUF))
-    c.emit("75444d fd2014 75444b fd2014 75443d fd2014")  # "MK="
-    c.emit(mov(14, S_MK_RC), "ece2")
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "MK=")
+    c.mov_l(S_MK_RC, R14)
+    c.mov_l(ind(R14), R2)
     c.call(hex32_pc)
-    c.emit("754420 fd2014 75444f fd2014 754450 fd2014 75443d fd2014")  # " OP="
-    c.emit(mov(14, S_OP_RC), "ece2")
+    c.store_ascii(R1, R4, " OP=")
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(ind(R14), R2)
     c.call(hex32_pc)
-    c.emit("6604 fd2014")                    # NUL
-    c.emit(mov(1, COPY_BUF), "754284", mov(3, COL_YELLOW), mov(4, COL_BG))
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(0x84, R2)
+    c.mov_l(COL_YELLOW, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
     # Line 2 (y=0x98): "SD=XX F=XX"
-    c.emit(mov(1, COPY_BUF))
-    c.emit("754453 fd2014 754444 fd2014 75443d fd2014")  # "SD="
-    c.emit(mov(14, p.ram_sd_state), "58e2")
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "SD=")
+    c.mov_l(p.ram_sd_state, R14)
+    c.movu_b(ind(R14), R2)
     c.call(hex8_pc)
-    c.emit("754420 fd2014 754446 fd2014 75443d fd2014")  # " F="
-    c.emit(mov(14, S_FIDX), "58e2")
+    c.store_ascii(R1, R4, " F=")
+    c.mov_l(S_FIDX, R14)
+    c.movu_b(ind(R14), R2)
     c.call(hex8_pc)
-    c.emit("6604 fd2014")                    # NUL
-    c.emit(mov(1, COPY_BUF), "754298", mov(3, COL_CYAN), mov(4, COL_BG))
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(0x98, R2)
+    c.mov_l(COL_CYAN, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
     c.label("ru_ehint")
-    c.emit(mov(1, sym["exit_hint"]), "7542b4", mov(3, COL_WHITE), mov(4, COL_BG))
+    c.mov_l(sym["exit_hint"], R1)
+    c.mov_l(0xB4, R2)
+    c.mov_l(COL_WHITE, R3)
+    c.mov_l(COL_BG, R4)
     c.call(text_pc)
 
     c.label("ru_ret")
-    c.emit("6f69 02")                        # POPM R6-R9 ; RTS
+    c.popm(R6, R9)
+    c.rts()
 
     # =========================================================================
     # 6. spi_teardown() -- exact SCIFA10 & pin release sequence from stock fw
     # =========================================================================
     c.label("spi_teardown")
     spi_td_pc = c.pc
-    c.emit("6e69")                           # PUSHM R6-R9
-    c.emit(mov(14, REG_MSTPCRC))
-    c.emit("fae9f3010ba5")                   # MOV.W #0xA50B, 998[R14] (PRCR unlock)
-    c.emit("f0e1")                           # BSET #1, [R14] (stop SCIFA10)
-    c.emit("fae9f30100a5")                   # MOV.W #0xA500, 998[R14] (PRCR lock)
-    c.emit(mov(14, REG_PORT1_PDR), "f0ee")   # BCLR #6, [PORT1.PDR]
-    c.emit("fb7a0308 fb8a0608 fb9a0708")     # R7=0x803, R8=0x806, R9=0x807
-    c.emit("6606")
-    for reg in (7, 8, 9):
-        c.emit(f"ef{reg}1 ef62")
+    c.pushm(R6, R9)
+    c.mov_l(REG_MSTPCRC, R14)
+    c.mov_w(0xA50B, disp(R14, 998))          # PRCR unlock
+    c.bset(1, ind(R14))                      # stop SCIFA10
+    c.mov_w(0xA500, disp(R14, 998))          # PRCR lock
+    c.mov_l(REG_PORT1_PDR, R14)
+    c.bclr(6, ind(R14))
+    c.mov_l(0x803, R7)
+    c.mov_l(0x806, R8)
+    c.mov_l(0x807, R9)
+    c.mov_l(0, R6)
+    for reg in (R7, R8, R9):
+        c.mov_l(reg, R1)
+        c.mov_l(R6, R2)
         c.call(p.fn_spi_pin_a)
     for mode_val in (6, 3):
-        c.emit(f"66{mode_val}6")
-        for reg in (7, 8, 9):
-            c.emit(f"ef{reg}1 ef62")
+        c.mov_l(mode_val, R6)
+        for reg in (R7, R8, R9):
+            c.mov_l(reg, R1)
+            c.mov_l(R6, R2)
             c.call(p.fn_spi_pin_b)
-    c.emit(mov(14, S_SPI), "f8e400")
-    c.emit("6f69 02")
+    c.mov_l(S_SPI, R14)
+    c.mov_b(0, ind(R14))
+    c.popm(R6, R9)
+    c.rts()
 
     # =========================================================================
     # 6b. probe_nor_id(R1 = dst_8B, R2 = pg4_flag)
@@ -624,28 +771,44 @@ def install(
     # =========================================================================
     c.label("probe_nor_id")
     nor_id_pc = c.pc
-    c.emit("6e67")                           # PUSHM R6-R7
-    c.emit("fd6a07 7fb8")                    # MVFC PSW, R7 ; CLRPSW I
-    c.emit(mov(14, REG_PORTG_PDR), "f0e4")   # BSET #4, [PORTG.PDR]
-    c.emit(mov(14, REG_PORTG_PODR), "6102")
-    c.jump(0x20, "pni_p0")
-    c.emit("f0e4")                           # BSET #4, [PORTG.PODR] -> Page 1
-    c.jump(0x2E, "pni_sync")
+    c.pushm(R6, R7)
+    c.mvfc(PSW, R7)
+    c.clrpsw("I")
+    c.mov_l(REG_PORTG_PDR, R14)
+    c.bset(4, ind(R14))
+    c.mov_l(REG_PORTG_PODR, R14)
+    c.cmp(0, R2)
+    c.beq("pni_p0")
+    c.bset(4, ind(R14))                      # Page 1
+    c.bra("pni_sync")
     c.label("pni_p0")
-    c.emit("f0ec")                           # BCLR #4, [PORTG.PODR] -> Page 0
+    c.bclr(4, ind(R14))                      # Page 0
     c.label("pni_sync")
-    c.emit("58e3 03 03")                     # PG4 sync barrier: readback + 2 NOPs
-    c.emit(mov(6, NOR_BASE))
-    c.emit("7543aa", mov(4, NOR_BASE + 0xAAA), "d343")  # [0x555*2] = 0x00AA
-    c.emit("754355", mov(4, NOR_BASE + 0x554), "d343")  # [0x2AA*2] = 0x0055
-    c.emit("754390", mov(4, NOR_BASE + 0xAAA), "d343")  # [0x555*2] = 0x0090
-    c.emit("5c63 fd2113")                    # [0x0000] -> *dst++
-    c.emit("5d6301 fd2113")                  # [0x0002] -> *dst++
-    c.emit("5d630e fd2113")                  # [0x001C] -> *dst++
-    c.emit("5d630f fd2113")                  # [0x001E] -> *dst++
-    c.emit("7543f0 d363 5c63 03 03")         # 0x00F0 Read Array Reset + readback + 2 NOPs
-    c.emit("f0ec 58e3 03 03")                # Restore PG4=0 + sync barrier
-    c.emit("fd6870 6f67 02")                 # MVTC R7, PSW ; POPM R6-R7 ; RTS
+    c.movu_b(ind(R14), R3)                   # PG4 sync barrier
+    c.nop(2)
+    c.mov_l(NOR_BASE, R6)
+    c.mov_l(0xAA, R3)
+    c.mov_l(NOR_BASE + 0xAAA, R4)
+    c.mov_w(R3, ind(R4))                     # [0x555*2] = 0x00AA
+    c.mov_l(0x55, R3)
+    c.mov_l(NOR_BASE + 0x554, R4)
+    c.mov_w(R3, ind(R4))                     # [0x2AA*2] = 0x0055
+    c.mov_l(0x90, R3)
+    c.mov_l(NOR_BASE + 0xAAA, R4)
+    c.mov_w(R3, ind(R4))                     # [0x555*2] = 0x0090
+    for off in (0x0000, 0x0002, 0x001C, 0x001E):
+        c.movu_w(disp(R6, off), R3)
+        c.mov_w(R3, postinc(R1))
+    c.mov_l(0xF0, R3)
+    c.mov_w(R3, ind(R6))                     # 0x00F0 Read Array Reset
+    c.movu_w(ind(R6), R3)
+    c.nop(2)
+    c.bclr(4, ind(R14))                      # Restore PG4=0 + sync barrier
+    c.movu_b(ind(R14), R3)
+    c.nop(2)
+    c.mvtc(R7, PSW)
+    c.popm(R6, R7)
+    c.rts()
 
     # =========================================================================
     # 6c. probe_spi_jedec(R1 = dst_4B)
@@ -654,47 +817,61 @@ def install(
     # =========================================================================
     c.label("probe_spi_jedec")
     spi_id_pc = c.pc
-    c.emit("6e6a")                           # PUSHM R6-R10
-    c.emit("ef16")                           # R6 = dst
+    c.pushm(R6, R10)
+    c.mov_l(R1, R6)                          # dst
     c.call(p.fn_spi_init)
     c.call(p.fn_spi_reset)
-    c.emit(mov(14, REG_PORT1_PODR), mov(7, REG_SCIFA10_SCR))
-    c.emit("6608")                           # R8 = status (0=ok, 1=timeout)
-    c.emit("f0ee")                           # BCLR #6, [PORT1.PODR] (CS# low)
-    c.emit("754321 d373")                    # SCR = 0x0021 (TE=1)
-    c.emit("75439f c77302")                  # FTDR (2[R7]) = 0x9F
-    c.emit(mov(9, 0x4000))                   # timeout counter
+    c.mov_l(REG_PORT1_PODR, R14)
+    c.mov_l(REG_SCIFA10_SCR, R7)
+    c.mov_l(0, R8)                           # status (0=ok, 1=timeout)
+    c.bclr(6, ind(R14))                      # CS# low
+    c.mov_l(0x21, R3)
+    c.mov_w(R3, ind(R7))                     # SCR = 0x0021 (TE=1)
+    c.mov_l(0x9F, R3)
+    c.mov_b(R3, disp(R7, 2))                 # FTDR = 0x9F
+    c.mov_l(0x4000, R9)                      # timeout counter
     c.label("psj_txw")
-    c.emit("5d7302 7c63")                    # R3 = FSR (4[R7]) ; BTST #6 (TEND)
-    c.jump(0x21, "psj_txok")
-    c.emit("6019 6109")
-    c.jump(0x21, "psj_txw")
-    c.emit("6618")                           # status = 1 (timeout)
-    c.jw("bra", "psj_done")
+    c.movu_w(disp(R7, 4), R3)                # FSR
+    c.btst(6, R3)                            # TEND
+    c.bne("psj_txok")
+    c.sub(1, R9)
+    c.cmp(0, R9)
+    c.bne("psj_txw")
+    c.mov_l(1, R8)                           # status = 1 (timeout)
+    c.bra("psj_done", wide=True)
     c.label("psj_txok")
-    c.emit("6603 d77302")                    # FSR = 0
-    c.emit("754311 d373")                    # SCR = 0x0011 (RE=1)
-    c.emit("663a")                           # R10 = 3 bytes
+    c.mov_l(0, R3)
+    c.mov_w(R3, disp(R7, 4))                 # FSR = 0
+    c.mov_l(0x11, R3)
+    c.mov_w(R3, ind(R7))                     # SCR = 0x0011 (RE=1)
+    c.mov_l(3, R10)                          # 3 bytes
     c.label("psj_rxloop")
-    c.emit(mov(9, 0x4000))
+    c.mov_l(0x4000, R9)
     c.label("psj_rxw")
-    c.emit("5d7302 7c13")                    # R3 = FSR ; BTST #1 (RDF)
-    c.jump(0x21, "psj_rxok")
-    c.emit("6019 6109")
-    c.jump(0x21, "psj_rxw")
-    c.emit("6618")
-    c.jw("bra", "psj_done")
+    c.movu_w(disp(R7, 4), R3)                # FSR
+    c.btst(1, R3)                            # RDF
+    c.bne("psj_rxok")
+    c.sub(1, R9)
+    c.cmp(0, R9)
+    c.bne("psj_rxw")
+    c.mov_l(1, R8)
+    c.bra("psj_done", wide=True)
     c.label("psj_rxok")
-    c.emit("597306 fd2063")                  # R3 = FRDR (6[R7]) ; *R6++ = R3
-    c.emit("6603 d77302")                    # FSR = 0
-    c.emit("601a")                           # R10 -= 1
-    c.jump(0x21, "psj_rxloop")
+    c.movu_b(disp(R7, 6), R3)                # FRDR
+    c.mov_b(R3, postinc(R6))
+    c.mov_l(0, R3)
+    c.mov_w(R3, disp(R7, 4))                 # FSR = 0
+    c.sub(1, R10)
+    c.bne("psj_rxloop")
     c.label("psj_done")
-    c.emit("6603 d373 d77302")               # SCR = 0 ; FSR = 0
-    c.emit("f0e6")                           # BSET #6, [PORT1.PODR] (CS# high)
-    c.emit("c368")                           # dst[3] = status
+    c.mov_l(0, R3)
+    c.mov_w(R3, ind(R7))                     # SCR = 0
+    c.mov_w(R3, disp(R7, 4))                 # FSR = 0
+    c.bset(6, ind(R14))                      # CS# high
+    c.mov_b(R8, ind(R6))                     # dst[3] = status
     c.call(spi_td_pc)
-    c.emit("6f6a 02")                        # POPM R6-R10 ; RTS
+    c.popm(R6, R10)
+    c.rts()
 
     # =========================================================================
     # 6d. probe_df_blank(R1 = dst_bitmap_128B) -> R1 = rc, R2 = nonblank_cnt
@@ -703,85 +880,137 @@ def install(
     # =========================================================================
     c.label("probe_df_blank")
     df_bc_pc = c.pc
-    c.emit("6e6b")                           # PUSHM R6-R11
-    c.emit("ef19")                           # R9 = bitmap base (128 B, pre-zeroed)
-    c.emit(mov(7, FACI_BASE), mov(10, FACI_CMD_AREA))
-    c.emit("6608 660b")                      # R8 = nonblank_cnt = 0, R11 = rc = 0
+    c.pushm(R6, R11)
+    c.mov_l(R1, R9)                          # bitmap base (128 B, pre-zeroed)
+    c.mov_l(FACI_BASE, R7)
+    c.mov_l(FACI_CMD_AREA, R10)
+    c.mov_l(0, R8)                           # nonblank_cnt = 0
+    c.mov_l(0, R11)                          # rc = 0
     # Load FCU RAM firmware (identical to stock sub_FFECA1C2)
-    c.emit(mov(3, 0xC403), "d77322")         # FCURAME (0x44[R7]) = 0xC403
-    c.emit(mov(1, FCU_FW_DST), mov(2, FCU_FW_SRC), mov(3, 0x1000), "7f8f")
-    c.emit(mov(3, 0xC400), "d77322")         # FCURAME = 0xC400
+    c.mov_l(0xC403, R3)
+    c.mov_w(R3, disp(R7, 0x44))              # FCURAME = 0xC403
+    c.mov_l(FCU_FW_DST, R1)
+    c.mov_l(FCU_FW_SRC, R2)
+    c.mov_l(0x1000, R3)
+    c.smovf()
+    c.mov_l(0xC400, R3)
+    c.mov_w(R3, disp(R7, 0x44))              # FCURAME = 0xC400
     # Enter Data Flash P/E mode
-    c.emit(mov(3, 0xAA80), "d7733a")         # FENTRYR (0x74[R7]) = 0xAA80
-    c.emit("5d733a 755380")                  # R3 = FENTRYR ; CMP #0x80, R3
-    c.jump(0x20, "pfb_in_pe")
-    c.emit("661b")                           # rc = 1 (FENTRYR failed / unmapped)
-    c.jw("bra", "pfb_exit")
+    c.mov_l(0xAA80, R3)
+    c.mov_w(R3, disp(R7, 0x74))              # FENTRYR = 0xAA80
+    c.movu_w(disp(R7, 0x74), R3)
+    c.cmp(0x80, R3)
+    c.beq("pfb_in_pe")
+    c.mov_l(1, R11)                          # rc = 1 (FENTRYR failed / unmapped)
+    c.bra("pfb_exit", wide=True)
     c.label("pfb_in_pe")
-    c.emit("6603 c773c0")                    # FBCCNT (0xC0[R7]) = 0
-    c.emit("6606")                           # R6 = block idx (0..1023)
+    c.mov_l(0, R3)
+    c.mov_b(R3, disp(R7, 0xC0))              # FBCCNT = 0
+    c.mov_l(0, R6)                           # block idx (0..1023)
     c.label("pfb_loop")
-    c.emit("ef61 6c61", mov(2, 0x00100000), "4b21")  # R1 = addr = 0x00100000 + R6*64
-    c.emit("e77108")                         # FSADDR (0x20[R7]) = addr
-    c.emit("71123f e77209")                  # FEADDR (0x24[R7]) = addr + 63
-    c.emit("754371 c3a3 7543d0 c3a3")        # FACI cmd 0x71, 0xD0
-    c.emit(mov(4, 0x4000))                   # FRDY timeout
+    c.mov_l(R6, R1)
+    c.shll(6, R1)
+    c.mov_l(0x00100000, R2)
+    c.add(R2, R1)                            # addr = 0x00100000 + R6 * 64
+    c.mov_l(R1, disp(R7, 0x20))              # FSADDR = addr
+    c.add(63, R1, R2)
+    c.mov_l(R2, disp(R7, 0x24))              # FEADDR = addr + 63
+    c.mov_l(0x71, R3)
+    c.mov_b(R3, ind(R10))                    # FACI cmd 0x71
+    c.mov_l(0xD0, R3)
+    c.mov_b(R3, ind(R10))                    # FACI cmd 0xD0
+    c.mov_l(0x4000, R4)                      # FRDY timeout
     c.label("pfb_wait")
-    c.emit("ed731c 7cf3")                    # R3 = FSTATR (0x70[R7]) ; BTST #15 (FRDY)
-    c.jump(0x21, "pfb_rdy")
-    c.emit("6014 6104")
-    c.jump(0x21, "pfb_wait")
-    c.emit("7543b3 c3a3 662b")               # Forced stop 0xB3 ; rc = 2 (timeout)
-    c.jw("bra", "pfb_exit")
+    c.mov_l(disp(R7, 0x70), R3)              # FSTATR
+    c.btst(15, R3)                           # FRDY
+    c.bne("pfb_rdy")
+    c.sub(1, R4)
+    c.cmp(0, R4)
+    c.bne("pfb_wait")
+    c.mov_l(0xB3, R3)
+    c.mov_b(R3, ind(R10))                    # Forced stop 0xB3
+    c.mov_l(2, R11)                          # rc = 2 (timeout)
+    c.bra("pfb_exit", wide=True)
     c.label("pfb_rdy")
-    c.emit("5873 7c43")                      # R3 = FASTAT (0[R7]) ; BTST #4 (CMDLK)
-    c.jump(0x20, "pfb_chk_bc")
-    c.emit("754350 c3a3 663b")               # Status clear 0x50 ; rc = 3 (CMDLK)
-    c.jw("bra", "pfb_exit")
+    c.movu_b(ind(R7), R3)                    # FASTAT
+    c.btst(4, R3)                            # CMDLK
+    c.beq("pfb_chk_bc")
+    c.mov_l(0x50, R3)
+    c.mov_b(R3, ind(R10))                    # Status clear 0x50
+    c.mov_l(3, R11)                          # rc = 3 (CMDLK)
+    c.bra("pfb_exit", wide=True)
     c.label("pfb_chk_bc")
-    c.emit("5973c4 7c03")                    # R3 = FBCSTAT (0xC4[R7]) ; BTST #0 (BCST)
-    c.jump(0x20, "pfb_next")                 # 0 = blank
-    c.emit("6218")                           # nonblank_cnt++
+    c.movu_b(disp(R7, 0xC4), R3)             # FBCSTAT
+    c.btst(0, R3)                            # BCST
+    c.beq("pfb_next")                        # 0 = blank
+    c.add(1, R8)                             # nonblank_cnt++
     # Set bit (R6 & 7) in R9[R6 >> 3]
-    c.emit("ef61 6831 4b91")                 # R1 = R9 + (R6 >> 3)
-    c.emit("ef62 6472 6613 fd6223")          # R2 = R6 & 7 ; R3 = 1 << R2
-    c.emit("5814 5734 c314")                 # *R1 |= R3
+    c.mov_l(R6, R1)
+    c.shlr(3, R1)
+    c.add(R9, R1)
+    c.mov_l(R6, R2)
+    c.and_(7, R2)
+    c.mov_l(1, R3)
+    c.shll(R2, R3)
+    c.movu_b(ind(R1), R4)
+    c.or_(R3, R4)
+    c.mov_b(R4, ind(R1))
     c.label("pfb_next")
-    c.emit("6216 fb1a0004 4716")             # R6++ ; CMP #1024, R6
-    c.jw("bne", "pfb_loop")
+    c.add(1, R6)
+    c.mov_l(1024, R1)
+    c.cmp(R1, R6)
+    c.bne("pfb_loop", wide=True)
     c.label("pfb_exit")
-    c.emit(mov(3, 0xAA00), "d7733a")         # FENTRYR = 0xAA00 (Read mode)
-    c.emit(mov(4, 0x4000))
+    c.mov_l(0xAA00, R3)
+    c.mov_w(R3, disp(R7, 0x74))              # FENTRYR = 0xAA00 (Read mode)
+    c.mov_l(0x4000, R4)
     c.label("pfb_exw")
-    c.emit("ed731c 7cf3")                    # wait FRDY
-    c.jump(0x21, "pfb_ret")
-    c.emit("6014 6104")
-    c.jump(0x21, "pfb_exw")
+    c.mov_l(disp(R7, 0x70), R3)              # wait FRDY
+    c.btst(15, R3)
+    c.bne("pfb_ret")
+    c.sub(1, R4)
+    c.cmp(0, R4)
+    c.bne("pfb_exw")
     c.label("pfb_ret")
-    c.emit("efb1 ef82 6f6b 02")              # R1=rc, R2=nonblank_cnt ; POPM R6-R11 ; RTS
+    c.mov_l(R11, R1)                         # rc
+    c.mov_l(R8, R2)                          # nonblank_cnt
+    c.popm(R6, R11)
+    c.rts()
 
     # =========================================================================
     # 6e. build_diag() -- builds 192-byte DIAG.BIN into COPY_BUF
     # =========================================================================
     c.label("build_diag")
     diag_pc = c.pc
-    c.emit("6e67")                           # PUSHM R6-R7
-    c.emit(mov(1, COPY_BUF), "6602", f"7543{DIAG_SIZE:02x}", "7f88")  # zero 192 B
-    c.emit(mov(6, COPY_BUF))
-    c.emit(mov(1, 0x49443532), "e361")       # +0x00: "ID52"
-    c.emit(mov(1, 0x44494147), "e76101")     # +0x04: "DIAG"
-    c.emit(mov(1, APP_VER), "e76102")        # +0x08: v1.1.0
-    c.emit(mov(1, SPCC_ADDR), "ec11 e76103") # +0x0C: raw 4-byte SPCC
-    c.emit("716110 6602")                    # R1 = COPY_BUF+0x10, R2 = 0 (Page 0)
+    c.pushm(R6, R7)
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_l(DIAG_SIZE, R3)
+    c.sstr_b()
+    c.mov_l(COPY_BUF, R6)
+    c.mov_l(0x49443532, R1)                  # "ID52"
+    c.mov_l(R1, ind(R6))
+    c.mov_l(0x44494147, R1)                  # "DIAG"
+    c.mov_l(R1, disp(R6, 0x04))
+    c.mov_l(APP_VER, R1)
+    c.mov_l(R1, disp(R6, 0x08))
+    c.mov_l(SPCC_ADDR, R1)
+    c.mov_l(ind(R1), R1)
+    c.mov_l(R1, disp(R6, 0x0C))              # raw 4-byte SPCC
+    c.add(0x10, R6, R1)
+    c.mov_l(0, R2)                           # Page 0
     c.call(nor_id_pc)
-    c.emit("716118 6612")                    # R1 = COPY_BUF+0x18, R2 = 1 (Page 1)
+    c.add(0x18, R6, R1)
+    c.mov_l(1, R2)                           # Page 1
     c.call(nor_id_pc)
-    c.emit("716120")                         # R1 = COPY_BUF+0x20 (SPI JEDEC)
+    c.add(0x20, R6, R1)                      # SPI JEDEC
     c.call(spi_id_pc)
-    c.emit("716140")                         # R1 = COPY_BUF+0x40 (128 B DF bitmap)
+    c.add(0x40, R6, R1)                      # 128 B DF bitmap
     c.call(df_bc_pc)
-    c.emit("e76109 e7620a")                  # +0x24: DF_BC_RC, +0x28: DF_NONBLANK_COUNT
-    c.emit("6f67 02")                        # POPM R6-R7 ; RTS
+    c.mov_l(R1, disp(R6, 0x24))              # DF_BC_RC
+    c.mov_l(R2, disp(R6, 0x28))              # DF_NONBLANK_COUNT
+    c.popm(R6, R7)
+    c.rts()
 
     # =========================================================================
     # 7. fs_mkdir(R1 = path_cstr) -> R1 = raw 32-bit GRP_FS return code
@@ -789,163 +1018,233 @@ def install(
     # =========================================================================
     c.label("do_mkdir")
     mkdir_pc = c.pc
-    c.emit("7ea6 ef16")                      # PUSH.L R6 ; R6 = path
-    c.emit(mov(1, COPY_BUF), "6602 754340 7f88")  # memset(COPY_BUF, 0, 64)
-    c.emit("ef61 6602", mov(3, COPY_BUF))    # R1 = path, R2 = 0, R3 = COPY_BUF
+    c.push_l(R6)
+    c.mov_l(R1, R6)                          # path
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_l(64, R3)
+    c.sstr_b()
+    c.mov_l(R6, R1)
+    c.mov_l(0, R2)
+    c.mov_l(COPY_BUF, R3)
     c.call(p.fn_fs_mkdir_submit)
-    c.emit("754246")
+    c.mov_l(0x46, R2)
     c.call(p.fn_fs_wait)
-    c.emit("7eb6 02")                        # POP R6 ; RTS
+    c.pop(R6)
+    c.rts()
 
     # =========================================================================
     # 8. step_dump() -- advances active dump state machine
     # =========================================================================
     c.label("step_dump")
     step_pc = c.pc
-    c.emit("6e6c")                           # PUSHM R6-R12
+    c.pushm(R6, R12)
     c.call(p.ss_backlight)
-    c.emit(mov(14, S_STATE), "58e6")
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R6)
 
     # --- ST_MKDIR (2) ---
-    c.emit("6126")
-    c.jw("bne", "st_chk_open")
-    c.emit(mov(1, sym["dir_root"]))
+    c.cmp(ST_MKDIR, R6)
+    c.bne("st_chk_open", wide=True)
+    c.mov_l(sym["dir_root"], R1)
     c.call(mkdir_pc)
-    c.emit(mov(1, sym["dir_dump"]))
+    c.mov_l(sym["dir_dump"], R1)
     c.call(mkdir_pc)
-    c.emit(mov(14, S_MK_RC), "e3e1")         # record raw mkdir("C:\ID-52\Dump") rc
-    c.emit(mov(14, S_OP_RC), "6601 e3e1")
-    c.emit(mov(14, S_FIDX), "f8e400")
-    c.emit(mov(14, S_ERR), "f8e400")
-    c.emit(mov(14, S_ABORT), "f8e400")
-    c.emit(mov(14, S_SPI), "f8e400")
-    c.emit(mov(14, S_OFF), "6601 e3e1")
-    c.emit(mov(14, S_DONE), "6601 e3e1")
-    c.emit(mov(14, S_STATE), "f8e403")       # -> ST_OPEN
-    c.jw("bra", "st_done_step")
+    c.mov_l(S_MK_RC, R14)
+    c.mov_l(R1, ind(R14))                    # record raw mkdir("C:\ID-52\Dump") rc
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
+    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI):
+        c.mov_l(addr, R14)
+        c.mov_b(0, ind(R14))
+    c.mov_l(S_OFF, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_DONE, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_OPEN, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     # --- ST_OPEN (3) ---
     c.label("st_chk_open")
-    c.emit("6136")
-    c.jw("bne", "st_chk_copy")
-    c.emit(mov(14, S_ABORT), "58e1 6101")
-    c.jw("bne", "st_abort_now")
-    c.emit(mov(14, S_FIDX), "58e7")
-    c.emit(mov(14, S_RAM_ON), "58e1 6101")
-    c.jump(0x21, "st_lim_all")
-    c.emit(f"66{NVM_TARGET_COUNT:x}2")
-    c.jump(0x2E, "st_lim_cmp")
+    c.cmp(ST_OPEN, R6)
+    c.bne("st_chk_copy", wide=True)
+    c.mov_l(S_ABORT, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("st_abort_now", wide=True)
+    c.mov_l(S_FIDX, R14)
+    c.movu_b(ind(R14), R7)
+    c.mov_l(S_RAM_ON, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("st_lim_all")
+    c.mov_l(NVM_TARGET_COUNT, R2)
+    c.bra("st_lim_cmp")
     c.label("st_lim_all")
-    c.emit(f"66{len(DUMP_TARGETS):x}2")
+    c.mov_l(len(DUMP_TARGETS), R2)
     c.label("st_lim_cmp")
-    c.emit("4727")                           # CMP limit, S_FIDX
-    c.jump(0x23, "st_open_go")
-    c.emit(mov(14, REG_PORTF_PODR), "f0ed")  # LED off
-    c.emit(mov(14, S_STATE), "f8e405")       # -> ST_DONE
-    c.jw("bra", "st_done_step")
+    c.cmp(R2, R7)                            # CMP limit, S_FIDX
+    c.bltu("st_open_go")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.bclr(5, ind(R14))                      # LED off
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_DONE, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     c.label("st_open_go")
-    c.emit("ef78 6c48", mov(1, sym["target_tbl"]), "4b18")
-    c.emit("ed8102 fb2a0106", mov(3, S_FD), "6604")  # R1=path, R2=0x0601, R3=&S_FD, R4=0
+    c.mov_l(R7, R8)
+    c.shll(4, R8)
+    c.mov_l(sym["target_tbl"], R1)
+    c.add(R1, R8)
+    c.mov_l(disp(R8, 8), R1)                 # path
+    c.mov_l(0x0601, R2)
+    c.mov_l(S_FD, R3)
+    c.mov_l(0, R4)
     c.call(p.fn_fs_open_submit)
-    c.emit("754246")
+    c.mov_l(0x46, R2)
     c.call(p.fn_fs_wait)
-    c.emit(mov(14, S_OP_RC), "e3e1")         # record raw GRP_FS open rc
-    c.emit("6101")
-    c.jump(0x20, "st_open_ok")
-    c.emit(mov(14, REG_PORTF_PODR), "f0ed")
-    c.emit(mov(14, S_ERR), "f8e401")
-    c.emit(mov(14, S_STATE), "f8e406")
-    c.jw("bra", "st_done_step")
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(R1, ind(R14))                    # record raw GRP_FS open rc
+    c.cmp(0, R1)
+    c.beq("st_open_ok")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.bclr(5, ind(R14))
+    c.mov_l(S_ERR, R14)
+    c.mov_b(ERR_OPEN, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_ERROR, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     c.label("st_open_ok")
-    c.emit("59810d 7c01")
-    c.jump(0x20, "st_no_dfl")
-    c.emit(mov(14, REG_DFLCTL), "f8e401")
+    c.movu_b(disp(R8, 13), R1)               # target.flags
+    c.btst(0, R1)
+    c.beq("st_no_dfl")
+    c.mov_l(REG_DFLCTL, R14)
+    c.mov_b(1, ind(R14))
     c.label("st_no_dfl")
-    c.emit("59810c 6121")
-    c.jump(0x21, "st_no_spi_init")
+    c.movu_b(disp(R8, 12), R1)               # target.mode
+    c.cmp(MODE_SPI, R1)
+    c.bne("st_no_spi_init")
     c.call(p.fn_spi_init)
     c.call(p.fn_spi_reset)
-    c.emit(mov(14, S_SPI), "f8e401")
+    c.mov_l(S_SPI, R14)
+    c.mov_b(1, ind(R14))
     c.label("st_no_spi_init")
-    c.emit(mov(14, S_OFF), "6601 e3e1")
-    c.emit(mov(14, S_STATE), "f8e404")       # -> ST_COPY
-    c.jw("bra", "st_done_step")
+    c.mov_l(S_OFF, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_COPY, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     # --- ST_COPY (4) ---
     c.label("st_chk_copy")
-    c.emit("6146")
-    c.jw("bne", "st_done_step")
-    c.emit("660c")                           # R12 = chunks_done_this_tick
+    c.cmp(ST_COPY, R6)
+    c.bne("st_done_step", wide=True)
+    c.mov_l(0, R12)                          # chunks_done_this_tick
 
     c.label("st_chunk_loop")
-    c.emit(mov(14, S_ABORT), "58e1 6101")
-    c.jw("bne", "st_close_abort")
+    c.mov_l(S_ABORT, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("st_close_abort", wide=True)
 
-    c.emit(mov(14, S_FIDX), "58e8 6c48", mov(1, sym["target_tbl"]), "4b18")
-    c.emit(mov(14, S_OFF), "ece9", "ed8a01") # R9=S_OFF, R10=target.size
-    c.emit("efab 439b")                      # R11 = remaining
-    c.emit("610b")
-    c.jw("beq", "st_file_done")
-    c.emit(mov(1, CHUNK_SIZE), "471b")
-    c.jump(0x25, "st_len_ok")
-    c.emit("ef1b")
+    c.mov_l(S_FIDX, R14)
+    c.movu_b(ind(R14), R8)
+    c.shll(4, R8)
+    c.mov_l(sym["target_tbl"], R1)
+    c.add(R1, R8)
+    c.mov_l(S_OFF, R14)
+    c.mov_l(ind(R14), R9)                    # R9 = S_OFF
+    c.mov_l(disp(R8, 4), R10)                # R10 = target.size
+    c.mov_l(R10, R11)
+    c.sub(R9, R11)                           # R11 = remaining
+    c.cmp(0, R11)
+    c.beq("st_file_done", wide=True)
+    c.mov_l(CHUNK_SIZE, R1)
+    c.cmp(R1, R11)
+    c.bleu("st_len_ok")
+    c.mov_l(R1, R11)
     c.label("st_len_ok")
 
     # Toggle green LED (PORTF.PODR bit 5)
-    c.emit(mov(14, REG_PORTF_PODR), "f4e5")
-    c.jump(0x20, "st_led_on")
-    c.emit("f0ed")
-    c.jump(0x2E, "st_led_done")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.btst(5, ind(R14))
+    c.beq("st_led_on")
+    c.bclr(5, ind(R14))
+    c.bra("st_led_done")
     c.label("st_led_on")
-    c.emit("f0e5")
+    c.bset(5, ind(R14))
     c.label("st_led_done")
 
     # Dispatch read mode
-    c.emit("59870c")
-    c.emit("6117")
-    c.jw("beq", "st_rd_nor_p1")
-    c.emit("6127")
-    c.jw("beq", "st_rd_spi")
-    c.emit("6137")
-    c.jw("beq", "st_rd_eeprom")
-    c.emit("6147")
-    c.jw("beq", "st_rd_direct")
-    c.emit("6157")
-    c.jw("beq", "st_rd_diag")
+    c.movu_b(disp(R8, 12), R7)
+    c.cmp(MODE_NOR_P1, R7)
+    c.beq("st_rd_nor_p1", wide=True)
+    c.cmp(MODE_SPI, R7)
+    c.beq("st_rd_spi", wide=True)
+    c.cmp(MODE_EEPROM, R7)
+    c.beq("st_rd_eeprom", wide=True)
+    c.cmp(MODE_DIRECT, R7)
+    c.beq("st_rd_direct", wide=True)
+    c.cmp(MODE_DIAG, R7)
+    c.beq("st_rd_diag", wide=True)
 
     # MODE_MEM (0)
-    c.emit("ec82 4b92", mov(1, COPY_BUF), "efb3 7f8f")
-    c.jw("bra", "st_write_sd")
+    c.mov_l(ind(R8), R2)
+    c.add(R9, R2)
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(R11, R3)
+    c.smovf()
+    c.bra("st_write_sd", wide=True)
 
     # MODE_NOR_P1 (1): IRQ-masked PG4=1 + sync barrier -> copy -> PG4=0 + sync barrier -> restore PSW
     c.label("st_rd_nor_p1")
-    c.emit("fd6a07")                         # MVFC PSW, R7
-    c.emit("7fb8")                           # CLRPSW I
-    c.emit(mov(14, REG_PORTG_PDR), "f0e4")   # BSET #4, [PORTG.PDR]
-    c.emit(mov(14, REG_PORTG_PODR), "f0e4 58e1 03 03")  # BSET #4 -> Page 1 + sync barrier
-    c.emit("ec82 4b92", mov(1, COPY_BUF), "efb3 7f8f")
-    c.emit(mov(14, REG_PORTG_PODR), "f0ec 58e1 03 03")  # BCLR #4 -> Page 0 + sync barrier
-    c.emit("fd6870")                         # MVTC R7, PSW
-    c.jw("bra", "st_write_sd")
+    c.mvfc(PSW, R7)
+    c.clrpsw("I")
+    c.mov_l(REG_PORTG_PDR, R14)
+    c.bset(4, ind(R14))
+    c.mov_l(REG_PORTG_PODR, R14)
+    c.bset(4, ind(R14))                      # Page 1 + sync barrier
+    c.movu_b(ind(R14), R1)
+    c.nop(2)
+    c.mov_l(ind(R8), R2)
+    c.add(R9, R2)
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(R11, R3)
+    c.smovf()
+    c.mov_l(REG_PORTG_PODR, R14)
+    c.bclr(4, ind(R14))                      # Page 0 + sync barrier
+    c.movu_b(ind(R14), R1)
+    c.nop(2)
+    c.mvtc(R7, PSW)
+    c.bra("st_write_sd", wide=True)
 
     # MODE_SPI (2)
     c.label("st_rd_spi")
-    c.emit("ef91 efb2", mov(3, COPY_BUF))
+    c.mov_l(R9, R1)
+    c.mov_l(R11, R2)
+    c.mov_l(COPY_BUF, R3)
     c.call(p.fn_spi_read)
-    c.jw("bra", "st_write_sd")
+    c.bra("st_write_sd", wide=True)
 
     # MODE_EEPROM (3)
     c.label("st_rd_eeprom")
-    c.emit("ef91", mov(2, COPY_BUF), "efb3")
+    c.mov_l(R9, R1)
+    c.mov_l(COPY_BUF, R2)
+    c.mov_l(R11, R3)
     c.call(p.fn_eeprom_read)
-    c.jw("bra", "st_write_sd")
+    c.bra("st_write_sd", wide=True)
 
     # MODE_DIRECT (4): write directly from src_addr + S_OFF (no COPY_BUF overlap for RX_RAM)
     c.label("st_rd_direct")
-    c.emit("ec82 4b92")                      # R2 = target.src_addr + S_OFF
-    c.jw("bra", "st_write_sd_buf")
+    c.mov_l(ind(R8), R2)
+    c.add(R9, R2)                            # R2 = target.src_addr + S_OFF
+    c.bra("st_write_sd_buf", wide=True)
 
     # MODE_DIAG (5): build 192-byte DIAG.BIN into COPY_BUF
     c.label("st_rd_diag")
@@ -953,60 +1252,96 @@ def install(
 
     # Write chunk to SD (raw submit + wait to preserve exact GRP_FS rc)
     c.label("st_write_sd")
-    c.emit(mov(2, COPY_BUF))
+    c.mov_l(COPY_BUF, R2)
     c.label("st_write_sd_buf")
-    c.emit(mov(14, S_FD), "ece1", "efb3", mov(4, S_OUT))
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    c.mov_l(R11, R3)
+    c.mov_l(S_OUT, R4)
     c.call(p.fn_fs_write_submit)
-    c.emit("754246")
+    c.mov_l(0x46, R2)
     c.call(p.fn_fs_wait)
-    c.emit(mov(14, S_OP_RC), "e3e1")         # record raw GRP_FS write rc
-    c.emit("6101")
-    c.jump(0x20, "st_wr_ok")
-    c.emit(mov(14, S_FD), "ece1")
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(R1, ind(R14))                    # record raw GRP_FS write rc
+    c.cmp(0, R1)
+    c.beq("st_wr_ok")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
     c.call(p.fn_fs_close)
-    c.emit(mov(14, S_SPI), "58e1 6101")
-    c.jump(0x20, "st_wr_err_done")
+    c.mov_l(S_SPI, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("st_wr_err_done")
     c.call(spi_td_pc)
     c.label("st_wr_err_done")
-    c.emit(mov(14, REG_PORTF_PODR), "f0ed")
-    c.emit(mov(14, S_ERR), "f8e402")
-    c.emit(mov(14, S_STATE), "f8e406")
-    c.jw("bra", "st_done_step")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.bclr(5, ind(R14))
+    c.mov_l(S_ERR, R14)
+    c.mov_b(ERR_WRITE, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_ERROR, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     c.label("st_wr_ok")
-    c.emit(mov(14, S_OFF), "ece1 4bb1 e3e1")
-    c.emit(mov(14, S_DONE), "ece1 4bb1 e3e1")
-    c.emit(mov(14, S_OFF), "ece1 47a1")
-    c.jump(0x22, "st_file_done")
-    c.emit("621c", f"755c{CHUNKS_PER_TICK:02x}")
-    c.jw("bne", "st_chunk_loop")
-    c.jw("bra", "st_done_step")
+    c.mov_l(S_OFF, R14)
+    c.mov_l(ind(R14), R1)
+    c.add(R11, R1)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_DONE, R14)
+    c.mov_l(ind(R14), R1)
+    c.add(R11, R1)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_OFF, R14)
+    c.mov_l(ind(R14), R1)
+    c.cmp(R10, R1)
+    c.bgeu("st_file_done")
+    c.add(1, R12)
+    c.cmp(CHUNKS_PER_TICK, R12)
+    c.bne("st_chunk_loop", wide=True)
+    c.bra("st_done_step", wide=True)
 
     c.label("st_file_done")
-    c.emit(mov(14, S_FD), "ece1")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
     c.call(p.fn_fs_close)
-    c.emit(mov(14, S_SPI), "58e1 6101")
-    c.jump(0x20, "st_next_file")
+    c.mov_l(S_SPI, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("st_next_file")
     c.call(spi_td_pc)
     c.label("st_next_file")
-    c.emit(mov(14, S_FIDX), "58e1 6211 c3e1")
-    c.emit(mov(14, S_STATE), "f8e403")
-    c.jw("bra", "st_done_step")
+    c.mov_l(S_FIDX, R14)
+    c.movu_b(ind(R14), R1)
+    c.add(1, R1)
+    c.mov_b(R1, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_OPEN, ind(R14))
+    c.bra("st_done_step", wide=True)
 
     c.label("st_close_abort")
-    c.emit(mov(14, S_FD), "ece1")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
     c.call(p.fn_fs_close)
-    c.emit(mov(14, S_SPI), "58e1 6101")
-    c.jump(0x20, "st_abort_now")
+    c.mov_l(S_SPI, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("st_abort_now")
     c.call(spi_td_pc)
     c.label("st_abort_now")
-    c.emit(mov(14, REG_PORTF_PODR), "f0ed")
-    c.emit(mov(14, S_ERR), "f8e403")
-    c.emit(mov(14, S_STATE), "f8e406")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.bclr(5, ind(R14))
+    c.mov_l(S_ERR, R14)
+    c.mov_b(ERR_ABORT, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_ERROR, ind(R14))
 
     c.label("st_done_step")
-    c.emit(mov(14, S_SEQ), "58e1 6211 c3e1")
-    c.emit("6f6c 02")
+    c.mov_l(S_SEQ, R14)
+    c.movu_b(ind(R14), R1)
+    c.add(1, R1)
+    c.mov_b(R1, ind(R14))
+    c.popm(R6, R12)
+    c.rts()
 
     # =========================================================================
     # 9. Keypad hook (chained via key_hook_next)
@@ -1014,106 +1349,173 @@ def install(
     c.label("key_hook")
     key_hook_pc = c.pc
     c.hook(p.g2048_key_hook)
-    c.emit(mov(6, S_STATE), "586e 610e")
-    c.jw("bne", "kh_active")
+    c.mov_l(S_STATE, R6)
+    c.movu_b(ind(R6), R14)
+    c.cmp(0, R14)
+    c.bne("kh_active", wide=True)
 
-    c.emit(mov(6, sym["trigger_sid"]), "5c6e")
-    c.emit(mov(6, p.ram_screen), "5c6f 47ef")
-    c.jump(0x21, "kh_chain")
-    c.emit(mov(6, p.ram_menu_idx), "5c6e 610e")
-    c.jump(0x21, "kh_chain")
-    c.emit(mov(6, key_scan_row1), "586e 7c1e")
-    c.jump(0x20, "kh_chain")
-    c.emit(mov(6, key_prev_row1), "586e 7c1e")
-    c.jump(0x21, "kh_chain")
+    c.mov_l(sym["trigger_sid"], R6)
+    c.movu_w(ind(R6), R14)
+    c.mov_l(p.ram_screen, R6)
+    c.movu_w(ind(R6), R15)
+    c.cmp(R14, R15)
+    c.bne("kh_chain")
+    c.mov_l(p.ram_menu_idx, R6)
+    c.movu_w(ind(R6), R14)
+    c.cmp(0, R14)
+    c.bne("kh_chain")
+    c.mov_l(key_scan_row1, R6)
+    c.movu_b(ind(R6), R14)
+    c.btst(1, R14)
+    c.beq("kh_chain")
+    c.mov_l(key_prev_row1, R6)
+    c.movu_b(ind(R6), R14)
+    c.btst(1, R14)
+    c.bne("kh_chain")
 
     # Enter ST_CONFIRM
-    c.emit(mov(6, S_STATE), "f86401")
-    c.emit(mov(6, S_DONE), "660e e36e")
-    c.emit(mov(6, S_ERR), "f86400")
-    c.emit(mov(6, S_ABORT), "f86400")
-    c.emit(mov(6, S_SEQ), "586e 621e c36e")
-    c.emit(mov(6, key_scan_base), mov(7, S_PKEYS), "ec6e e37e")
-    c.emit("6e15")
+    c.mov_l(S_STATE, R6)
+    c.mov_b(ST_CONFIRM, ind(R6))
+    c.mov_l(S_DONE, R6)
+    c.mov_l(0, R14)
+    c.mov_l(R14, ind(R6))
+    c.mov_l(S_ERR, R6)
+    c.mov_b(0, ind(R6))
+    c.mov_l(S_ABORT, R6)
+    c.mov_b(0, ind(R6))
+    c.mov_l(S_SEQ, R6)
+    c.movu_b(ind(R6), R14)
+    c.add(1, R14)
+    c.mov_b(R14, ind(R6))
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(S_PKEYS, R7)
+    c.mov_l(ind(R6), R14)
+    c.mov_l(R14, ind(R7))
+    c.pushm(R1, R5)
     c.call(p.fn_89b03)
     c.call(p.ss_backlight)
-    c.emit("6f15")
-    c.jw("bra", "kh_swallow")
+    c.popm(R1, R5)
+    c.bra("kh_swallow", wide=True)
 
     c.label("kh_chain")
     if key_hook_next is not None:
-        c.emit(branch(c.pc, key_hook_next))
+        c.bra_a(key_hook_next)
     else:
-        c.emit(mov(6, p.g2048_key_ram))
-        c.emit(branch(c.pc, p.g2048_key_hook + 6))
+        c.mov_l(p.g2048_key_ram, R6)
+        c.bra_a(p.g2048_key_hook + 6)
 
     c.label("kh_active")
-    c.emit("6e15")
-    c.emit(mov(6, key_scan_base), mov(7, S_PKEYS))
-    c.emit("ec61 ec72 7e02 5321 6101")
-    c.jump(0x20, "kh_no_bl")
+    c.pushm(R1, R5)
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(S_PKEYS, R7)
+    c.mov_l(ind(R6), R1)
+    c.mov_l(ind(R7), R2)
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.cmp(0, R1)
+    c.beq("kh_no_bl")
     c.call(p.ss_backlight)
     c.label("kh_no_bl")
 
-    c.emit("5864 5872 c374 7e02 5324")       # R4 = row0 rising (MENU = bit 2)
-    c.emit("596101 597201 c77101 7e02 5321") # R1 = row1 rising (DOWN=b0, ENT=b1, UP=b2)
-    c.emit("596302 597202 c77302 7e02 5323") # R3 = row2 rising (VFO = bit 2)
-    c.emit("596203 c77203")                  # sync row3
+    c.movu_b(ind(R6), R4)                    # R4 = row0 rising (MENU = bit 2)
+    c.movu_b(ind(R7), R2)
+    c.mov_b(R4, ind(R7))
+    c.not_(R2)
+    c.and_(R2, R4)
+    c.movu_b(disp(R6, 1), R1)                # R1 = row1 rising (DOWN=b0, ENT=b1, UP=b2)
+    c.movu_b(disp(R7, 1), R2)
+    c.mov_b(R1, disp(R7, 1))
+    c.not_(R2)
+    c.and_(R2, R1)
+    c.movu_b(disp(R6, 2), R3)                # R3 = row2 rising (VFO = bit 2)
+    c.movu_b(disp(R7, 2), R2)
+    c.mov_b(R3, disp(R7, 2))
+    c.not_(R2)
+    c.and_(R2, R3)
+    c.movu_b(disp(R6, 3), R2)                # sync row3
+    c.mov_b(R2, disp(R7, 3))
 
-    c.emit(mov(5, S_STATE), "5855")
-    c.emit("6115")
-    c.jump(0x20, "kh_st_confirm")
-    c.emit("6155")
-    c.jump(0x22, "kh_st_end")
+    c.mov_l(S_STATE, R5)
+    c.movu_b(ind(R5), R5)
+    c.cmp(ST_CONFIRM, R5)
+    c.beq("kh_st_confirm")
+    c.cmp(ST_DONE, R5)
+    c.bgeu("kh_st_end")
 
     # Running (2, 3, 4): VFO requests clean abort
-    c.emit("7c23")
-    c.jw("beq", "kh_done")
-    c.emit(mov(5, S_ABORT), "f85401")
-    c.jw("bra", "kh_done")
+    c.btst(2, R3)
+    c.beq("kh_done", wide=True)
+    c.mov_l(S_ABORT, R5)
+    c.mov_b(1, ind(R5))
+    c.bra("kh_done", wide=True)
 
     c.label("kh_st_confirm")
     # [UP] (bit 2) or [DOWN] (bit 0) toggles S_RAM_ON (NVM vs NVM+RAM)
-    c.emit("ef12 6452 6102")                 # (R1 & 0x05) != 0?
-    c.jump(0x20, "kh_chk_ent")
-    c.emit(mov(5, S_RAM_ON), "5852 6613 4323 c353")  # S_RAM_ON = 1 - S_RAM_ON
-    c.emit(mov(5, S_SEQ), "5852 6212 c352")
+    c.mov_l(R1, R2)
+    c.and_(0x05, R2)
+    c.cmp(0, R2)
+    c.beq("kh_chk_ent")
+    c.mov_l(S_RAM_ON, R5)
+    c.movu_b(ind(R5), R2)
+    c.mov_l(1, R3)
+    c.sub(R2, R3)                            # S_RAM_ON = 1 - S_RAM_ON
+    c.mov_b(R3, ind(R5))
+    c.mov_l(S_SEQ, R5)
+    c.movu_b(ind(R5), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R5))
     c.call(p.fn_89b03)
-    c.jw("bra", "kh_done")
+    c.bra("kh_done", wide=True)
     c.label("kh_chk_ent")
-    c.emit("7c11")
-    c.jump(0x20, "kh_chk_menu")
-    c.emit(mov(5, S_STATE), "f85402")
-    c.emit(mov(5, S_SEQ), "5852 6212 c352")
+    c.btst(1, R1)
+    c.beq("kh_chk_menu")
+    c.mov_l(S_STATE, R5)
+    c.mov_b(ST_MKDIR, ind(R5))
+    c.mov_l(S_SEQ, R5)
+    c.movu_b(ind(R5), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R5))
     c.call(p.fn_89b03)
-    c.jw("bra", "kh_done")
+    c.bra("kh_done", wide=True)
 
     c.label("kh_st_end")
-    c.emit("7c11")
-    c.jump(0x21, "kh_do_exit")
+    c.btst(1, R1)
+    c.bne("kh_do_exit")
     c.label("kh_chk_menu")
     # [MENU] (row0 bit 2) toggles S_OSIS_SHOW (masked vs plaintext OSIS)
-    c.emit("7c24")
-    c.jump(0x20, "kh_chk_vfo_exit")
-    c.emit(mov(5, S_OSIS_SHOW), "5852 6613 4323 c353")  # S_OSIS_SHOW = 1 - S_OSIS_SHOW
-    c.emit(mov(5, S_SEQ), "5852 6212 c352")
+    c.btst(2, R4)
+    c.beq("kh_chk_vfo_exit")
+    c.mov_l(S_OSIS_SHOW, R5)
+    c.movu_b(ind(R5), R2)
+    c.mov_l(1, R3)
+    c.sub(R2, R3)                            # S_OSIS_SHOW = 1 - S_OSIS_SHOW
+    c.mov_b(R3, ind(R5))
+    c.mov_l(S_SEQ, R5)
+    c.movu_b(ind(R5), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R5))
     c.call(p.fn_89b03)
-    c.jw("bra", "kh_done")
+    c.bra("kh_done", wide=True)
     c.label("kh_chk_vfo_exit")
-    c.emit("7c23")
-    c.jump(0x20, "kh_done")
+    c.btst(2, R3)
+    c.beq("kh_done")
     c.label("kh_do_exit")
-    c.emit(mov(5, S_STATE), "f85400")
+    c.mov_l(S_STATE, R5)
+    c.mov_b(ST_IDLE, ind(R5))
     c.call(p.fn_89b03)
 
     c.label("kh_done")
     for fn_pc in on_activity_fns or ():
         c.call(fn_pc)
-    c.emit("6f15")
+    c.popm(R1, R5)
 
     c.label("kh_swallow")
-    c.emit(mov(6, key_scan_base), mov(7, key_prev_base), "ec6e e37e")
-    c.emit("6f6a 02")
+    c.mov_l(key_scan_base, R6)
+    c.mov_l(key_prev_base, R7)
+    c.mov_l(ind(R6), R14)
+    c.mov_l(R14, ind(R7))
+    c.popm(R6, R10)
+    c.rts()
 
     # =========================================================================
     # 10. LCD compare & draw hooks (chained cleanly)
@@ -1121,75 +1523,99 @@ def install(
     c.label("lcd_cmp_hook")
     lcd_cmp_pc = c.pc
     rx[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, lcd_cmp_pc, 5)
-    c.emit(mov(14, S_STATE), "58ef")
-    c.emit("610f")
-    c.jump(0x21, "lc_active")
-    c.emit("59e501 6105")
-    c.jump(0x21, "lc_dirty")
-    c.emit(branch(c.pc, lcd_cmp_next))
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R15)
+    c.cmp(0, R15)
+    c.bne("lc_active")
+    c.movu_b(disp(R14, 1), R5)
+    c.cmp(0, R5)
+    c.bne("lc_dirty")
+    c.bra_a(lcd_cmp_next)
 
     c.label("lc_active")
-    c.emit("612f")
-    c.jump(0x23, "lc_chk_seq")
-    c.emit("615f")
-    c.jump(0x23, "lc_dirty")
+    c.cmp(ST_MKDIR, R15)
+    c.bltu("lc_chk_seq")
+    c.cmp(ST_DONE, R15)
+    c.bltu("lc_dirty")
     c.label("lc_chk_seq")
-    c.emit("59e501 6105")
-    c.jump(0x20, "lc_dirty")
-    c.emit("59ef02 59e503 475f")
-    c.jump(0x21, "lc_dirty")
-    c.emit(branch(c.pc, lcd_cmp_next))
+    c.movu_b(disp(R14, 1), R5)
+    c.cmp(0, R5)
+    c.beq("lc_dirty")
+    c.movu_b(disp(R14, 2), R15)
+    c.movu_b(disp(R14, 3), R5)
+    c.cmp(R5, R15)
+    c.bne("lc_dirty")
+    c.bra_a(lcd_cmp_next)
     c.label("lc_dirty")
-    c.emit("6611 02")
+    c.mov_l(1, R1)
+    c.rts()
 
     c.label("lcd_draw_hook")
     lcd_draw_pc = c.pc
-    rx[p.ss_lcd_draw : p.ss_lcd_draw + 6] = branch(p.ss_lcd_draw, lcd_draw_pc) + b"\x03\x03"
-    c.emit(mov(15, S_STATE), "58ff 610f")
-    c.jump(0x21, "ld_dump")
-    c.emit(mov(1, S_LAST), "5812 6102")
-    c.jump(0x20, "ld_chain_next")
-    c.emit("f81400", mov(8, 0xFFFF), "ef81")
+    c.hook(p.ss_lcd_draw)
+    c.mov_l(S_STATE, R15)
+    c.movu_b(ind(R15), R15)
+    c.cmp(0, R15)
+    c.bne("ld_dump")
+    c.mov_l(S_LAST, R1)
+    c.movu_b(ind(R1), R2)
+    c.cmp(0, R2)
+    c.beq("ld_chain_next")
+    c.mov_b(0, ind(R1))
+    c.mov_l(0xFFFF, R8)
+    c.mov_l(R8, R1)
     c.call(p.fn_12d808)
-    c.emit("5b7e")
+    c.movu_b(R7, R14)
     c.label("ld_chain_next")
     if lcd_draw_next is not None:
-        c.emit(branch(c.pc, lcd_draw_next))
+        c.bra_a(lcd_draw_next)
     else:
-        c.emit(mov(15, p.ss_lcd_draw_imm))
-        c.emit(branch(c.pc, p.ss_lcd_draw + 6))
+        c.mov_l(p.ss_lcd_draw_imm, R15)
+        c.bra_a(p.ss_lcd_draw + 6)
 
     c.label("ld_dump")
-    c.emit(mov(1, S_LAST), "f81401")
-    c.emit(mov(1, 0xFFFF))
+    c.mov_l(S_LAST, R1)
+    c.mov_b(1, ind(R1))
+    c.mov_l(0xFFFF, R1)
     c.call(p.fn_12d808)
     # Advance one dump step when active (ST_MKDIR..ST_COPY = 2..4)
-    c.emit(mov(15, S_STATE), "58ff")
-    c.emit("612f")
-    c.jump(0x23, "ld_render")                # < 2 (CONFIRM) -> just render
-    c.emit("615f")
-    c.jump(0x22, "ld_render")                # >= 5 (DONE/ERROR) -> just render
+    c.mov_l(S_STATE, R15)
+    c.movu_b(ind(R15), R15)
+    c.cmp(ST_MKDIR, R15)
+    c.bltu("ld_render")                      # < 2 (CONFIRM) -> just render
+    c.cmp(ST_DONE, R15)
+    c.bgeu("ld_render")                      # >= 5 (DONE/ERROR) -> just render
     c.call(step_pc)
     c.label("ld_render")
     c.call(render_pc)
     # If still running (2..4), re-wake the LCD task so it runs again after flush
-    c.emit(mov(15, S_STATE), "58ff")
-    c.emit("612f")
-    c.jump(0x23, "ld_finish")
-    c.emit("615f")
-    c.jump(0x22, "ld_finish")
+    c.mov_l(S_STATE, R15)
+    c.movu_b(ind(R15), R15)
+    c.cmp(ST_MKDIR, R15)
+    c.bltu("ld_finish")
+    c.cmp(ST_DONE, R15)
+    c.bgeu("ld_finish")
     c.call(p.fn_89b03)
     c.label("ld_finish")
-    c.emit(mov(2, S_SEQ), "5822", mov(1, S_DSEQ), "c312")
-    c.emit(branch(c.pc, p.fn_12b91b))
+    c.mov_l(S_SEQ, R2)
+    c.movu_b(ind(R2), R2)
+    c.mov_l(S_DSEQ, R1)
+    c.mov_b(R2, ind(R1))
+    c.bra_a(p.fn_12b91b)
 
     # =========================================================================
-    # 11. Startup state clear (28 bytes = 7 words at ram_base)
+    # 11. Startup state clear (40 bytes = 10 words at ram_base)
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
-    stores = [bytes([0xE7, 0xEF, i]) for i in range(1, SD_STATE_SIZE // 4)]
-    c.startup(p, startup_next, mov(14, ram_base), "660f e3ef", *stores)
+
+    def _clear_state() -> None:
+        c.mov_l(ram_base, R14)
+        c.mov_l(0, R15)
+        for off in range(0, SD_STATE_SIZE, 4):
+            c.mov_l(R15, disp(R14, off))
+
+    c.startup(p, startup_next, _clear_state)
 
     c.finish()
     code_size = c.pc - code_off

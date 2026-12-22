@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from emu.core.memory import MemoryBus
-from emu.hardware.onchip.gpio import GpioController, PORT7
+from emu.hardware.onchip.gpio import PORT7, GpioController
 from emu.hardware.onchip.icu import Icu
 
 USBA_BASE = 0x000D0400

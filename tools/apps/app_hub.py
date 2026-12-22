@@ -37,11 +37,11 @@ import re
 import sys
 import time
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from struct import pack, pack_into, unpack_from
-from typing import Callable
 
 from tools._id52 import build as zh_build
 from tools._id52 import dat
@@ -105,6 +105,61 @@ FLAG_RAW_NOR_RANGE = 1 << 5      # NOR range is raw firmware data (no NorResHead
 # NOR Resource Flags
 NOR_FLAG_RGB565_DIRECT = 1 << 0
 NOR_FLAG_PALETTE_RLE = 1 << 1
+NOR_FLAG_PACKBITS16 = 1 << 2
+
+
+def packbits16_encode(raw: bytes) -> bytes:
+    """Losslessly compress big-endian RGB565 pixels using PackBits16.
+
+    Stream format:
+      - ctrl byte 0x00..0x7F: literal run of (ctrl + 1) pixels (2 bytes each)
+      - ctrl byte 0x80..0xFF: repeat run of ((ctrl & 0x7F) + 1) copies of next 2-byte pixel
+    """
+    if len(raw) % 2:
+        raise ValueError(f"PackBits16 input length must be even, got {len(raw)}")
+    out = bytearray()
+    n = len(raw) // 2
+    i = 0
+    while i < n:
+        p = raw[2 * i : 2 * i + 2]
+        j = i + 1
+        while j < n and j - i < 128 and raw[2 * j : 2 * j + 2] == p:
+            j += 1
+        if j - i >= 2:
+            out.append(0x80 | (j - i - 1))
+            out.extend(p)
+            i = j
+        else:
+            start = i
+            while i < n and i - start < 128:
+                if i + 1 < n and raw[2 * i : 2 * i + 2] == raw[2 * (i + 1) : 2 * (i + 1) + 2]:
+                    break
+                i += 1
+            out.append(i - start - 1)
+            out.extend(raw[2 * start : 2 * i])
+    return bytes(out)
+
+
+def packbits16_decode(src: bytes, pixel_count: int) -> bytes:
+    """Decode `pixel_count` big-endian RGB565 pixels from a PackBits16 stream."""
+    out = bytearray()
+    i = 0
+    remaining = pixel_count
+    while remaining > 0:
+        ctrl = src[i]
+        i += 1
+        if ctrl & 0x80:
+            cnt = (ctrl & 0x7F) + 1
+            out.extend(src[i : i + 2] * cnt)
+            i += 2
+        else:
+            cnt = ctrl + 1
+            out.extend(src[i : i + cnt * 2])
+            i += cnt * 2
+        remaining -= cnt
+    if remaining != 0:
+        raise ValueError(f"PackBits16 decoded past pixel_count ({pixel_count})")
+    return bytes(out)
 
 STOCK_52E127_SHA256 = "e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce"
 
@@ -120,7 +175,7 @@ class ModuleSpec:
     priority: int
     deps: tuple[str, ...]
     summary: str
-    installer: Callable[["BundleContext"], None]
+    installer: Callable[[BundleContext], None]
     required: bool = False
     default_selected: bool = True
 
@@ -170,7 +225,7 @@ class AppDescriptor:
         return raw
 
     @classmethod
-    def unpack(cls, buf: bytes, offset: int = 0) -> "AppDescriptor":
+    def unpack(cls, buf: bytes, offset: int = 0) -> AppDescriptor:
         fields = unpack_from(APP_DESC_FMT, buf, offset)
         return cls(
             app_id=fields[0],

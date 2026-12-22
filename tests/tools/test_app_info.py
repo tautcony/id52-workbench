@@ -9,7 +9,8 @@ from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from tools._id52 import dat, text
 from tools.analysis.paths import FIXTURES
-from tools.apps import app_hub as hub, app_info, bundle_tui, game_2048, screensaver, storage_dump
+from tools.apps import app_hub as hub
+from tools.apps import app_info, bundle_tui, game_2048, screensaver, storage_dump
 
 
 class AppInfoTests(unittest.TestCase):
@@ -77,7 +78,7 @@ class AppInfoTests(unittest.TestCase):
         root = self.build(127, ["screensaver", "mem_scope", "game_2048", "app_info"])
         mods = self.items(root[0][1])
         self.assertEqual(self.labels(mods[5])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
-        self.assertEqual(self.labels(mods[3])[1:], ["Flash: 2,048 B", "NOR: 188,416 B", "RAM: 36 B"])
+        self.assertEqual(self.labels(mods[3])[1:], ["Flash: 2,048 B", "NOR: 40,960 B", "RAM: 36 B"])
         usage = self.labels(root[1])
         self.assertEqual(usage[3:6], ["NOR: 245,760", "State RAM: 36", "Fixed RAM: 512"])
         self.assertEqual(usage[9:], ["NOR: 1,064,944", "State RAM: 2,012", "Fixed RAM: 0"])
@@ -379,11 +380,34 @@ class AppInfoTests(unittest.TestCase):
 
                 game = next(d for d in self.ctx.descriptors if d.slug == "game_2048")
                 start = game.nor_res_addr - hub.NOR_BASE + hub.NOR_RES_HDR_SIZE
-                original = game_2048.build_sprites()
-                self.assertEqual(self.ctx.comp4[start:start + len(original)], original)
-                extra = game.nor_res_size - hub.NOR_RES_HDR_SIZE - len(original)
-                sidebar = game_2048.TH_MENU_ICO_NORM - game_2048.TH_SCORE_CARD
-                self.assertEqual(extra, sidebar if chinese else 0)
-                if chinese:
-                    self.assertNotEqual(self.ctx.comp4[start + len(original):start + len(original) + extra],
-                                        original[game_2048.TH_SCORE_CARD:game_2048.TH_MENU_ICO_NORM])
+                payload = bytes(self.ctx.comp4[start:start + game.nor_res_size - hub.NOR_RES_HDR_SIZE])
+                base_raw = game_2048.build_raw_sprites()
+                base_packed = game_2048.build_sprites()
+                if not chinese:
+                    self.assertEqual(payload, base_packed)
+                else:
+                    self.assertGreater(len(payload), len(base_packed))
+                    # First 35 sprite entries decode identically to the English base sprites.
+                    sizes = (
+                        [game_2048.TILE_SIZE * game_2048.TILE_SIZE] * game_2048.NUM_TILES
+                        + [game_2048.DIGIT_W * game_2048.DIGIT_H] * 10
+                        + [game_2048.BRD_H_W * game_2048.BRD_H_H] * 2
+                        + [game_2048.BRD_V_W * game_2048.BRD_V_H] * 2
+                        + [game_2048.TITLE_W * game_2048.TITLE_H]
+                        + [game_2048.CARD_W * game_2048.CARD_H] * 2
+                        + [game_2048.BTN_W * game_2048.BTN_H]
+                        + [game_2048.HINT_W * game_2048.HINT_H]
+                        + [game_2048.MENU_ICO_W * game_2048.MENU_ICO_H, game_2048.MENU_LBL_W * game_2048.MENU_LBL_H] * 2
+                    )
+                    for idx, px_count in enumerate(sizes):
+                        self.assertEqual(game_2048.unpack_sprite_entry(payload, idx, px_count), base_raw[idx])
+                    # Localized sidebar entries (35..38) differ from English (27..30).
+                    sb_sizes = [
+                        game_2048.CARD_W * game_2048.CARD_H,
+                        game_2048.CARD_W * game_2048.CARD_H,
+                        game_2048.BTN_W * game_2048.BTN_H,
+                        game_2048.HINT_W * game_2048.HINT_H,
+                    ]
+                    for i, px_count in enumerate(sb_sizes):
+                        zh = game_2048.unpack_sprite_entry(payload, game_2048.IDX_ZH_SIDEBAR + i, px_count)
+                        self.assertNotEqual(zh, base_raw[game_2048.IDX_SCORE_CARD + i])

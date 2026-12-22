@@ -9,9 +9,9 @@ from struct import unpack_from
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from tools._id52 import text as firmware_text
+from tools.analysis.paths import FIXTURES
 from tools.apps import app_hub
 from tools.apps import memory_scope as ms
-from tools.analysis.paths import FIXTURES
 
 
 class MemoryScopeTests(unittest.TestCase):
