@@ -1,10 +1,14 @@
-"""ID-52E microSD Dynamic App Loader (ABI v1) App Hub module.
+"""ID-52E microSD Dynamic App Loader (frozen ABI v1) App Hub module.
 
-Scans ``C:\\ID-52\\Apps\\`` for ``.APP`` binaries, validates header/ABI/size/IEEE CRC32,
-loads pre-word-swapped RX71M machine code into the lower 16 KiB of Zone 3 SRAM
-(``0x0005FD40..0x00063D3F``), zeros ``.bss``, and executes the app via ``HostApiTable``.
+Scans ``C:\\ID-52\\Apps\\`` for ``.APP`` binaries, validates the frozen 80-byte
+header (magic ``ID52SD1\\0``, ``abi_major=1``, ``header_size=80``, ``min_api_size``,
+``required_caps``, bounds, asset layout, and IEEE CRC32), loads pre-word-swapped
+RX71M machine code into the lower 16 KiB of Zone 3 SRAM (``0x0005FD40..0x00063D3F``),
+zeros ``.bss``, tracks managed file/dir handles and in-flight I/O, and executes the
+app through a unified lifecycle (``on_enter``, ``on_key``, ``on_render``, ``on_exit``).
 
 Launch path on the radio:
+    Main MENU Page 2 -> SD Apps -> [ENT]
     SET -> Others -> Information -> App Hub -> SD App Loader -> [ENT]
 
 Controls:
@@ -14,12 +18,13 @@ Controls:
       [VFO]        Exit to App Hub menu
 
     Running App:
-      Forwarded to app's ``on_key(row0, row1, row2)``; ``[MENU]+[VFO]`` chord forces exit.
+      Forwarded to app's ``on_key(row0, row1, row2)``; ``[MENU]+[VFO]`` chord requests
+      unified exit & cleanup (``EXIT_REASON_CHORD``).
 """
 
 from __future__ import annotations
 
-from struct import pack_into
+from struct import pack_into, unpack_from
 
 from tools._id52 import dat
 from tools.apps import app_hub as hub
@@ -51,41 +56,72 @@ from tools.apps.rx_asm import (
 )
 from tools.apps.sd_loader import menu_assets
 from tools.apps.sd_loader.format import (
-    APP_ABI_VERSION,
+    APP_ABI_MAJOR,
     APP_ARENA_SIZE,
+    APP_CRC_PREFIX_SIZE,
     APP_FLAG_PRESWAPPED,
+    APP_FLAGS_KNOWN,
     APP_HEADER_SIZE,
     APP_LOAD_BASE,
+    APP_MAGIC,
+    ERR_BAD_ABI,
+    ERR_BAD_CRC,
+    ERR_BAD_MAGIC,
+    ERR_CLEANUP_FAIL,
+    ERR_ENTER_FAIL,
+    ERR_MISSING_CAPS,
+    ERR_NO_SD,
+    ERR_NONE,
+    ERR_OPENDIR,
+    ERR_OPENFILE,
+    ERR_READDIR,
+    ERR_TOO_LARGE,
+    EXIT_REASON_CHORD,
+    EXIT_REASON_ENTER_FAIL,
+    EXIT_REASON_NORMAL,
+    FD_INVALID,
+    FS_ERR_BAD_HANDLE,
+    FS_ERR_HANDLE_FULL,
+    GRP_FS_EOF,
+    HEADER_OFFSETS,
     HOST_API_COUNT,
+    HOST_API_MIN_HEADER_SIZE,
     HOST_API_SIZE,
+    HOST_CAPS_V1,
+    MAX_OPEN_DIRS,
+    MAX_OPEN_FILES,
 )
 from tools.apps.storage_dump.font8x8 import build_font_blob
 
-APP_VER = 0x00010000  # v1.0.0
+APP_VER = 0x00010000  # v1.0.0 (first frozen release)
 RES_VER = 1
 CODE_RESERVE = 0x1800  # 6 KiB slot in component1 Code Pool
 
 # Zone 3 Scratchpad Split (32 KiB: 0x5FD40..0x67D3F)
 # Lower 16 KiB: App Execution Arena (shared with ENTRY_TABLE during browse)
-ENTRY_TABLE = APP_LOAD_BASE                   # 32 * 64 B = 2,048 B during browse
+ENTRY_TABLE = APP_LOAD_BASE                   # 32 * 80 B = 2,560 B during browse
 MAX_APPS = 32
-ENTRY_STRIDE = 64                             # +0: file_size (u32), +4: name (60 B)
-ENTRY_NAME_MAX = 59
+ENTRY_STRIDE = 80                             # +0: file_size (u32), +4: name (76 B)
+ENTRY_NAME_MAX = 75                           # max ASCII bytes stored per entry (excl. NUL)
 
 # Upper 16 KiB: Loader Runtime Buffers (never overwritten by running .app!)
-LCD_BUF = hub.SCRATCHPAD_ADDR + 0x4000        # 0x63D40..0x6653F (10,240 B: 320x16 RGB565)
-HDR_BUF = hub.SCRATCHPAD_ADDR + 0x68C0        # 0x66600 (64 B: .app header)
+LCD_BUF = hub.SCRATCHPAD_ADDR + 0x4000        # 0x63D40..0x6653F (10,240 B: 320x16 RGB565, borrowed in on_render)
+HDR_BUF = hub.SCRATCHPAD_ADDR + 0x68C0        # 0x66600 (256 B slot; holds 80 B .app header)
 PATH_BUF = hub.SCRATCHPAD_ADDR + 0x69C0       # 0x66700 (256 B: "C:\ID-52\Apps\<name>")
 LINE_BUF = hub.SCRATCHPAD_ADDR + 0x6AC0       # 0x66800 (128 B: formatted ASCII line)
 FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x6B40    # 0x66880 (64 B: zeroed grp_fs_attr_t)
 FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x6B80  # 0x668C0 (64 B: grp_fs_dirent_t)
 FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x6BC0    # 0x66900 (128 B: readdir name buf)
-LFN_BUF = hub.SCRATCHPAD_ADDR + 0x6C40        # 0x66980 (128 B: pending LFN)
+LFN_BUF = hub.SCRATCHPAD_ADDR + 0x6C40        # 0x66980 (128 B: pending LFN; 0xFF sentinel = truncated)
 
-DIRENT_NAME_CAP = 70
+DIRENT_NAME_CAP = 76                          # matches ENTRY_NAME_MAX + 1; >=76 indicates truncation
 VISIBLE_ROWS = 11
 LIST_Y0 = 36
 LIST_ROW_H = 19
+
+# Directory scan flags (S_DIR_FLAGS)
+DIR_FLAG_OVERFLOW = 1 << 0                    # > 32 .APP files found
+DIR_FLAG_SKIPPED_LONG = 1 << 1                # >= 1 file skipped due to name length > 75 or truncation
 
 # State machine values
 ST_IDLE = 0
@@ -93,21 +129,47 @@ ST_LOAD_DIR = 1
 ST_BROWSE = 2
 ST_LOAD_APP = 3
 ST_RUNNING = 4
-ST_ERR = 5
+ST_EXIT_REQUESTED = 5
+ST_CLEANUP = 6
+ST_ERR = 7
+ST_CLEANUP_FAILED = 8
 
-# Error kinds
-ERR_NONE = 0
-ERR_NO_SD = 1
-ERR_OPENDIR = 2
-ERR_OPENFILE = 3
-ERR_BAD_MAGIC = 4
-ERR_BAD_ABI = 5
-ERR_TOO_LARGE = 6
-ERR_BAD_CRC = 7
-ERR_ENTER_FAIL = 8
+# Zone 2 RAM state layout (128 bytes)
+SL_STATE_SIZE = 128
 
-# Zone 2 RAM state layout (64 bytes)
-SL_STATE_SIZE = 64
+OFF_S_STATE = 0x00
+OFF_S_LAST = 0x01
+OFF_S_SEQ = 0x02
+OFF_S_DSEQ = 0x03
+OFF_S_ERR_KIND = 0x04
+OFF_S_DIR_FLAGS = 0x05
+OFF_S_COUNT = 0x06
+OFF_S_SEL = 0x08
+OFF_S_TOP = 0x0A
+OFF_S_FD = 0x0C
+OFF_S_OUT = 0x10
+OFF_S_RC = 0x14
+OFF_S_PKEYS = 0x18
+OFF_S_APP_ENTER = 0x1C
+OFF_S_APP_KEY = 0x20
+OFF_S_APP_RENDER = 0x24
+OFF_S_APP_EXIT = 0x28
+OFF_S_APP_CODE_SZ = 0x2C
+OFF_S_APP_BSS_SZ = 0x30
+OFF_S_APP_CRC = 0x34
+OFF_S_TICK_REQ = 0x38
+OFF_S_FRAME_SEQ = 0x39
+OFF_S_APP_ENTERED = 0x3A
+OFF_S_EXIT_CALLED = 0x3B
+OFF_S_EXIT_REASON = 0x3C
+OFF_S_INFLIGHT = 0x3D
+OFF_S_ACTIVE_FILES = 0x3E
+OFF_S_ACTIVE_DIRS = 0x3F
+OFF_S_CLEANUP_CLOSED = 0x40
+OFF_S_EXIT_COUNT = 0x42
+OFF_S_FILE_HANDLES = 0x44   # 4 * u32 (0x44..0x53)
+OFF_S_DIR_HANDLES = 0x54    # 2 * u32 (0x54..0x5B)
+OFF_S_ENTER_COUNT = 0x5C    # u16
 
 # Colors (RGB565)
 COL_BG = 0x1082
@@ -121,9 +183,11 @@ COL_YELLOW = 0xFFE0
 COL_RED = 0xF800
 COL_MUTED = 0xAD55
 
+_MAGIC_W0, _MAGIC_W1 = unpack_from(">II", APP_MAGIC, 0)
+
 
 def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
-    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (144 B) + strings + 8x8 font."""
+    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (136 B) + strings + 8x8 font."""
     blob = bytearray(4 + HOST_API_SIZE)
     blob[0:4] = b"\xff\xff\xff\xff"
     sym: dict[str, int] = {
@@ -144,14 +208,18 @@ def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("empty_apps", "(NO .APP FILES IN C:\\ID-52\\Apps)")
     add_cstr("hint_browse", "[UP/DN]SEL  [ENT]RUN  [VFO]EXIT")
     add_cstr("hint_err", "[ENT] RETRY          [VFO] BACK")
+    add_cstr("hint_reboot", "CLEANUP BLOCKED - REBOOT RADIO")
     add_cstr("err_no_sd", "ERR: NO SD CARD DETECTED")
     add_cstr("err_opendir", "ERR: CANNOT OPEN C:\\ID-52\\Apps")
+    add_cstr("err_readdir", "ERR: DIRECTORY READ FAILED")
     add_cstr("err_openfile", "ERR: CANNOT OPEN .APP FILE")
     add_cstr("err_bad_magic", "ERR: INVALID .APP HEADER")
     add_cstr("err_bad_abi", "ERR: UNSUPPORTED ABI VERSION")
+    add_cstr("err_missing_caps", "ERR: MISSING HOST CAPABILITY")
     add_cstr("err_too_large", "ERR: APP EXCEEDS 16KB ARENA")
     add_cstr("err_bad_crc", "ERR: CRC32 CHECKSUM MISMATCH")
     add_cstr("err_enter_fail", "ERR: APP ON_ENTER FAILED")
+    add_cstr("err_cleanup_fail", "ERR: CLEANUP FAILED - REBOOT")
 
     while len(blob) & 3:
         blob.append(0)
@@ -182,7 +250,7 @@ def install(
     key_hook_next: int | None = None,
     on_activity_fns: list[int] | None = None,
 ) -> dict[str, int]:
-    """Emit RX71M SD App Loader (directory scanner, CRC32 verifier, RAM runner, hooks)."""
+    """Emit RX71M SD App Loader (frozen ABI v1, managed FS, unified lifecycle)."""
     p = profile
     if lcd_cmp_next is None:
         lcd_cmp_next = p.ss_lcd_cmp_target
@@ -192,36 +260,56 @@ def install(
     key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
     key_prev_row1 = key_prev_base + 1
 
-    # Zone 2 RAM state addresses (64 bytes)
-    S_STATE = ram_base + 0
-    S_LAST = ram_base + 1
-    S_SEQ = ram_base + 2
-    S_DSEQ = ram_base + 3
-    S_ERR_KIND = ram_base + 4
-    S_COUNT = ram_base + 6
-    S_SEL = ram_base + 8
-    S_TOP = ram_base + 10
-    S_FD = ram_base + 12
-    S_OUT = ram_base + 16
-    S_RC = ram_base + 20
-    S_PKEYS = ram_base + 24
-    S_APP_ENTER = ram_base + 28
-    S_APP_KEY = ram_base + 32
-    S_APP_RENDER = ram_base + 36
-    S_APP_CODE_SZ = ram_base + 40
-    S_APP_BSS_SZ = ram_base + 44
-    S_APP_CRC = ram_base + 48
-    S_TICK_REQ = ram_base + 52
+    # Zone 2 RAM state addresses (128 bytes)
+    S_STATE = ram_base + OFF_S_STATE
+    S_LAST = ram_base + OFF_S_LAST
+    S_SEQ = ram_base + OFF_S_SEQ
+    S_DSEQ = ram_base + OFF_S_DSEQ
+    S_ERR_KIND = ram_base + OFF_S_ERR_KIND
+    S_DIR_FLAGS = ram_base + OFF_S_DIR_FLAGS
+    S_COUNT = ram_base + OFF_S_COUNT
+    S_SEL = ram_base + OFF_S_SEL
+    S_TOP = ram_base + OFF_S_TOP
+    S_FD = ram_base + OFF_S_FD
+    S_OUT = ram_base + OFF_S_OUT
+    S_RC = ram_base + OFF_S_RC
+    S_PKEYS = ram_base + OFF_S_PKEYS
+    S_APP_ENTER = ram_base + OFF_S_APP_ENTER
+    S_APP_KEY = ram_base + OFF_S_APP_KEY
+    S_APP_RENDER = ram_base + OFF_S_APP_RENDER
+    S_APP_EXIT = ram_base + OFF_S_APP_EXIT
+    S_APP_CODE_SZ = ram_base + OFF_S_APP_CODE_SZ
+    S_APP_BSS_SZ = ram_base + OFF_S_APP_BSS_SZ
+    S_APP_CRC = ram_base + OFF_S_APP_CRC
+    S_TICK_REQ = ram_base + OFF_S_TICK_REQ
+    S_FRAME_SEQ = ram_base + OFF_S_FRAME_SEQ
+    S_APP_ENTERED = ram_base + OFF_S_APP_ENTERED
+    S_EXIT_CALLED = ram_base + OFF_S_EXIT_CALLED
+    S_EXIT_REASON = ram_base + OFF_S_EXIT_REASON
+    S_INFLIGHT = ram_base + OFF_S_INFLIGHT
+    S_ACTIVE_FILES = ram_base + OFF_S_ACTIVE_FILES
+    S_ACTIVE_DIRS = ram_base + OFF_S_ACTIVE_DIRS
+    S_CLEANUP_CLOSED = ram_base + OFF_S_CLEANUP_CLOSED
+    S_EXIT_COUNT = ram_base + OFF_S_EXIT_COUNT
+    S_FILE_HANDLES = ram_base + OFF_S_FILE_HANDLES
+    S_DIR_HANDLES = ram_base + OFF_S_DIR_HANDLES
+    S_ENTER_COUNT = ram_base + OFF_S_ENTER_COUNT
 
     c = RxAsm(rx, code_off)
 
     # =========================================================================
     # 1. Low-level LCD strip & tick helpers (exported via HostApiTable)
     # =========================================================================
+    # request_tick(): accepted ONLY while S_STATE == ST_RUNNING; idempotent per frame.
     c.label("request_tick")
     req_tick_pc = c.pc
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R14)
+    c.cmp(ST_RUNNING, R14)
+    c.bne("rt_ignore")
     c.mov_l(S_TICK_REQ, R14)
     c.mov_b(1, ind(R14))
+    c.label("rt_ignore")
     c.rts()
 
     c.label("blit_strip")
@@ -311,6 +399,283 @@ def install(
     c.rts()
 
     # =========================================================================
+    # 1b. Managed FS Wrappers (exported via HostApiTable; tracks handles & S_INFLIGHT)
+    # =========================================================================
+    def _inc_inflight() -> None:
+        c.mov_l(S_INFLIGHT, R14)
+        c.movu_b(ind(R14), R5)
+        c.add(1, R5)
+        c.mov_b(R5, ind(R14))
+
+    def _dec_inflight(lbl_done: str) -> None:
+        c.mov_l(S_INFLIGHT, R14)
+        c.movu_b(ind(R14), R5)
+        c.cmp(0, R5)
+        c.beq(lbl_done)
+        c.sub(1, R5)
+        c.mov_b(R5, ind(R14))
+        c.label(lbl_done)
+
+    # Shared wait + inflight decrement tail for submit-and-wait wrappers
+    c.label("fs_wait_inflight")
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    _dec_inflight("fwi_ret")
+    c.rts()
+
+    # wrap_fs_open(R1=path, R2=mode, R3=&fd_out, R4=attr) -> R1=rc
+    c.label("wrap_fs_open")
+    wrap_fs_open_pc = c.pc
+    c.pushm(R6, R9)
+    c.mov_l(S_FILE_HANDLES, R6)
+    c.mov_l(MAX_OPEN_FILES, R8)
+    c.mov_l(FD_INVALID, R9)
+    c.label("wfo_find")
+    c.mov_l(ind(R6), R14)
+    c.cmp(R9, R14)
+    c.beq("wfo_slot_ok")
+    c.add(4, R6)
+    c.sub(1, R8)
+    c.bne("wfo_find")
+    c.mov_l(FS_ERR_HANDLE_FULL, R1)
+    c.popm(R6, R9)
+    c.rts()
+    c.label("wfo_slot_ok")
+    c.mov_l(R3, R7)                          # R7 = &fd_out
+    _inc_inflight()
+    c.call(p.fn_fs_open_submit)
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    _dec_inflight("wfo_dec_done")
+    c.cmp(0, R1)
+    c.bne("wfo_ret")
+    c.mov_l(ind(R7), R2)
+    c.mov_l(R2, ind(R6))
+    c.mov_l(S_ACTIVE_FILES, R14)
+    c.movu_b(ind(R14), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R14))
+    c.label("wfo_ret")
+    c.popm(R6, R9)
+    c.rts()
+
+    # wrap_fs_close(R1=fd) -> R1=rc (rejects unknown / already-closed handles)
+    c.label("wrap_fs_close")
+    wrap_fs_close_pc = c.pc
+    c.pushm(R6, R8)
+    c.mov_l(S_FILE_HANDLES, R6)
+    c.mov_l(MAX_OPEN_FILES, R7)
+    c.label("wfc_find")
+    c.mov_l(ind(R6), R8)
+    c.cmp(R1, R8)
+    c.beq("wfc_found")
+    c.add(4, R6)
+    c.sub(1, R7)
+    c.bne("wfc_find")
+    c.mov_l(FS_ERR_BAD_HANDLE, R1)
+    c.popm(R6, R8)
+    c.rts()
+    c.label("wfc_found")
+    c.mov_l(FD_INVALID, R8)
+    c.mov_l(R8, ind(R6))
+    c.mov_l(S_ACTIVE_FILES, R14)
+    c.movu_b(ind(R14), R8)
+    c.cmp(0, R8)
+    c.beq("wfc_call")
+    c.sub(1, R8)
+    c.mov_b(R8, ind(R14))
+    c.label("wfc_call")
+    _inc_inflight()
+    c.call(p.fn_fs_close)
+    _dec_inflight("wfc_ret")
+    c.popm(R6, R8)
+    c.rts()
+
+    # wrap_fs_opendir(R1=path, R2=&dir_fd_out, R3=attr) -> R1=rc
+    c.label("wrap_fs_opendir")
+    wrap_fs_opendir_pc = c.pc
+    c.pushm(R6, R9)
+    c.mov_l(S_DIR_HANDLES, R6)
+    c.mov_l(MAX_OPEN_DIRS, R8)
+    c.mov_l(FD_INVALID, R9)
+    c.label("wfod_find")
+    c.mov_l(ind(R6), R14)
+    c.cmp(R9, R14)
+    c.beq("wfod_slot_ok")
+    c.add(4, R6)
+    c.sub(1, R8)
+    c.bne("wfod_find")
+    c.mov_l(FS_ERR_HANDLE_FULL, R1)
+    c.popm(R6, R9)
+    c.rts()
+    c.label("wfod_slot_ok")
+    c.mov_l(R2, R7)                          # R7 = &dir_fd_out
+    _inc_inflight()
+    c.call(p.fn_fs_opendir_submit)
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    _dec_inflight("wfod_dec_done")
+    c.cmp(0, R1)
+    c.bne("wfod_ret")
+    c.mov_l(ind(R7), R2)
+    c.mov_l(R2, ind(R6))
+    c.mov_l(S_ACTIVE_DIRS, R14)
+    c.movu_b(ind(R14), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R14))
+    c.label("wfod_ret")
+    c.popm(R6, R9)
+    c.rts()
+
+    # wrap_fs_closedir(R1=dir_fd) -> R1=rc (rejects unknown / already-closed handles)
+    c.label("wrap_fs_closedir")
+    wrap_fs_closedir_pc = c.pc
+    c.pushm(R6, R8)
+    c.mov_l(S_DIR_HANDLES, R6)
+    c.mov_l(MAX_OPEN_DIRS, R7)
+    c.label("wfcd_find")
+    c.mov_l(ind(R6), R8)
+    c.cmp(R1, R8)
+    c.beq("wfcd_found")
+    c.add(4, R6)
+    c.sub(1, R7)
+    c.bne("wfcd_find")
+    c.mov_l(FS_ERR_BAD_HANDLE, R1)
+    c.popm(R6, R8)
+    c.rts()
+    c.label("wfcd_found")
+    c.mov_l(FD_INVALID, R8)
+    c.mov_l(R8, ind(R6))
+    c.mov_l(S_ACTIVE_DIRS, R14)
+    c.movu_b(ind(R14), R8)
+    c.cmp(0, R8)
+    c.beq("wfcd_call")
+    c.sub(1, R8)
+    c.mov_b(R8, ind(R14))
+    c.label("wfcd_call")
+    _inc_inflight()
+    c.call(p.fn_fs_closedir_submit)
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    _dec_inflight("wfcd_ret")
+    c.popm(R6, R8)
+    c.rts()
+
+    # Submit-and-wait managed FS wrappers
+    def _emit_submit_wrapper(lbl: str, target_pc: int) -> int:
+        c.label(lbl)
+        pc = c.pc
+        _inc_inflight()
+        c.call(target_pc)
+        c.bra("fs_wait_inflight", wide=True)
+        return pc
+
+    wrap_fs_read_pc = _emit_submit_wrapper("wrap_fs_read", p.fn_fs_read_submit)
+    wrap_fs_write_pc = _emit_submit_wrapper("wrap_fs_write", p.fn_fs_write_submit)
+    wrap_fs_lseek_pc = _emit_submit_wrapper("wrap_fs_lseek", p.fn_fs_lseek_submit)
+    wrap_fs_mkdir_pc = _emit_submit_wrapper("wrap_fs_mkdir", p.fn_fs_mkdir_submit)
+    wrap_fs_rmdir_pc = _emit_submit_wrapper("wrap_fs_rmdir", p.fn_fs_rmdir_submit)
+    wrap_fs_readdir_pc = _emit_submit_wrapper("wrap_fs_readdir", p.fn_fs_readdir_submit)
+    wrap_fs_unlink_pc = _emit_submit_wrapper("wrap_fs_unlink", p.fn_fs_unlink_submit)
+
+    # =========================================================================
+    # 1c. Unified App Cleanup: cleanup_app() -> R1 = 0 (clean) / 1 (blocked: inflight > 0)
+    # =========================================================================
+    c.label("cleanup_app")
+    cleanup_pc = c.pc
+    c.pushm(R6, R9)
+    # Always stop tick requests immediately
+    c.mov_l(S_TICK_REQ, R14)
+    c.mov_b(0, ind(R14))
+
+    # Call on_exit(R1 = &HostApiTable, R2 = reason) exactly once if on_enter was invoked
+    c.mov_l(S_APP_ENTERED, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("ca_sweep_files")
+    c.mov_l(S_EXIT_CALLED, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("ca_sweep_files")
+    c.mov_b(1, ind(R14))
+    c.mov_l(S_EXIT_COUNT, R14)
+    c.movu_w(ind(R14), R1)
+    c.add(1, R1)
+    c.mov_w(R1, ind(R14))
+    c.mov_l(S_APP_EXIT, R14)
+    c.mov_l(ind(R14), R5)
+    c.cmp(0, R5)
+    c.beq("ca_sweep_files")
+    c.mov_l(sym["host_api"], R1)
+    c.mov_l(S_EXIT_REASON, R14)
+    c.movu_b(ind(R14), R2)
+    c.jsr(R5)
+
+    # Close any leaked file handles still open after on_exit
+    c.label("ca_sweep_files")
+    c.mov_l(S_FILE_HANDLES, R6)
+    c.mov_l(MAX_OPEN_FILES, R7)
+    c.mov_l(FD_INVALID, R8)
+    c.label("ca_f_loop")
+    c.mov_l(ind(R6), R1)
+    c.cmp(R8, R1)
+    c.beq("ca_f_next")
+    c.mov_l(R8, ind(R6))
+    c.call(p.fn_fs_close)
+    c.mov_l(S_CLEANUP_CLOSED, R14)
+    c.movu_b(ind(R14), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R14))
+    c.label("ca_f_next")
+    c.add(4, R6)
+    c.sub(1, R7)
+    c.bne("ca_f_loop")
+    c.mov_l(S_ACTIVE_FILES, R14)
+    c.mov_b(0, ind(R14))
+
+    # Close any leaked directory handles still open after on_exit
+    c.mov_l(S_DIR_HANDLES, R6)
+    c.mov_l(MAX_OPEN_DIRS, R7)
+    c.label("ca_d_loop")
+    c.mov_l(ind(R6), R1)
+    c.cmp(R8, R1)
+    c.beq("ca_d_next")
+    c.mov_l(R8, ind(R6))
+    c.call(p.fn_fs_closedir_submit)
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    c.mov_l(S_CLEANUP_CLOSED, R14)
+    c.movu_b(ind(R14), R2)
+    c.add(1, R2)
+    c.mov_b(R2, ind(R14))
+    c.label("ca_d_next")
+    c.add(4, R6)
+    c.sub(1, R7)
+    c.bne("ca_d_loop")
+    c.mov_l(S_ACTIVE_DIRS, R14)
+    c.mov_b(0, ind(R14))
+
+    # Refuse to reuse arena if any managed I/O is still in flight
+    c.mov_l(S_INFLIGHT, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("ca_clear_ptrs")
+    c.mov_l(1, R1)
+    c.popm(R6, R9)
+    c.rts()
+
+    c.label("ca_clear_ptrs")
+    c.mov_l(0, R1)
+    for addr in (S_APP_ENTER, S_APP_KEY, S_APP_RENDER, S_APP_EXIT):
+        c.mov_l(addr, R14)
+        c.mov_l(R1, ind(R14))
+    c.mov_l(S_APP_ENTERED, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(0, R1)
+    c.popm(R6, R9)
+    c.rts()
+
+    # =========================================================================
     # 2. Formatting helpers & IEEE 802.3 CRC32
     # =========================================================================
     c.label("fmt_hex8")
@@ -396,11 +761,11 @@ def install(
     c.rts()
 
     # =========================================================================
-    # 3. Entry & path helpers
+    # 3. Entry & path helpers (80 B stride: +0 size, +4 name[76])
     # =========================================================================
     c.label("entry_ptr")
     entry_ptr_pc = c.pc
-    c.shll(6, R1)                            # * 64 (ENTRY_STRIDE)
+    c.mul(ENTRY_STRIDE, R1)                  # * 80
     c.mov_l(ENTRY_TABLE, R2)
     c.add(R2, R1)
     c.rts()
@@ -434,12 +799,16 @@ def install(
 
     # =========================================================================
     # 4. load_dir() -- scans C:\ID-52\Apps\ for *.APP files (case-insensitive)
+    #    Distinguishes confirmed GRP_FS_EOF (0xFFFFB9ED) from real read errors,
+    #    flags >32 apps (DIR_FLAG_OVERFLOW), and skips truncated/overlong names.
     # =========================================================================
     c.label("load_dir")
     load_dir_pc = c.pc
     c.pushm(R6, R12)
     c.call(p.ss_backlight)
 
+    c.mov_l(S_DIR_FLAGS, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(FS_ATTR_BUF, R1)
     c.mov_l(0, R2)
     c.mov_l(64, R3)
@@ -501,25 +870,52 @@ def install(
     c.call(p.fn_fs_readdir_submit)
     c.mov_l(0x46, R2)
     c.call(p.fn_fs_wait)
-    c.btst(31, R1)
-    c.bne("ld_close", wide=True)
+    c.cmp(0, R1)
+    c.beq("ld_got_dirent")
+    # Only confirmed GRP_FS_EOF (0xFFFFB9ED) is normal end-of-directory
+    c.mov_l(GRP_FS_EOF, R2)
+    c.cmp(R2, R1)
+    c.beq("ld_close", wide=True)
 
+    # Real readdir error: save original RC, close dir, enter ST_ERR
+    c.mov_l(S_RC, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    c.call(p.fn_fs_closedir_submit)
+    c.mov_l(0x46, R2)
+    c.call(p.fn_fs_wait)
+    c.mov_l(p.ram_sd_state, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("ld_err_rd")
+    c.mov_l(S_ERR_KIND, R14)
+    c.mov_b(ERR_NO_SD, ind(R14))
+    c.bra("ld_err_set", wide=True)
+    c.label("ld_err_rd")
+    c.mov_l(S_ERR_KIND, R14)
+    c.mov_b(ERR_READDIR, ind(R14))
+    c.bra("ld_err_set", wide=True)
+
+    c.label("ld_got_dirent")
     c.mov_l(FS_DIRENT_BUF, R9)
     c.mov_l(disp(R9, 0x30), R8)              # next_offset
 
     c.movu_w(disp(R9, 0x0C), R10)            # name_len
-    c.cmp(DIRENT_NAME_CAP - 1, R10)
-    c.bleu("ld_nlen_ok")
-    c.mov_l(DIRENT_NAME_CAP - 1, R10)
-    c.label("ld_nlen_ok")
-    c.mov_l(FS_NAME_BUF, R1)
-    c.mov_l(0, R2)
-    c.mov_b(R2, idx(R10, R1))
-
     # Dirent type: 3=LFN, 1=FILE
     c.movu_b(disp(R9, 0x0E), R11)
     c.cmp(3, R11)
     c.bne("ld_not_lfn")
+    # If LFN name_len >= DIRENT_NAME_CAP (76), mark truncated sentinel 0xFF
+    c.cmp(DIRENT_NAME_CAP, R10)
+    c.bltu("ld_lfn_fit")
+    c.mov_l(LFN_BUF, R14)
+    c.mov_b(0xFF, ind(R14))
+    c.bra("ld_loop", wide=True)
+    c.label("ld_lfn_fit")
+    c.mov_l(FS_NAME_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_b(R2, idx(R10, R1))
     c.mov_l(LFN_BUF, R1)
     c.mov_l(FS_NAME_BUF, R2)
     c.mov_l(R10, R3)
@@ -535,14 +931,25 @@ def install(
     c.bra("ld_loop", wide=True)
 
     c.label("ld_is_file")
+    # Check if pending LFN was marked truncated (0xFF)
     c.mov_l(LFN_BUF, R12)
     c.movu_b(ind(R12), R1)
+    c.cmp(0xFF, R1)
+    c.beq("ld_mark_long", wide=True)
     c.cmp(0, R1)
     c.bne("ld_have_name")
+    # Using short name from FS_NAME_BUF: check truncation too
+    c.cmp(DIRENT_NAME_CAP, R10)
+    c.bltu("ld_short_fit")
+    c.bra("ld_mark_long", wide=True)
+    c.label("ld_short_fit")
+    c.mov_l(FS_NAME_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_b(R2, idx(R10, R1))
     c.mov_l(FS_NAME_BUF, R12)
     c.label("ld_have_name")
 
-    # Measure name length (R7) and verify ".APP" suffix (case-insensitive)
+    # Measure name length (R7); skip & flag if > ENTRY_NAME_MAX (75)
     c.mov_l(0, R7)
     c.label("ld_slen")
     c.movu_b(idx(R7, R12), R1)
@@ -551,33 +958,46 @@ def install(
     c.add(1, R7)
     c.bra("ld_slen")
     c.label("ld_slen_done")
+    c.cmp(ENTRY_NAME_MAX, R7)
+    c.bleu("ld_len_ok")
+    c.bra("ld_mark_long", wide=True)
+    c.label("ld_len_ok")
     c.cmp(5, R7)
-    c.bltu("ld_skip_file")
+    c.bgeu("ld_chk_ext")
+    c.bra("ld_skip_file", wide=True)
+    c.label("ld_chk_ext")
     c.mov_l(R7, R10)
     c.sub(4, R10)
     c.movu_b(idx(R10, R12), R1)
     c.cmp(ord("."), R1)
-    c.bne("ld_skip_file")
+    c.bne("ld_skip_file", wide=True)
     c.add(1, R10)
     c.movu_b(idx(R10, R12), R1)
     c.and_(0xDF, R1)
     c.cmp(ord("A"), R1)
-    c.bne("ld_skip_file")
+    c.bne("ld_skip_file", wide=True)
     c.add(1, R10)
     c.movu_b(idx(R10, R12), R1)
     c.and_(0xDF, R1)
     c.cmp(ord("P"), R1)
-    c.bne("ld_skip_file")
+    c.bne("ld_skip_file", wide=True)
     c.add(1, R10)
     c.movu_b(idx(R10, R12), R1)
     c.and_(0xDF, R1)
     c.cmp(ord("P"), R1)
-    c.bne("ld_skip_file")
+    c.bne("ld_skip_file", wide=True)
 
+    # If already at MAX_APPS (32), flag DIR_FLAG_OVERFLOW and skip storing
     c.cmp(MAX_APPS, R6)
-    c.bgeu("ld_close")
+    c.bltu("ld_store_entry")
+    c.mov_l(S_DIR_FLAGS, R14)
+    c.movu_b(ind(R14), R1)
+    c.or_(DIR_FLAG_OVERFLOW, R1)
+    c.mov_b(R1, ind(R14))
+    c.bra("ld_skip_file")
 
-    # Store ENTRY_TABLE[R6]: +0 = file_size, +4 = name
+    c.label("ld_store_entry")
+    # Store ENTRY_TABLE[R6]: +0 = file_size, +4 = full name (<= 75 B + NUL)
     c.mov_l(R6, R1)
     c.call(entry_ptr_pc)
     c.mov_l(R1, R10)
@@ -598,6 +1018,13 @@ def install(
     c.mov_l(0, R4)
     c.mov_b(R4, ind(R1))
     c.add(1, R6)
+    c.bra("ld_skip_file")
+
+    c.label("ld_mark_long")
+    c.mov_l(S_DIR_FLAGS, R14)
+    c.movu_b(ind(R14), R1)
+    c.or_(DIR_FLAG_SKIPPED_LONG, R1)
+    c.mov_b(R1, ind(R14))
 
     c.label("ld_skip_file")
     c.mov_l(LFN_BUF, R14)
@@ -641,13 +1068,22 @@ def install(
     c.rts()
 
     # =========================================================================
-    # 5. load_app() -- opens PATH_BUF, validates header/ABI/size/CRC32,
-    #    loads code into APP_LOAD_BASE, zeros .bss, calls on_enter(host_api).
+    # 5. load_app() -- validates frozen 80 B header, loads code, zeros .bss,
+    #    resets handle tables, calls on_enter(host_api). On enter failure,
+    #    runs unified cleanup_app() while preserving original ERR_ENTER_FAIL + RC.
     # =========================================================================
     c.label("load_app")
     load_app_pc = c.pc
-    c.pushm(R6, R12)
+    c.pushm(R6, R13)
     c.call(p.ss_backlight)
+
+    # Clear lifecycle flags before validation (rejected packages never invoke on_exit)
+    c.mov_l(S_APP_ENTERED, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(S_EXIT_CALLED, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(S_TICK_REQ, R14)
+    c.mov_b(0, ind(R14))
 
     # Open PATH_BUF read-only
     c.mov_l(PATH_BUF, R1)
@@ -664,7 +1100,7 @@ def install(
     c.mov_l(ERR_OPENFILE, R1)
     c.bra("la_fail_noclose", wide=True)
 
-    # Read 64-byte SdAppHeader into HDR_BUF
+    # Read 80-byte SdAppHeader into HDR_BUF
     c.label("la_open_ok")
     c.mov_l(S_OUT, R14)
     c.mov_l(0, R1)
@@ -684,38 +1120,67 @@ def install(
     c.mov_l(ERR_BAD_MAGIC, R1)
     c.bra("la_fail_close", wide=True)
 
-    # Check magic "ID52APP\0" (0x49443532, 0x41505000)
+    # Check magic "ID52SD1\0" and header_size == 80
     c.label("la_chk_magic")
     c.mov_l(HDR_BUF, R6)
     c.mov_l(ind(R6), R1)
-    c.mov_l(0x49443532, R2)
+    c.mov_l(_MAGIC_W0, R2)
     c.cmp(R2, R1)
     c.bne("la_bad_magic")
     c.mov_l(disp(R6, 4), R1)
-    c.mov_l(0x41505000, R2)
+    c.mov_l(_MAGIC_W1, R2)
     c.cmp(R2, R1)
+    c.bne("la_bad_magic")
+    c.movu_w(disp(R6, HEADER_OFFSETS["header_size"]), R1)
+    c.cmp(APP_HEADER_SIZE, R1)
     c.beq("la_chk_abi")
     c.label("la_bad_magic")
     c.mov_l(ERR_BAD_MAGIC, R1)
     c.bra("la_fail_close", wide=True)
 
-    # Check abi_ver == 1 and APP_FLAG_PRESWAPPED bit 0 set
+    # Check abi_major == 1, flags == APP_FLAG_PRESWAPPED, and min_api_size
     c.label("la_chk_abi")
-    c.movu_w(disp(R6, 0x08), R1)
-    c.cmp(APP_ABI_VERSION, R1)
+    c.movu_w(disp(R6, HEADER_OFFSETS["abi_major"]), R1)
+    c.cmp(APP_ABI_MAJOR, R1)
     c.bne("la_bad_abi")
-    c.movu_w(disp(R6, 0x0A), R1)
-    c.and_(APP_FLAG_PRESWAPPED, R1)
+    c.movu_w(disp(R6, HEADER_OFFSETS["flags"]), R1)
+    c.mov_l(R1, R2)
+    c.and_(APP_FLAG_PRESWAPPED, R2)
+    c.cmp(0, R2)
+    c.beq("la_bad_abi")
+    c.and_(~APP_FLAGS_KNOWN & 0xFFFF, R1)
     c.cmp(0, R1)
-    c.bne("la_chk_size")
+    c.bne("la_bad_abi")
+    c.movu_w(disp(R6, HEADER_OFFSETS["min_api_size"]), R1)
+    c.cmp(HOST_API_MIN_HEADER_SIZE, R1)
+    c.bltu("la_bad_abi")
+    c.mov_l(R1, R2)
+    c.and_(3, R2)
+    c.cmp(0, R2)
+    c.bne("la_bad_abi")
+    c.mov_l(HOST_API_SIZE, R2)
+    c.cmp(R2, R1)
+    c.bleu("la_chk_caps")
     c.label("la_bad_abi")
     c.mov_l(ERR_BAD_ABI, R1)
     c.bra("la_fail_close", wide=True)
 
+    # Check required_caps subset of HOST_CAPS_V1
+    c.label("la_chk_caps")
+    c.mov_l(disp(R6, HEADER_OFFSETS["required_caps"]), R1)
+    c.mov_l(~HOST_CAPS_V1 & 0xFFFFFFFF, R2)
+    c.and_(R2, R1)
+    c.cmp(0, R1)
+    c.beq("la_chk_size")
+    c.mov_l(S_RC, R14)
+    c.mov_l(R1, ind(R14))                    # expose missing cap bits in RC=
+    c.mov_l(ERR_MISSING_CAPS, R1)
+    c.bra("la_fail_close", wide=True)
+
     # Check code_size (R7) & bss_size (R8) fit in 16 KiB APP_ARENA_SIZE
     c.label("la_chk_size")
-    c.mov_l(disp(R6, 0x0C), R7)              # code_size
-    c.mov_l(disp(R6, 0x10), R8)              # bss_size
+    c.mov_l(disp(R6, HEADER_OFFSETS["code_size"]), R7)
+    c.mov_l(disp(R6, HEADER_OFFSETS["bss_size"]), R8)
     c.cmp(0, R7)
     c.beq("la_too_large")
     c.mov_l(R7, R1)
@@ -734,19 +1199,43 @@ def install(
     c.mov_l(ERR_TOO_LARGE, R1)
     c.bra("la_fail_close", wide=True)
 
-    # Verify entry offsets < code_size
+    # Verify all 4 entry offsets < code_size
     c.label("la_chk_offs")
-    c.mov_l(disp(R6, 0x14), R9)              # off_on_enter
-    c.mov_l(disp(R6, 0x18), R10)             # off_on_key
-    c.mov_l(disp(R6, 0x1C), R11)             # off_on_render
+    c.mov_l(disp(R6, HEADER_OFFSETS["off_on_enter"]), R9)
+    c.mov_l(disp(R6, HEADER_OFFSETS["off_on_key"]), R10)
+    c.mov_l(disp(R6, HEADER_OFFSETS["off_on_render"]), R11)
+    c.mov_l(disp(R6, HEADER_OFFSETS["off_on_exit"]), R12)
     c.cmp(R7, R9)
-    c.bgeu("la_bad_magic")
+    c.bgeu("la_bad_hdr_far")
     c.cmp(R7, R10)
-    c.bgeu("la_bad_magic")
+    c.bgeu("la_bad_hdr_far")
     c.cmp(R7, R11)
-    c.bgeu("la_bad_magic")
+    c.bgeu("la_bad_hdr_far")
+    c.cmp(R7, R12)
+    c.bltu("la_chk_asset")
+    c.label("la_bad_hdr_far")
+    c.bra("la_bad_magic", wide=True)
+
+    # Verify trailing asset layout consistency
+    c.label("la_chk_asset")
+    c.mov_l(disp(R6, HEADER_OFFSETS["asset_size"]), R1)
+    c.mov_l(disp(R6, HEADER_OFFSETS["asset_offset"]), R2)
+    c.cmp(0, R1)
+    c.bne("la_chk_asset_pos")
+    c.cmp(0, R2)
+    c.bne("la_bad_hdr_far")
+    c.mov_l(disp(R6, HEADER_OFFSETS["asset_crc32"]), R3)
+    c.cmp(0, R3)
+    c.bne("la_bad_hdr_far")
+    c.bra("la_read_payload")
+    c.label("la_chk_asset_pos")
+    c.mov_l(APP_HEADER_SIZE, R3)
+    c.add(R7, R3)
+    c.cmp(R3, R2)
+    c.bltu("la_bad_hdr_far")
 
     # Read code_size bytes directly into APP_LOAD_BASE (0x0005FD40)
+    c.label("la_read_payload")
     c.mov_l(S_OUT, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
@@ -769,11 +1258,11 @@ def install(
     c.mov_l(ERR_BAD_MAGIC, R1)
     c.bra("la_fail_noclose", wide=True)
 
-    # Verify IEEE CRC32 over HDR_BUF[0..55] + APP_LOAD_BASE[0..code_size-1]
+    # Verify IEEE CRC32 over HDR_BUF[0..71] + APP_LOAD_BASE[0..code_size-1]
     c.label("la_crc")
     c.mov_l(0xFFFFFFFF, R1)
     c.mov_l(HDR_BUF, R2)
-    c.mov_l(56, R3)
+    c.mov_l(APP_CRC_PREFIX_SIZE, R3)
     c.call(crc_pc)
     c.mov_l(APP_LOAD_BASE, R2)
     c.mov_l(R7, R3)
@@ -781,7 +1270,7 @@ def install(
     c.not_(R1)
     c.mov_l(S_APP_CRC, R14)
     c.mov_l(R1, ind(R14))
-    c.mov_l(disp(R6, 0x38), R2)              # expected header.crc32
+    c.mov_l(disp(R6, HEADER_OFFSETS["crc32"]), R2)
     c.cmp(R2, R1)
     c.beq("la_zero_bss")
     c.mov_l(S_RC, R14)
@@ -799,37 +1288,74 @@ def install(
     c.mov_l(R8, R3)
     c.sstr_b()
 
-    # Save resolved entry addresses in Zone 2 RAM state
+    # Save resolved entry addresses and reset handle tables
     c.label("la_save_ptrs")
-    c.mov_l(APP_LOAD_BASE, R12)
-    c.add(R12, R9)
-    c.add(R12, R10)
-    c.add(R12, R11)
+    c.mov_l(APP_LOAD_BASE, R13)
+    c.add(R13, R9)
+    c.add(R13, R10)
+    c.add(R13, R11)
+    c.add(R13, R12)
     c.mov_l(S_APP_ENTER, R14)
     c.mov_l(R9, ind(R14))
     c.mov_l(S_APP_KEY, R14)
     c.mov_l(R10, ind(R14))
     c.mov_l(S_APP_RENDER, R14)
     c.mov_l(R11, ind(R14))
+    c.mov_l(S_APP_EXIT, R14)
+    c.mov_l(R12, ind(R14))
     c.mov_l(S_APP_CODE_SZ, R14)
     c.mov_l(R7, ind(R14))
     c.mov_l(S_APP_BSS_SZ, R14)
     c.mov_l(R8, ind(R14))
 
-    # Call app's on_enter(R1 = &HostApiTable)
+    # Reset managed handle tables & counters
+    c.mov_l(FD_INVALID, R1)
+    c.mov_l(S_FILE_HANDLES, R14)
+    for i in range(MAX_OPEN_FILES):
+        c.mov_l(R1, disp(R14, i * 4))
+    c.mov_l(S_DIR_HANDLES, R14)
+    for i in range(MAX_OPEN_DIRS):
+        c.mov_l(R1, disp(R14, i * 4))
+    for addr in (S_INFLIGHT, S_ACTIVE_FILES, S_ACTIVE_DIRS, S_CLEANUP_CLOSED, S_EXIT_REASON):
+        c.mov_l(addr, R14)
+        c.mov_b(0, ind(R14))
+
+    # Mark entered and call app's on_enter(R1 = &HostApiTable)
+    c.mov_l(S_APP_ENTERED, R14)
+    c.mov_b(1, ind(R14))
+    c.mov_l(S_ENTER_COUNT, R14)
+    c.movu_w(ind(R14), R1)
+    c.add(1, R1)
+    c.mov_w(R1, ind(R14))
+
     c.mov_l(sym["host_api"], R1)
     c.jsr(R9)
     c.cmp(0, R1)
     c.beq("la_running")
+
+    # on_enter failed: preserve original RC + ERR_ENTER_FAIL, run unified cleanup
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
+    c.mov_l(S_EXIT_REASON, R14)
+    c.mov_b(EXIT_REASON_ENTER_FAIL, ind(R14))
+    c.call(cleanup_pc)
+    c.cmp(0, R1)
+    c.beq("la_enter_err")
+    c.mov_l(S_ERR_KIND, R14)
+    c.mov_b(ERR_CLEANUP_FAIL, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_CLEANUP_FAILED, ind(R14))
+    c.popm(R6, R13)
+    c.rts()
+
+    c.label("la_enter_err")
     c.mov_l(ERR_ENTER_FAIL, R1)
     c.bra("la_fail_noclose")
 
     c.label("la_running")
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_RUNNING, ind(R14))
-    c.popm(R6, R12)
+    c.popm(R6, R13)
     c.rts()
 
     c.label("la_fail_close")
@@ -839,15 +1365,17 @@ def install(
     c.call(p.fn_fs_close)
     c.pop(R1)
     c.label("la_fail_noclose")
+    c.mov_l(S_TICK_REQ, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(S_ERR_KIND, R14)
     c.mov_b(R1, ind(R14))
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_ERR, ind(R14))
-    c.popm(R6, R12)
+    c.popm(R6, R13)
     c.rts()
 
     # =========================================================================
-    # 6. render_ui() -- draws Loader browser or error UI (ST_BROWSE / ST_ERR)
+    # 6. render_ui() -- draws Loader browser or error UI (ST_BROWSE / ST_ERR / ST_CLEANUP_FAILED)
     # =========================================================================
     c.label("render_ui")
     render_pc = c.pc
@@ -871,6 +1399,8 @@ def install(
     c.movu_b(ind(R14), R6)
     c.cmp(ST_ERR, R6)
     c.beq("ru_err", wide=True)
+    c.cmp(ST_CLEANUP_FAILED, R6)
+    c.beq("ru_err", wide=True)
 
     # Header (y=0)
     c.mov_l(sym["hdr_title"], R1)
@@ -879,7 +1409,7 @@ def install(
     c.mov_l(COL_HDR_BG, R4)
     c.call(text_pc)
 
-    # Sub-header (y=18): "<N> APPS   SEL <S>/<N>"
+    # Sub-header (y=18): "<N> APPS   SEL <S>/<N>[ +MORE][ !LONG]"
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_COUNT, R14)
     c.movu_w(ind(R14), R7)
@@ -887,8 +1417,8 @@ def install(
     c.call(dec_pc)
     c.store_ascii(R1, R4, " APPS")
     c.cmp(0, R7)
-    c.beq("rb_sub_end")
-    c.store_ascii(R1, R4, "   SEL ")
+    c.beq("rb_sub_flags")
+    c.store_ascii(R1, R4, " SEL ")
     c.mov_l(S_SEL, R14)
     c.movu_w(ind(R14), R2)
     c.add(1, R2)
@@ -896,6 +1426,16 @@ def install(
     c.store_ascii(R1, R4, "/")
     c.mov_l(R7, R2)
     c.call(dec_pc)
+    c.label("rb_sub_flags")
+    c.mov_l(S_DIR_FLAGS, R14)
+    c.movu_b(ind(R14), R8)
+    c.btst(0, R8)
+    c.beq("rb_chk_flong")
+    c.store_ascii(R1, R4, " +MORE")
+    c.label("rb_chk_flong")
+    c.btst(1, R8)
+    c.beq("rb_sub_end")
+    c.store_ascii(R1, R4, " !LONG")
     c.label("rb_sub_end")
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
@@ -993,7 +1533,7 @@ def install(
     c.call(text_pc)
     c.bra("ru_ret", wide=True)
 
-    # Error UI (ST_ERR)
+    # Error UI (ST_ERR / ST_CLEANUP_FAILED)
     c.label("ru_err")
     c.mov_l(sym["hdr_title"], R1)
     c.mov_l(0, R2)
@@ -1003,42 +1543,28 @@ def install(
 
     c.mov_l(S_ERR_KIND, R14)
     c.movu_b(ind(R14), R7)
-    c.cmp(ERR_NO_SD, R7)
-    c.beq("re_nosd")
-    c.cmp(ERR_OPENDIR, R7)
-    c.beq("re_odir")
-    c.cmp(ERR_OPENFILE, R7)
-    c.beq("re_ofile")
-    c.cmp(ERR_BAD_MAGIC, R7)
-    c.beq("re_magic")
-    c.cmp(ERR_BAD_ABI, R7)
-    c.beq("re_abi")
-    c.cmp(ERR_TOO_LARGE, R7)
-    c.beq("re_large")
-    c.cmp(ERR_BAD_CRC, R7)
-    c.beq("re_crc")
+    err_cases = (
+        (ERR_NO_SD, "re_nosd", "err_no_sd"),
+        (ERR_OPENDIR, "re_odir", "err_opendir"),
+        (ERR_READDIR, "re_rdir", "err_readdir"),
+        (ERR_OPENFILE, "re_ofile", "err_openfile"),
+        (ERR_BAD_MAGIC, "re_magic", "err_bad_magic"),
+        (ERR_BAD_ABI, "re_abi", "err_bad_abi"),
+        (ERR_MISSING_CAPS, "re_caps", "err_missing_caps"),
+        (ERR_TOO_LARGE, "re_large", "err_too_large"),
+        (ERR_BAD_CRC, "re_crc", "err_bad_crc"),
+        (ERR_CLEANUP_FAIL, "re_clean", "err_cleanup_fail"),
+    )
+    for code, lbl, _ in err_cases:
+        c.cmp(code, R7)
+        c.beq(lbl)
     c.mov_l(sym["err_enter_fail"], R1)
-    c.bra("re_show")
-    c.label("re_nosd")
-    c.mov_l(sym["err_no_sd"], R1)
-    c.bra("re_show")
-    c.label("re_odir")
-    c.mov_l(sym["err_opendir"], R1)
-    c.bra("re_show")
-    c.label("re_ofile")
-    c.mov_l(sym["err_openfile"], R1)
-    c.bra("re_show")
-    c.label("re_magic")
-    c.mov_l(sym["err_bad_magic"], R1)
-    c.bra("re_show")
-    c.label("re_abi")
-    c.mov_l(sym["err_bad_abi"], R1)
-    c.bra("re_show")
-    c.label("re_large")
-    c.mov_l(sym["err_too_large"], R1)
-    c.bra("re_show")
-    c.label("re_crc")
-    c.mov_l(sym["err_bad_crc"], R1)
+    c.bra("re_show", wide=True)
+    for _, lbl, key in err_cases:
+        c.label(lbl)
+        c.mov_l(sym[key], R1)
+        c.bra("re_show", wide=True)
+
     c.label("re_show")
     c.mov_l(72, R2)
     c.mov_l(COL_RED, R3)
@@ -1062,7 +1588,13 @@ def install(
     c.mov_l(COL_BG, R4)
     c.call(text_pc)
 
+    c.cmp(ST_CLEANUP_FAILED, R6)
+    c.bne("re_hint_norm")
+    c.mov_l(sym["hint_reboot"], R1)
+    c.bra("re_hint_draw")
+    c.label("re_hint_norm")
     c.mov_l(sym["hint_err"], R1)
+    c.label("re_hint_draw")
     c.mov_l(260, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
@@ -1122,6 +1654,8 @@ def install(
     c.mov_w(0, ind(R6))
     c.mov_l(S_ERR_KIND, R6)
     c.mov_b(ERR_NONE, ind(R6))
+    c.mov_l(S_TICK_REQ, R6)
+    c.mov_b(0, ind(R6))
     c.mov_l(S_STATE, R6)
     c.mov_b(ST_LOAD_DIR, ind(R6))
     c.mov_l(S_SEQ, R6)
@@ -1185,6 +1719,7 @@ def install(
     c.beq("kh_running", wide=True)
     c.cmp(ST_ERR, R5)
     c.beq("kh_err", wide=True)
+    # ST_LOAD_DIR, ST_LOAD_APP, ST_EXIT_REQUESTED, ST_CLEANUP, ST_CLEANUP_FAILED: ignore keys
     c.bra("kh_done", wide=True)
 
     # --- ST_BROWSE ---
@@ -1262,8 +1797,10 @@ def install(
     c.beq("kr_dispatch")
     c.mov_l(S_TICK_REQ, R5)
     c.mov_b(0, ind(R5))
+    c.mov_l(S_EXIT_REASON, R5)
+    c.mov_b(EXIT_REASON_CHORD, ind(R5))
     c.mov_l(S_STATE, R5)
-    c.mov_b(ST_LOAD_DIR, ind(R5))
+    c.mov_b(ST_EXIT_REQUESTED, ind(R5))
     c.bra("kh_bump", wide=True)
 
     c.label("kr_dispatch")
@@ -1287,8 +1824,10 @@ def install(
     c.label("kr_exit")
     c.mov_l(S_TICK_REQ, R5)
     c.mov_b(0, ind(R5))
+    c.mov_l(S_EXIT_REASON, R5)
+    c.mov_b(EXIT_REASON_NORMAL, ind(R5))
     c.mov_l(S_STATE, R5)
-    c.mov_b(ST_LOAD_DIR, ind(R5))
+    c.mov_b(ST_EXIT_REQUESTED, ind(R5))
     c.bra("kh_bump", wide=True)
 
     # --- ST_ERR ---
@@ -1343,7 +1882,7 @@ def install(
     c.movu_b(ind(R14), R15)
     c.cmp(ST_IDLE, R15)
     c.bne("lc_active")
-    c.movu_b(disp(R14, 1), R5)               # S_LAST
+    c.movu_b(disp(R14, OFF_S_LAST), R5)
     c.cmp(0, R5)
     c.bne("lc_dirty")
     c.bra_a(lcd_cmp_next)
@@ -1353,14 +1892,22 @@ def install(
     c.beq("lc_dirty")
     c.cmp(ST_LOAD_APP, R15)
     c.beq("lc_dirty")
-    c.movu_b(disp(R14, 1), R5)
+    c.cmp(ST_EXIT_REQUESTED, R15)
+    c.beq("lc_dirty")
+    c.cmp(ST_CLEANUP, R15)
+    c.beq("lc_dirty")
+    c.movu_b(disp(R14, OFF_S_LAST), R5)
     c.cmp(0, R5)
     c.beq("lc_dirty")
-    c.movu_b(disp(R14, 52), R5)              # S_TICK_REQ (cooperative multi-frame tick)
+    # S_TICK_REQ is honored ONLY in ST_RUNNING
+    c.cmp(ST_RUNNING, R15)
+    c.bne("lc_chk_seq")
+    c.movu_b(disp(R14, OFF_S_TICK_REQ), R5)
     c.cmp(0, R5)
     c.bne("lc_dirty")
-    c.movu_b(disp(R14, 2), R15)              # S_SEQ
-    c.movu_b(disp(R14, 3), R5)               # S_DSEQ
+    c.label("lc_chk_seq")
+    c.movu_b(disp(R14, OFF_S_SEQ), R15)
+    c.movu_b(disp(R14, OFF_S_DSEQ), R5)
     c.cmp(R5, R15)
     c.bne("lc_dirty")
     c.bra_a(lcd_cmp_next)
@@ -1392,6 +1939,12 @@ def install(
         c.bra_a(p.ss_lcd_draw + 6)
 
     c.label("ld_active")
+    # Snapshot S_SEQ at the start of the frame so newer key events aren't dropped
+    c.mov_l(S_SEQ, R14)
+    c.movu_b(ind(R14), R1)
+    c.mov_l(S_FRAME_SEQ, R14)
+    c.mov_b(R1, ind(R14))
+
     c.mov_l(S_LAST, R1)
     c.mov_b(1, ind(R1))
     c.mov_l(0xFFFF, R1)
@@ -1399,6 +1952,29 @@ def install(
 
     c.mov_l(S_STATE, R15)
     c.movu_b(ind(R15), R15)
+    c.cmp(ST_EXIT_REQUESTED, R15)
+    c.beq("ld_do_cleanup")
+    c.cmp(ST_CLEANUP, R15)
+    c.bne("ld_chk_dir")
+
+    c.label("ld_do_cleanup")
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_CLEANUP, ind(R14))
+    c.call(cleanup_pc)
+    c.cmp(0, R1)
+    c.beq("ld_clean_ok")
+    c.mov_l(S_ERR_KIND, R14)
+    c.mov_b(ERR_CLEANUP_FAIL, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_CLEANUP_FAILED, ind(R14))
+    c.bra("ld_dispatch_render")
+    c.label("ld_clean_ok")
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_LOAD_DIR, ind(R14))
+    c.call(load_dir_pc)
+    c.bra("ld_dispatch_render")
+
+    c.label("ld_chk_dir")
     c.cmp(ST_LOAD_DIR, R15)
     c.bne("ld_chk_app")
     c.call(load_dir_pc)
@@ -1427,10 +2003,16 @@ def install(
     c.call(render_pc)
 
     c.label("ld_finish")
-    c.mov_l(S_SEQ, R2)
+    # Acknowledge only the frame-start sequence snapshot
+    c.mov_l(S_FRAME_SEQ, R2)
     c.movu_b(ind(R2), R2)
     c.mov_l(S_DSEQ, R1)
     c.mov_b(R2, ind(R1))
+    # Wake next frame ONLY if still ST_RUNNING and app requested a tick
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(ST_RUNNING, R1)
+    c.bne("ld_no_tick")
     c.mov_l(S_TICK_REQ, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)
@@ -1647,7 +2229,7 @@ def install(
         c.bra_a(p.fn_12e1b9)
 
     # =========================================================================
-    # 10. Startup state clear (64 bytes at ram_base)
+    # 10. Startup state clear (128 bytes at ram_base + FD_INVALID handle slots)
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
@@ -1657,6 +2239,11 @@ def install(
         c.mov_l(0, R15)
         for off in range(0, SL_STATE_SIZE, 4):
             c.mov_l(R15, disp(R14, off))
+        c.mov_l(FD_INVALID, R15)
+        for i in range(MAX_OPEN_FILES):
+            c.mov_l(R15, disp(R14, OFF_S_FILE_HANDLES + i * 4))
+        for i in range(MAX_OPEN_DIRS):
+            c.mov_l(R15, disp(R14, OFF_S_DIR_HANDLES + i * 4))
 
     c.startup(p, startup_next, _clear_state)
 
@@ -1671,6 +2258,19 @@ def install(
         "fill_pc": fill_pc,
         "text_pc": text_pc,
         "crc_pc": crc_pc,
+        "cleanup_pc": cleanup_pc,
+        "wrap_fs_open_pc": wrap_fs_open_pc,
+        "wrap_fs_read_pc": wrap_fs_read_pc,
+        "wrap_fs_write_pc": wrap_fs_write_pc,
+        "wrap_fs_lseek_pc": wrap_fs_lseek_pc,
+        "wrap_fs_close_pc": wrap_fs_close_pc,
+        "wrap_fs_mkdir_pc": wrap_fs_mkdir_pc,
+        "wrap_fs_rmdir_pc": wrap_fs_rmdir_pc,
+        "wrap_fs_opendir_pc": wrap_fs_opendir_pc,
+        "wrap_fs_readdir_pc": wrap_fs_readdir_pc,
+        "wrap_fs_closedir_pc": wrap_fs_closedir_pc,
+        "wrap_fs_unlink_pc": wrap_fs_unlink_pc,
+        "build_path_pc": build_path_pc,
         "load_dir_pc": load_dir_pc,
         "load_app_pc": load_app_pc,
         "render_pc": render_pc,
@@ -1689,45 +2289,43 @@ def populate_host_api_table(
     profile: fw_resolve.FirmwareProfile,
     info: dict[str, int],
 ) -> None:
-    """Write the 36-word big-endian HostApiTable v1 (0x00..0x8C) into ``buf`` at ``api_off``."""
+    """Write the 34-word big-endian frozen HostApiTable v1 (0x00..0x84) into ``buf`` at ``api_off``."""
     p = profile
     entries = (
-        APP_ABI_VERSION,                  # 0x00 API_ABI_VER
-        APP_LOAD_BASE,                    # 0x04 API_LOAD_BASE
-        APP_ARENA_SIZE,                   # 0x08 API_ARENA_SIZE
-        p.theme_ram,                      # 0x0C API_THEME_ADDR
-        BASE + p.fn_11023d,               # 0x10 API_FN_LCD_BLIT
-        BASE + p.fn_111cb9,               # 0x14 API_FN_LCD_FILL
-        BASE + p.fn_89b03,                # 0x18 API_FN_LCD_REFRESH
-        BASE + p.ss_backlight,            # 0x1C API_FN_BACKLIGHT
-        BASE + info["text_pc"],           # 0x20 API_FN_DRAW_TEXT
-        BASE + info["fill_pc"],           # 0x24 API_FN_FILL_STRIP
-        BASE + info["blit_pc"],           # 0x28 API_FN_BLIT_STRIP
-        BASE + p.fn_fs_open,              # 0x2C API_FN_FS_OPEN
-        BASE + p.fn_fs_read,              # 0x30 API_FN_FS_READ
-        BASE + p.fn_fs_write,             # 0x34 API_FN_FS_WRITE
-        BASE + p.fn_fs_lseek,             # 0x38 API_FN_FS_LSEEK
-        BASE + p.fn_fs_close,             # 0x3C API_FN_FS_CLOSE
-        BASE + p.fn_fs_wait,              # 0x40 API_FN_FS_WAIT
-        BASE + p.fn_fs_open_submit,       # 0x44 API_FN_FS_OPEN_SUBMIT
-        BASE + p.fn_fs_read_submit,       # 0x48 API_FN_FS_READ_SUBMIT
-        BASE + p.fn_fs_write_submit,      # 0x4C API_FN_FS_WRITE_SUBMIT
-        BASE + p.fn_fs_lseek_submit,      # 0x50 API_FN_FS_LSEEK_SUBMIT
-        BASE + p.fn_fs_mkdir_submit,      # 0x54 API_FN_FS_MKDIR_SUBMIT
-        BASE + p.fn_fs_rmdir_submit,      # 0x58 API_FN_FS_RMDIR_SUBMIT
-        BASE + p.fn_fs_opendir_submit,    # 0x5C API_FN_FS_OPENDIR_SUBMIT
-        BASE + p.fn_fs_closedir_submit,   # 0x60 API_FN_FS_CLOSEDIR_SUBMIT
-        BASE + p.fn_fs_readdir_submit,    # 0x64 API_FN_FS_READDIR_SUBMIT
-        BASE + p.fn_fs_unlink_submit,     # 0x68 API_FN_FS_UNLINK_SUBMIT
-        p.ram_sd_state,                   # 0x6C API_SD_STATE_ADDR
-        BASE + p.fn_eeprom_read,          # 0x70 API_FN_EEPROM_READ
-        BASE + p.fn_spi_init,             # 0x74 API_FN_SPI_INIT
-        BASE + p.fn_spi_reset,            # 0x78 API_FN_SPI_RESET
-        BASE + p.fn_spi_read,             # 0x7C API_FN_SPI_READ
-        BASE + p.fn_spi_pin_a,            # 0x80 API_FN_SPI_PIN_A
-        BASE + p.fn_spi_pin_b,            # 0x84 API_FN_SPI_PIN_B
-        LCD_BUF,                          # 0x88 API_LCD_BUF_ADDR
-        BASE + info["req_tick_pc"],       # 0x8C API_FN_REQUEST_TICK
+        APP_ABI_MAJOR,                      # 0x00 API_ABI_MAJOR
+        HOST_API_SIZE,                      # 0x04 API_SIZE
+        HOST_CAPS_V1,                       # 0x08 API_CAPS
+        APP_VER,                            # 0x0C API_LOADER_VERSION
+        APP_LOAD_BASE,                      # 0x10 API_LOAD_BASE
+        APP_ARENA_SIZE,                     # 0x14 API_ARENA_SIZE
+        p.theme_ram,                        # 0x18 API_THEME_ADDR
+        LCD_BUF,                            # 0x1C API_LCD_BUF_ADDR
+        p.ram_sd_state,                     # 0x20 API_SD_STATE_ADDR
+        BASE + p.fn_11023d,                 # 0x24 API_FN_LCD_BLIT
+        BASE + p.fn_111cb9,                 # 0x28 API_FN_LCD_FILL
+        BASE + p.fn_89b03,                  # 0x2C API_FN_LCD_REFRESH
+        BASE + p.ss_backlight,              # 0x30 API_FN_BACKLIGHT
+        BASE + info["text_pc"],             # 0x34 API_FN_DRAW_TEXT
+        BASE + info["fill_pc"],             # 0x38 API_FN_FILL_STRIP
+        BASE + info["blit_pc"],             # 0x3C API_FN_BLIT_STRIP
+        BASE + info["req_tick_pc"],         # 0x40 API_FN_REQUEST_TICK
+        BASE + info["wrap_fs_open_pc"],     # 0x44 API_FN_FS_OPEN
+        BASE + info["wrap_fs_read_pc"],     # 0x48 API_FN_FS_READ
+        BASE + info["wrap_fs_write_pc"],    # 0x4C API_FN_FS_WRITE
+        BASE + info["wrap_fs_lseek_pc"],    # 0x50 API_FN_FS_LSEEK
+        BASE + info["wrap_fs_close_pc"],    # 0x54 API_FN_FS_CLOSE
+        BASE + info["wrap_fs_mkdir_pc"],    # 0x58 API_FN_FS_MKDIR
+        BASE + info["wrap_fs_rmdir_pc"],    # 0x5C API_FN_FS_RMDIR
+        BASE + info["wrap_fs_opendir_pc"],  # 0x60 API_FN_FS_OPENDIR
+        BASE + info["wrap_fs_readdir_pc"],  # 0x64 API_FN_FS_READDIR
+        BASE + info["wrap_fs_closedir_pc"], # 0x68 API_FN_FS_CLOSEDIR
+        BASE + info["wrap_fs_unlink_pc"],   # 0x6C API_FN_FS_UNLINK
+        BASE + p.fn_eeprom_read,            # 0x70 API_FN_EEPROM_READ
+        BASE + p.fn_spi_init,               # 0x74 API_FN_SPI_INIT
+        BASE + p.fn_spi_reset,              # 0x78 API_FN_SPI_RESET
+        BASE + p.fn_spi_read,               # 0x7C API_FN_SPI_READ
+        BASE + p.fn_spi_pin_a,              # 0x80 API_FN_SPI_PIN_A
+        BASE + p.fn_spi_pin_b,              # 0x84 API_FN_SPI_PIN_B
     )
     assert len(entries) == HOST_API_COUNT
     pack_into(f">{HOST_API_COUNT}I", buf, api_off, *entries)
@@ -1793,7 +2391,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.main_menu_ico_next = info["menu_ico_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
-    # Populate HostApiTable v1 (36 big-endian u32s) in comp1 Data Pool
+    # Populate frozen HostApiTable v1 (34 big-endian u32s) in comp1 Data Pool
     api_off = data_off + sym["host_api_rel"]
     populate_host_api_table(ctx.comp1, api_off, p, info)
 

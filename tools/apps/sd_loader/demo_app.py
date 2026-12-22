@@ -1,9 +1,10 @@
-"""Sample dynamically loaded SD card app (HELLO.APP) for ID-52E sd_loader ABI v1.
+"""Sample dynamically loaded SD card app (HELLO.APP) for ID-52E sd_loader (frozen ABI v1).
 
 Demonstrates:
   - Native RX71M execution from internal SRAM at ``APP_LOAD_BASE`` (0x0005FD40)
   - Zero-initialized ``.bss`` state managed by ``sd_loader``
   - Calling back into ``HostApiTable`` (fill_strip, blit_strip, draw_text)
+  - Unified lifecycle callbacks (``on_enter``, ``on_key``, ``on_render``, ``on_exit``)
   - Interactive key handling ([UP/DOWN] counter, [ENT] reset, [L/R] color, [VFO] exit)
 """
 
@@ -27,7 +28,6 @@ from tools.apps.rx_asm import (
     RxAsm,
     disp,
     idx,
-    ind,
     postinc,
 )
 from tools.apps.sd_loader.format import (
@@ -35,16 +35,18 @@ from tools.apps.sd_loader.format import (
     API_FN_DRAW_TEXT,
     API_FN_FILL_STRIP,
     APP_LOAD_BASE,
+    CAP_CORE_UI,
     pack_sd_app,
 )
 
 # .bss layout relative to BSS_BASE
-BSS_API_PTR = 0x00     # u32: saved HostApiTable pointer
-BSS_COUNTER = 0x04     # u32: interactive counter
-BSS_COLOR_IDX = 0x08   # u32: 0=cyan, 1=green, 2=yellow
-BSS_MAGIC_RAN = 0x0C   # u32: set to DEMO_MAGIC_RAN in on_enter
-BSS_LINE_BUF = 0x10    # 64 B: formatted line scratch
-DEMO_BSS_SIZE = 0x50   # 80 B total .bss
+BSS_API_PTR = 0x00      # u32: saved HostApiTable pointer
+BSS_COUNTER = 0x04      # u32: interactive counter
+BSS_COLOR_IDX = 0x08    # u32: 0=cyan, 1=green, 2=yellow
+BSS_MAGIC_RAN = 0x0C    # u32: set to DEMO_MAGIC_RAN in on_enter
+BSS_EXIT_REASON = 0x10  # u32: exit reason recorded in on_exit(api, reason)
+BSS_LINE_BUF = 0x14     # 64 B: formatted line scratch
+DEMO_BSS_SIZE = 0x54    # 84 B total .bss
 
 DEMO_MAGIC_RAN = 0x1D52A990
 
@@ -71,9 +73,19 @@ def _assemble_demo(rodata_va: int, bss_va: int, str_offs: dict[str, int]) -> tup
     c.mov_l(0, R2)
     c.mov_l(R2, disp(R14, BSS_COUNTER))
     c.mov_l(R2, disp(R14, BSS_COLOR_IDX))
+    c.mov_l(R2, disp(R14, BSS_EXIT_REASON))
     c.mov_l(DEMO_MAGIC_RAN, R2)
     c.mov_l(R2, disp(R14, BSS_MAGIC_RAN))
     c.mov_l(0, R1)
+    c.rts()
+
+    # =========================================================================
+    # on_exit(R1 = &HostApiTable, R2 = reason) -> void
+    # =========================================================================
+    c.label("on_exit")
+    off_exit = c.pc
+    c.mov_l(bss_va, R14)
+    c.mov_l(R2, disp(R14, BSS_EXIT_REASON))
     c.rts()
 
     # =========================================================================
@@ -263,11 +275,12 @@ def _assemble_demo(rodata_va: int, bss_va: int, str_offs: dict[str, int]) -> tup
         "off_on_enter": off_enter,
         "off_on_key": off_key,
         "off_on_render": off_render,
+        "off_on_exit": off_exit,
     }
 
 
 def build_hello_app() -> tuple[bytes, dict[str, int]]:
-    """Assemble and pack ``HELLO.APP``, returning ``(app_bytes, metadata)``."""
+    """Assemble and pack ``HELLO.APP`` (frozen ABI v1), returning ``(app_bytes, metadata)``."""
     rodata = bytearray()
     str_offs: dict[str, int] = {}
     for key, text in (
@@ -296,8 +309,10 @@ def build_hello_app() -> tuple[bytes, dict[str, int]]:
         off_on_enter=offs["off_on_enter"],
         off_on_key=offs["off_on_key"],
         off_on_render=offs["off_on_render"],
+        off_on_exit=offs["off_on_exit"],
         rodata=bytes(rodata),
         bss_size=DEMO_BSS_SIZE,
+        required_caps=CAP_CORE_UI,
     )
     meta = {
         **offs,

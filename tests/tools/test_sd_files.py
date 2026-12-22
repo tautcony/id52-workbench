@@ -64,6 +64,17 @@ class SdFilesHarness:
         self.line_buf = self.bss_base + sd_files.OFF_LINE_BUF
 
         self.mem = MemoryBus(bytes(patched_c1), b"")
+        # Initialize loader managed handle tables (matches startup_clr on hardware)
+        for i in range(app_fmt.MAX_OPEN_FILES):
+            self.mem.write_u32(
+                self.loader_ram + sd_loader.OFF_S_FILE_HANDLES + i * 4,
+                app_fmt.FD_INVALID,
+            )
+        for i in range(app_fmt.MAX_OPEN_DIRS):
+            self.mem.write_u32(
+                self.loader_ram + sd_loader.OFF_S_DIR_HANDLES + i * 4,
+                app_fmt.FD_INVALID,
+            )
         for i, b in enumerate(self.payload):
             self.mem.write_u8(app_fmt.APP_LOAD_BASE + i, b)
         for i in range(self.hdr.bss_size):
@@ -493,6 +504,10 @@ class SdFilesTests(unittest.TestCase):
         # 8. Return to browse at root "C:\" and [VFO] returns 2 (exit to SD App Loader)
         h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_BROWSE)
         self.assertEqual(h.on_key(row2=1 << 2), 2)
+        # 9. Verify managed FS wrapper left zero open handles and zero in-flight ops
+        self.assertEqual(h.mem.read_u8(h.loader_ram + sd_loader.OFF_S_ACTIVE_FILES), 0)
+        self.assertEqual(h.mem.read_u8(h.loader_ram + sd_loader.OFF_S_ACTIVE_DIRS), 0)
+        self.assertEqual(h.mem.read_u8(h.loader_ram + sd_loader.OFF_S_INFLIGHT), 0)
 
 
 if __name__ == "__main__":
