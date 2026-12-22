@@ -74,7 +74,7 @@ MAX_OPEN_DIRS = 2
 FD_INVALID = 0xFFFFFFFF
 FS_ERR_HANDLE_FULL = 0xFFFFFE01     # Negative s32: app exceeded Loader handle table capacity
 FS_ERR_BAD_HANDLE = 0xFFFFFE02      # Negative s32: handle not registered / already closed
-GRP_FS_EOF = 0xFFFFB9ED             # Confirmed GRP_FS end-of-directory return code
+GRP_FS_EOF = 0xFFFFB97E             # Confirmed GRP_FS end-of-directory return code (all ID-52E fw 1.22..1.27)
 
 
 @dataclass(frozen=True)

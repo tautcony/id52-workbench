@@ -799,7 +799,7 @@ def install(
 
     # =========================================================================
     # 4. load_dir() -- scans C:\ID-52\Apps\ for *.APP files (case-insensitive)
-    #    Distinguishes confirmed GRP_FS_EOF (0xFFFFB9ED) from real read errors,
+    #    Distinguishes confirmed GRP_FS_EOF (0xFFFFB97E) from real read errors,
     #    flags >32 apps (DIR_FLAG_OVERFLOW), and skips truncated/overlong names.
     # =========================================================================
     c.label("load_dir")
@@ -872,7 +872,7 @@ def install(
     c.call(p.fn_fs_wait)
     c.cmp(0, R1)
     c.beq("ld_got_dirent")
-    # Only confirmed GRP_FS_EOF (0xFFFFB9ED) is normal end-of-directory
+    # Only confirmed GRP_FS_EOF (0xFFFFB97E) is normal end-of-directory
     c.mov_l(GRP_FS_EOF, R2)
     c.cmp(R2, R1)
     c.beq("ld_close", wide=True)

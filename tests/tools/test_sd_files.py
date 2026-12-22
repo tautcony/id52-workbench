@@ -170,7 +170,7 @@ class SdFilesHarness:
                     self.mem.write_u32(dirent_ptr + 0x30, in_off + 1)
                     self._next_rc = 0
                 else:
-                    self._next_rc = 0xFFFFB9ED  # negative = end of dir
+                    self._next_rc = app_fmt.GRP_FS_EOF  # end of dir (0xFFFFB97E)
                 cpu.r[1] = 2
                 self._ret(cpu)
                 continue
