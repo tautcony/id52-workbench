@@ -17,6 +17,8 @@ MODULE_LABELS = [
     ("zh_cn", "ZH-CN"),
     ("app_info", "AppInfo"),
     ("sd_dump", "Dump"),
+    ("sd_files", "Files"),
+    ("sd_loader", "SDApps"),
     ("game_2048", "2048"),
     ("screensaver", "Saver"),
     ("mem_scope", "Scope"),
@@ -116,6 +118,16 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         root.append(setting("Start Dump"))
         if ctx.storage_dump_sid_patch_off is not None:
             pack_into(">H", ctx.comp1, ctx.storage_dump_sid_patch_off, entry[1])
+    if "sd_files" in versions:
+        sd_files_idx = len(root)
+        root.append(setting("SD File Manager"))
+        if ctx.sd_files_sid_patch_off is not None:
+            pack_into(">HH", ctx.comp1, ctx.sd_files_sid_patch_off, entry[1], sd_files_idx)
+    if "sd_loader" in versions:
+        sd_loader_idx = len(root)
+        root.append(setting("SD App Loader"))
+        if ctx.sd_loader_sid_patch_off is not None:
+            pack_into(">HH", ctx.comp1, ctx.sd_loader_sid_patch_off, entry[1], sd_loader_idx)
     modules_menu = []
     root.append(screen("Modules", modules_menu, suffix=f": {count}"))
     details = {}

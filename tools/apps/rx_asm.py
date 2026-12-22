@@ -517,6 +517,15 @@ class RxAsm:
         rs = _reg(src)
         self.emit(bytes((0x57, (rs << 4) | dst)))
 
+    def xor(self, src: int | Reg, dst: Reg) -> None:
+        rd = _reg(dst)
+        if _is_imm(src):
+            li, payload = _encode_simm(int(src))
+            self.emit(bytes((0x74 + li, 0xD0 | rd)) + payload)
+            return
+        rs = _reg(src)
+        self.emit(bytes((0xFC, 0x37, (rs << 4) | rd)))
+
     def not_(self, rs: Reg, rd: Reg | None = None) -> None:
         r_src = _reg(rs)
         if rd is None:
@@ -656,6 +665,12 @@ class RxAsm:
             self.emit(b"\x05\x00\x00\x00")
         else:
             self.emit(branch(self.pc, target, 5))
+
+    def jsr(self, reg: Reg) -> None:
+        self.emit(bytes((0x7F, 0x10 | _reg(reg))))
+
+    def jmp(self, reg: Reg) -> None:
+        self.emit(bytes((0x7F, 0x00 | _reg(reg))))
 
     def bra_a(self, target: int | str) -> None:
         if isinstance(target, str):

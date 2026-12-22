@@ -41,7 +41,7 @@ class AppStartupTests(unittest.TestCase):
                 self.fail("Startup hook did not return")
 
             expected = execute(stock)
-            for install in app_hub.resolve_modules(["screensaver", "mem_scope", "game_2048"]):
+            for install in app_hub.resolve_modules(["screensaver", "mem_scope", "game_2048", "sd_dump", "sd_files"]):
                 with self.subTest(version=version, module=install.__module__):
                     install(ctx)
                     self.assertEqual(execute(ctx.comp1), expected)
