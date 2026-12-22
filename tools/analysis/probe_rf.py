@@ -19,15 +19,16 @@ def main(fw):
     def record(regs):
         events.append((s.ticks, "pll", *s.rf.tuned, regs[12:].hex()))
 
+    last = s.rf.tuned.copy()
     if direct:
         def latch(port, pin, old, new):
             if new and last != s.rf.tuned:
                 last[:] = s.rf.tuned
                 events.append((s.ticks, "pll", *last, pin))
-        last = s.rf.tuned.copy()
         for pin in (2, 3):
             s.gpio.watch_pin(PORTA, pin, latch)
     else:
+        assert s.subcpu is not None
         s.subcpu.watch_tx_range(8, 14, record)
     s.gpio.watch_pin(PORTF, 5, lambda *args: events.append((s.ticks, "busy", *args)))
     read = s.adc.get_channel
@@ -56,7 +57,7 @@ def main(fw):
             events.clear()
         return
 
-    s.adc.get_channel = observe
+    s.adc.get_channel = observe  # type: ignore[method-assign]
     for case, keys in [
         ("air", ["MAIN_LONG", "QUICK", "ENT", "RIGHT", "ENT", "V_MHZ", "-6", "V_MHZ", "-10", "-10"]),
         ("single", ["MAIN_LONG"]),
@@ -73,6 +74,7 @@ def main(fw):
         menu = ["MENU", "DOWN", "RIGHT", "ENT"] if direct else ["MENU", "DOWN", "ENT"]
         step = 25000 if case == "air" else 20000
         offset = 2 * step if direct else 25000
+        idle = s.rf.tuned.copy()
         for key in keys + ["idle", *menu, "scope"]:
             if key not in ("idle", "scope"):
                 if key.startswith("-"):

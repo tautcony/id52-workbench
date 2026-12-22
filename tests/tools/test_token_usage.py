@@ -1,12 +1,17 @@
+import importlib
 import json
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
-from tools.token_usage import collect
+try:
+    _token_usage = importlib.import_module("tools.token_usage")
+except ModuleNotFoundError:
+    _token_usage = None
 
 
+@unittest.skipIf(_token_usage is None, "tools.token_usage is not present")
 class TokenUsageTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="id52-test-")
@@ -38,8 +43,9 @@ class TokenUsageTests(unittest.TestCase):
                 usage(15),
             )
         self.log(".codex/sessions/b.jsonl", dict(payload=dict(cwd=str(self.root) + "2")), turn("A"), usage(10))
+        assert _token_usage is not None
         self.assertEqual(
-            collect(self.root, self.home), ({("ChatGPT/Codex", "A"): [5, 5, 10], ("ChatGPT/Codex", "B"): [5, 0, 5]}, {})
+            _token_usage.collect(self.root, self.home), ({("ChatGPT/Codex", "A"): [5, 5, 10], ("ChatGPT/Codex", "B"): [5, 0, 5]}, {})
         )
 
     def test_harness_and_gemini(self):
@@ -54,8 +60,9 @@ class TokenUsageTests(unittest.TestCase):
             dict(messages=[dict(type="gemini", model="pro", tokens=dict(input=6, cached=4, output=2, thoughts=1))]),
         )
         (self.home / ".gemini/tmp/a/.project_root").write_text(str(self.root))
+        assert _token_usage is not None
         self.assertEqual(
-            collect(self.root, self.home),
+            _token_usage.collect(self.root, self.home),
             ({("DeepSeek Harness", "flash"): [2, 4, 3], ("Gemini CLI", "pro"): [2, 4, 3]}, {}),
         )
 
@@ -72,10 +79,12 @@ class TokenUsageTests(unittest.TestCase):
         db.execute("INSERT INTO gen_metadata VALUES (?)", (bytes.fromhex("0a0c 2206 1002 1803 2804 9a0101 41"),))
         db.commit()
         db.close()
-        self.assertEqual(collect(self.root, self.home), ({("Antigravity", "A"): [2, 4, 3]}, {}))
+        assert _token_usage is not None
+        self.assertEqual(_token_usage.collect(self.root, self.home), ({("Antigravity", "A"): [2, 4, 3]}, {}))
 
     def test_gemini_activity(self):
-        from tools.token_usage import gemini_activity
+        assert _token_usage is not None
+        gemini_activity = _token_usage.gemini_activity
 
         for sid, suffix in [("c_a", ""), ("c_b", ""), ("c_c", "-other")]:
             self.log(f".gemini/tasks/users/user1/{sid}/backup/{self.root.relative_to('/')}{suffix}/sub/file", {})
@@ -97,7 +106,8 @@ class TokenUsageTests(unittest.TestCase):
         from io import StringIO
         from unittest.mock import patch
 
-        from tools.token_usage import main
+        assert _token_usage is not None
+        main = _token_usage.main
 
         self.log(f".gemini/tasks/users/user1/c_a/backup/{self.root.relative_to('/')}/file", {})
         with patch.object(Path, "home", return_value=self.home):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import unittest
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 from struct import pack, pack_into, unpack_from
 
@@ -149,7 +150,7 @@ class SdLoaderHarness:
         self.fs_calls: list[tuple[str, tuple]] = []
         self.spi_calls: list[str] = []
         self.wake_count = 0
-        self.on_render_hook = None  # optional callable(harness) triggered when entering app on_render
+        self.on_render_hook: Callable[[SdLoaderHarness], None] | None = None
 
         # Mock filesystem state
         self.sd_mounted = 4

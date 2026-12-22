@@ -69,8 +69,8 @@ def probe_qso(dat: Path, out: Path, *, after_scope=False):
     session._advance_ticks(1300)
     volume = FatVolume(sd)
     folder, = volume.list_dir("/ID-52/Voice")
-    item, = volume.list_dir(folder["path"])
-    data = volume.read_file(item["path"])
+    item, = volume.list_dir(str(folder["path"]))
+    data = volume.read_file(str(item["path"]))
     (out / "rx.wav").write_bytes(data)
     with wave.open(io.BytesIO(data)) as wav:
         assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (8000, 1, 2)
@@ -169,8 +169,8 @@ def main() -> None:
     press("PTT")
     volume = FatVolume(sd)
     folder, = volume.list_dir("/ID-52/VoiceRec")
-    recording, = volume.list_dir(folder["path"])
-    wav = volume.read_file(recording["path"])
+    recording, = volume.list_dir(str(folder["path"]))
+    wav = volume.read_file(str(recording["path"]))
     (out / "recording.wav").write_bytes(wav)
     with wave.open(io.BytesIO(wav), "rb") as stream:
         assert (stream.getframerate(), stream.getnchannels(), stream.getsampwidth()) == (8000, 1, 2)

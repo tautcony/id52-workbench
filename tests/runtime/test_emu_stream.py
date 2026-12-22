@@ -359,6 +359,7 @@ class StreamTests(unittest.TestCase):
         now.return_value = 12_500_000_000
         stream._measure(8_048)
         self.assertEqual(stream.run_ticks, 500)
+        assert stream.run_ratio is not None
         self.assertAlmostEqual(stream.run_ratio, 1.0)
 
         frames = FrameCommitter()

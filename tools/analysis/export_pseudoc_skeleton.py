@@ -24,6 +24,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from emu.core.memory import MemoryBus
 from tools._id52 import dat
@@ -374,7 +375,7 @@ def lift_function(fn: FuncInfo, fn_names: dict[int, str], rom: bytes, profile: P
     for ins in fn.insns:
         for pat in (RE_BRA, RE_BCC):
             m = pat.match(ins.text)
-            if m:
+            if m and m.lastindex is not None:
                 tgt = int(m.group(m.lastindex), 16)
                 if fn.addr <= tgt < fn.end:
                     labels.add(tgt)
@@ -674,7 +675,7 @@ def detect_profile(rom: bytes, requested: str) -> Profile:
     return PROFILES["id52_127"]
 
 
-def export_skeleton(rom_path: Path, out_dir: Path, profile_name: str = "auto") -> dict[str, int | str]:
+def export_skeleton(rom_path: Path, out_dir: Path, profile_name: str = "auto") -> dict[str, Any]:
     rom = load_rom_image(rom_path)
     profile = detect_profile(rom, profile_name)
 

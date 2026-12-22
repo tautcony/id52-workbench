@@ -57,7 +57,11 @@ def _draw_centered(d: ImageDraw.ImageDraw, box: tuple[int, int, int, int], text:
 
 
 def _lerp(c1: tuple[int, int, int], c2: tuple[int, int, int], t: float) -> tuple[int, int, int]:
-    return tuple(int(round(a + (b - a) * t)) for a, b in zip(c1, c2))
+    return (
+        int(round(c1[0] + (c2[0] - c1[0]) * t)),
+        int(round(c1[1] + (c2[1] - c1[1]) * t)),
+        int(round(c1[2] + (c2[2] - c1[2]) * t)),
+    )
 
 
 def _make_menu_icon(dark: bool, selected: bool) -> Image.Image:

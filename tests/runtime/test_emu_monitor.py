@@ -120,6 +120,7 @@ class MonitorTests(unittest.TestCase):
                     assert limit.structuredContent is not None
                     self.assertFalse(limit.structuredContent["realtime"])
                     view = await client.call_tool("inspect_device", {"device": "screen"})
+                    assert view.structuredContent is not None
                     self.assertEqual(view.structuredContent["screen"], self.session.state_dict()["devices"]["screen"])
                     image = await client.call_tool("screen", {})
                     assert isinstance(image.content[0], ImageContent)

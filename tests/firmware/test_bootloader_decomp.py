@@ -200,8 +200,9 @@ class _TrackedBus:
         self.code = code
         self.mem = MemoryBus(rom_hi)
         self.mem.attach_flash(code, data_chip)
-        self.faci = self.mem.faci
-        assert self.faci is not None
+        faci_ctrl = self.mem.faci
+        assert faci_ctrl is not None
+        self.faci = faci_ctrl
 
         # Back all on-chip MMIO registers (0x80000..0x8FFFF except FWEPROR @ 0x8C296
         # which FlashController binds) with a flat Big-Endian byte array so RMW ops
@@ -335,7 +336,10 @@ class TestBootloaderDecompiledDifferential(unittest.TestCase):
     def setUpClass(cls) -> None:
         if shutil.which("clang++") is None or shutil.which("clang") is None:
             raise unittest.SkipTest("clang/clang++ required for bootloader differential tests")
-        cls._rom_hi = load_rom_only("127")
+        rom_hi = load_rom_only("127")
+        if rom_hi is None:
+            raise unittest.SkipTest("ID-52 1.27 component1.bin required for bootloader differential tests")
+        cls._rom_hi = rom_hi
         cls._tmpdir = Path(tempfile.mkdtemp(prefix="id52-test-bl-"))
         src = cls._tmpdir / "harness.cpp"
         so = cls._tmpdir / "harness.so"
@@ -393,7 +397,7 @@ class TestBootloaderDecompiledDifferential(unittest.TestCase):
     def _c_crs(self) -> tuple[int, int, int, int, int]:
         arr = (ctypes.c_uint32 * 5)()
         self._lib.harness_get_crs(arr)
-        return tuple(int(arr[i]) for i in range(5))
+        return (int(arr[0]), int(arr[1]), int(arr[2]), int(arr[3]), int(arr[4]))
 
     def test_c11_syntax_pedantic(self) -> None:
         res = subprocess.run(

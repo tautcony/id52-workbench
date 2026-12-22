@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
+from collections.abc import Sequence
 from typing import Any
 
 from emu.hardware.board.ambe import (
@@ -256,7 +257,7 @@ class DspSerial(DspDevice):
         rpt2: str = "DIRECT",
         flags: bytes = b"\x00\x00\x00",
         message: str = "",
-        ambe_frames: list[bytes | bytearray | str] | None = None,
+        ambe_frames: Sequence[bytes | bytearray | str] | None = None,
         duration_ms: int | None = None,
         crc_error: bool = False,
     ) -> None:

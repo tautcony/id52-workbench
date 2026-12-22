@@ -317,10 +317,10 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
     return result
 
 
-def word_swap(raw: bytes) -> bytes:
+def word_swap(raw: bytes | bytearray) -> bytes:
     """按 4 字节整体翻转，生成分析环境可直接解码的镜像（见 docs 手册）。"""
     body = len(raw) // 4 * 4
-    return b"".join(raw[i:i + 4][::-1] for i in range(0, body, 4)) + raw[body:]
+    return b"".join(bytes(raw[i:i + 4][::-1]) for i in range(0, body, 4)) + bytes(raw[body:])
 
 
 def read_source(source: Path) -> bytes:

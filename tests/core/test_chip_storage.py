@@ -99,6 +99,7 @@ class ChipStorageTests(unittest.TestCase):
 
         # Initialize FPCKAR + copy FCU firmware ROM -> FCU RAM.
         _init_faci_fcu(mem)
+        assert mem.faci is not None
         self.assertTrue(mem.faci.fcu_loaded)
         self.assertEqual(mem.unmapped_accesses, [])
 

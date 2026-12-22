@@ -109,6 +109,7 @@ class MemoryScopeTests(unittest.TestCase):
             app_hub.install_zh_cn(ctx, words_path=path)
         ms.install_bundle(ctx)
         quick = ms.FREQ + 0xE00 + 13
+        assert ctx.zh_mapping is not None
         self.assertEqual(image[quick:quick + 3], ctx.zh_mapping["霁"].to_bytes(2, "big") + b"\0")
         (ptr,) = unpack_from(">I", image, ms.ss.TABLE + 14 * 68 + 56)
         self.assertEqual(image[ptr - ms.BASE:].split(b"\0", 1)[0].decode("shift_jis"), "ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)")

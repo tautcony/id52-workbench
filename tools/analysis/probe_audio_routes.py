@@ -1,12 +1,15 @@
 """Compare ID-52 1.27 audio routes, DV reception and USB from one cold boot."""
 
 from emu.hardware.board.audio import DMAC5_BASE, SSICR, SSICR_REN
+from emu.hardware.board.keypad_id52 import KeypadMatrix
 from tools.analysis.paths import DEFAULT_EEPROM
 from tools.analysis.probe_hw import create_session
 
 
 def main() -> None:
     session = create_session("127", str(DEFAULT_EEPROM), 6500)
+    keypad = session.keypad
+    assert isinstance(keypad, KeypadMatrix)
     codec = session.codec
     print("IC25 writes", codec.i2c_writes, codec.page0_writes, codec.page1_writes)
     boot = session.save_snapshot()
@@ -18,8 +21,8 @@ def main() -> None:
             session.handle_action(dict(type="accessory", preset=case, mic_ptt=True))
         session._advance_ticks(300)
         assert session.mem.read_u8(0x47665) == status
-        assert session.keypad.tx_led_on() == bool(status)
-        assert session.keypad.audio_switches()["raw"] == latch
+        assert keypad.tx_led_on() == bool(status)
+        assert keypad.audio_switches()["raw"] == latch
         print(case, hex(status), hex(latch), codec.left_input_source, codec.left_dac_gain_db,
               codec.left_adc_gain_db, codec.right_adc_gain_db, session.accessory.mic_route)
         audio = session.audio
@@ -36,7 +39,7 @@ def main() -> None:
         elif case == "speaker_mic":
             session.handle_action(dict(type="accessory", preset="none"))
         session._advance_ticks(600)
-        assert not session.keypad.tx_led_on() and mem.read_u8(0x47665) == 0
+        assert not keypad.tx_led_on() and mem.read_u8(0x47665) == 0
         assert codec.left_input_source == "LINE2"
 
         # Isolate the initialized DMA path without CPU writes during capture.

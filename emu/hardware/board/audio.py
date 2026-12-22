@@ -16,7 +16,7 @@ import struct
 from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 from emu.core.memory import MemoryBus
 
@@ -250,13 +250,13 @@ class AudioSink:
             return 0
         added = 0
         if stereo:
-            for pair in samples:
-                left = _clamp_s16(int(pair[0]))
-                right = _clamp_s16(int(pair[1]))
+            for left_raw, right_raw in cast(Sequence[tuple[int, int]], samples):
+                left = _clamp_s16(int(left_raw))
+                right = _clamp_s16(int(right_raw))
                 self._rx_samples.append((left, right))
                 added += 1
         else:
-            for sample in samples:
+            for sample in cast(Sequence[int], samples):
                 val = _clamp_s16(int(sample))
                 self._rx_samples.append((val, val))
                 added += 1
