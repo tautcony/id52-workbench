@@ -41,6 +41,7 @@ class TuiSelection:
     out_path: Path
     base_dat: Path
     bank1_version: str | None
+    export_sd_apps_dir: Path | None = None
 
 
 def supports_color(*, plain: bool = False) -> bool:
@@ -155,14 +156,25 @@ def _progress_bar(used: int, total: int, *, width: int = 22, color: bool = False
     return f"{bar} {_pad(f'{pct:5.1f}%', 6, 'right')}"
 
 
+def _format_tag(spec: ModuleSpec, *, color: bool) -> str:
+    tag = spec.tag or ("必装" if spec.required else "可选")
+    if spec.required:
+        return _c(tag, _CYAN + _BOLD, color=color)
+    if spec.migrating_to_sd:
+        return _c(tag, _YELLOW, color=color)
+    if tag == "推荐":
+        return _c(tag, _GREEN + _BOLD, color=color)
+    return tag
+
+
 def render_modules_table(registry: dict[str, ModuleSpec], *, color: bool = False) -> str:
     specs = list(registry.values())
-    headers = ["ID", "模块", "类型", "依赖", "说明"]
+    headers = ["ID", "模块", "标签", "依赖", "说明"]
     rows = [
         [
             str(s.app_id),
             _c(s.name, _BOLD, color=color),
-            _c("必装", _CYAN, color=color) if s.required else "可选",
+            _format_tag(s, color=color),
             ", ".join(s.deps) if s.deps else _c("-", _DIM, color=color),
             s.summary,
         ]
@@ -288,9 +300,10 @@ def _apply_toggle(
                 if dep not in selected:
                     queue.append(dep)
         extra = [n for n in added if n != target]
+        tip = "（正迁移至 SD .APP，建议改用 id52 sd-app -I 制作动态应用）" if registry[target].migrating_to_sd else ""
         if extra:
-            return f"已启用 {target}，并自动启用依赖: {', '.join(extra)}"
-        return f"已启用 {target}"
+            return f"已启用 {target}，并自动启用依赖: {', '.join(extra)}{tip}"
+        return f"已启用 {target}{tip}"
 
     removed: list[str] = []
     queue = [target]
@@ -374,13 +387,16 @@ def _curses_selector(
     specs = list(registry.values())
     required_names = {s.name for s in specs if s.required}
     optional_names = {s.name for s in specs if not s.required}
+    recommended_names = {s.name for s in specs if s.default_selected or s.required}
     selected = set(default_selected) | required_names
     out_path = str(default_out)
     base_dat = str(default_base)
     base_bank1_cur, base_bank1_next = _read_base_bank1(base_dat)
     bank1_ver = default_bank1 or ""
+    export_sd_apps = False
+    sd_apps_dir = str(default_out.parent.parent / "sd_apps")
     cursor = 0
-    status = "按 Space 开关模块，Enter 开始构建，q 退出"
+    status = "按 Space 开关模块，r 恢复推荐，s 同步导出 SD .APP，Enter 构建，q 退出"
 
     curses.curs_set(0)
     if curses.has_colors():
@@ -388,7 +404,7 @@ def _curses_selector(
         curses.use_default_colors()
         curses.init_pair(1, curses.COLOR_CYAN, -1)     # title / header
         curses.init_pair(2, curses.COLOR_GREEN, -1)    # checked / success
-        curses.init_pair(3, curses.COLOR_YELLOW, -1)   # warning / status
+        curses.init_pair(3, curses.COLOR_YELLOW, -1)   # warning / migrating
         curses.init_pair(4, curses.COLOR_BLACK, curses.COLOR_CYAN)  # active row
         curses.init_pair(5, curses.COLOR_RED, -1)      # required module
 
@@ -419,28 +435,35 @@ def _curses_selector(
         w_status = 4
         w_id = max(2, max((len(str(s.app_id)) for s in specs), default=2))
         w_name = max(12, max((_display_width(s.name) for s in specs), default=12))
-        w_deps = max(14, max((_display_width(",".join(s.deps) if s.deps else "-") for s in specs), default=14))
+        w_tag = 6
         header = (
             f" {_pad('状态', w_status)}  {_pad('ID', w_id, 'right')}  "
-            f"{_pad('模块', w_name)}  {_pad('依赖', w_deps)}  说明"
+            f"{_pad('模块', w_name)}  {_pad('标签', w_tag, 'center')}  说明"
         )
         safe_add(2, 1, header, curses.A_BOLD)
         y = 3
         for idx, spec in enumerate(specs):
             is_on = spec.name in selected
             check = "[✓]" if (spec.required or is_on) else "[ ]"
-            deps = ",".join(spec.deps) if spec.deps else "-"
+            tag = spec.tag or ("必装" if spec.required else "可选")
             status_cell = f" {_pad(check, w_status)}"
-            rest = (
-                f"  {_pad(str(spec.app_id), w_id, 'right')}  "
-                f"{_pad(spec.name, w_name)}  {_pad(deps, w_deps)}  {spec.summary}"
-            )
+            id_name = f"  {_pad(str(spec.app_id), w_id, 'right')}  {_pad(spec.name, w_name)}  "
+            tag_cell = _pad(tag, w_tag, "center")
+            tail = f"  {spec.summary}"
             if idx == cursor:
-                safe_add(y, 1, _pad(status_cell + rest, max(20, max_x - 3)), c_sel)
+                safe_add(y, 1, _pad(status_cell + id_name + tag_cell + tail, max(20, max_x - 3)), c_sel)
             else:
                 status_attr = c_req if spec.required else (c_on if is_on else c_dim)
-                safe_add(y, 1, status_cell, status_attr)
-                safe_add(y, 1 + _display_width(status_cell), rest)
+                tag_attr = c_req if spec.required else (c_warn if spec.migrating_to_sd else (c_on if tag == "推荐" else c_dim))
+                text_attr = c_dim if (spec.migrating_to_sd and not is_on) else 0
+                x = 1
+                safe_add(y, x, status_cell, status_attr)
+                x += _display_width(status_cell)
+                safe_add(y, x, id_name, text_attr)
+                x += _display_width(id_name)
+                safe_add(y, x, tag_cell, tag_attr)
+                x += _display_width(tag_cell)
+                safe_add(y, x, tail, text_attr)
             y += 1
 
         # Config section
@@ -464,6 +487,12 @@ def _curses_selector(
         safe_add(y, 1, f"基础底包 : {base_dat}   (按 b 修改)")
         y += 1
         safe_add(y, 1, f"Bank1版本: {ver_disp}   (按 v 修改)")
+        y += 1
+        if "sd_loader" in selected:
+            sd_disp = f"开启 -> {sd_apps_dir}" if export_sd_apps else "关闭（独立制作请运行 uv run id52 sd-app -I）"
+            safe_add(y, 1, f"导出.APP : {sd_disp}   (按 s 切换)", c_on if export_sd_apps else c_dim)
+        else:
+            safe_add(y, 1, "导出.APP : 未启用 sd_loader（启用后可联动导出动态应用）", c_dim)
 
         # Status & help footer
         footer_y = max(y + 2, max_y - 2)
@@ -472,7 +501,7 @@ def _curses_selector(
             safe_add(
                 footer_y,
                 1,
-                "↑↓ 移动  Space 开关  a 全选  n 清空  o 输出  b 底包  v 版本  Enter 构建  q 退出",
+                "↑↓ 移动  Space 开关  r 推荐  a 全选  n 清空  o 输出  b 底包  v 版本  s 导出APP  Enter 构建  q 退出",
                 c_dim,
             )
 
@@ -487,6 +516,9 @@ def _curses_selector(
             cursor = (cursor + 1) % len(specs)
         elif ch == ord(" "):
             status = _apply_toggle(specs[cursor].name, selected, registry)
+        elif ch in (ord("r"), ord("R")):
+            selected = set(recommended_names)
+            status = f"已恢复默认推荐组合 ({len(selected)} 个模块)"
         elif ch in (ord("a"), ord("A")):
             selected = set(registry)
             status = f"已全选全部 {len(selected)} 个模块"
@@ -504,6 +536,18 @@ def _curses_selector(
                 base_dat = val
                 base_bank1_cur, base_bank1_next = _read_base_bank1(base_dat)
                 status = f"基础底包已设为 {base_dat}"
+        elif ch in (ord("s"), ord("S")):
+            if "sd_loader" not in selected:
+                status = "请先启用 sd_loader 再开启同步导出 SD .APP"
+            elif not export_sd_apps:
+                export_sd_apps = True
+                val = _prompt_line(stdscr, max_y - 1, "SD .APP 导出目录（回车默认）", sd_apps_dir)
+                if val is not None:
+                    sd_apps_dir = val
+                status = f"构建 .dat 后将同步导出就绪 SD .APP 到 {sd_apps_dir}"
+            else:
+                export_sd_apps = False
+                status = "已关闭同步导出 SD .APP"
         elif ch in (ord("v"), ord("V")):
             from tools._id52 import update as update_tool
 
@@ -537,6 +581,7 @@ def _curses_selector(
                 out_path=Path(out_path),
                 base_dat=Path(base_dat),
                 bank1_version=bank1_ver or None,
+                export_sd_apps_dir=Path(sd_apps_dir) if (export_sd_apps and "sd_loader" in selected) else None,
             )
 
 

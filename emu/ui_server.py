@@ -164,6 +164,40 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                         return
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
 
+        def _mutate_sd(self, target_path: str, op) -> None:
+            try:
+                with session.lock:
+                    if stream.driver is not None:
+                        self._send(HTTPStatus.CONFLICT, "application/json",
+                                   json.dumps({"error": "模拟器运行中，请先暂停后再操作 SD 卡文件"}, ensure_ascii=False).encode("utf-8"))
+                        return
+                    card = session.sdhi.card
+                    if card is None:
+                        raise FatError("未插入 SD 卡")
+                    was_running = session.ticks > 0 and session.sdhi.inserted
+                    if was_running:
+                        session.sdhi.inserted = False
+                        session._advance_ticks(100)
+                    try:
+                        vol = FatVolume(card.image)
+                        extra = op(vol)
+                        if card.path is not None:
+                            card.path.write_bytes(card.image)
+                        parent = "/" + "/".join([p for p in target_path.split("/") if p][:-1])
+                        entries = vol.list_dir(parent)
+                    finally:
+                        if was_running:
+                            session.sdhi.inserted = True
+            except (KeyError, ValueError, FatError) as exc:
+                self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                           json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                return
+            body: dict[str, object] = {"ok": True, "entries": entries}
+            if isinstance(extra, dict):
+                body.update(extra)
+            self._send(HTTPStatus.OK, "application/json",
+                       json.dumps(body, ensure_ascii=False).encode("utf-8"))
+
         def do_POST(self) -> None:
             path = urlparse(self.path).path
             if path == "/api/snapshot":
@@ -196,34 +230,34 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
                 raw = self.rfile.read(length) if length else b""
                 try:
                     file_path = parse_qs(urlparse(self.path).query)["path"][0]
-                    with session.lock:
-                        if stream.driver is not None:
-                            self._send(HTTPStatus.CONFLICT, "application/json",
-                                       json.dumps({"error": "模拟器运行中，请先暂停后再操作 SD 卡文件"}, ensure_ascii=False).encode("utf-8"))
-                            return
-                        card = session.sdhi.card
-                        if card is None:
-                            raise FatError("未插入 SD 卡")
-                        was_running = session.ticks > 0 and session.sdhi.inserted
-                        if was_running:
-                            session.sdhi.inserted = False
-                            session._advance_ticks(100)
-                        try:
-                            vol = FatVolume(card.image)
-                            vol.write_file(file_path, raw)
-                            if card.path is not None:
-                                card.path.write_bytes(card.image)
-                            parent = "/" + "/".join([p for p in file_path.split("/") if p][:-1])
-                            entries = vol.list_dir(parent)
-                        finally:
-                            if was_running:
-                                session.sdhi.inserted = True
-                except (KeyError, FatError) as exc:
+                except KeyError as exc:
                     self._send(HTTPStatus.BAD_REQUEST, "application/json",
                                json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                     return
-                self._send(HTTPStatus.OK, "application/json",
-                           json.dumps({"ok": True, "entries": entries}, ensure_ascii=False).encode("utf-8"))
+                self._mutate_sd(file_path, lambda vol: vol.write_file(file_path, raw))
+                return
+            if path == "/api/sd/dir":
+                try:
+                    dir_path = parse_qs(urlparse(self.path).query)["path"][0]
+                except KeyError as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                    return
+                self._mutate_sd(dir_path, lambda vol: vol.mkdir(dir_path))
+                return
+            if path == "/api/sd/rename":
+                length = int(self.headers.get("Content-Length", "0"))
+                try:
+                    payload = json.loads(self.rfile.read(length) or b"{}")
+                    if not isinstance(payload, dict):
+                        raise ValueError("请求体必须是 JSON 对象")
+                    old_path = str(payload["path"])
+                    new_name = str(payload["name"])
+                except (KeyError, ValueError, TypeError) as exc:
+                    self._send(HTTPStatus.BAD_REQUEST, "application/json",
+                               json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
+                    return
+                self._mutate_sd(old_path, lambda vol: {"path": vol.rename(old_path, new_name)})
                 return
             if path != "/api/action":
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
@@ -243,40 +277,23 @@ def make_handler(session: EmuSession) -> type[BaseHTTPRequestHandler]:
             self._send(HTTPStatus.OK, "application/json", json.dumps(state).encode("utf-8"))
 
         def do_DELETE(self) -> None:
-            path = urlparse(self.path).path
-            if path != "/api/sd/file":
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path not in ("/api/sd/file", "/api/sd/dir"):
                 self._send(HTTPStatus.NOT_FOUND, "text/plain", b"Not found")
                 return
             try:
-                file_path = parse_qs(urlparse(self.path).query)["path"][0]
-                with session.lock:
-                    if stream.driver is not None:
-                        self._send(HTTPStatus.CONFLICT, "application/json",
-                                   json.dumps({"error": "模拟器运行中，请先暂停后再操作 SD 卡文件"}, ensure_ascii=False).encode("utf-8"))
-                        return
-                    card = session.sdhi.card
-                    if card is None:
-                        raise FatError("未插入 SD 卡")
-                    was_running = session.ticks > 0 and session.sdhi.inserted
-                    if was_running:
-                        session.sdhi.inserted = False
-                        session._advance_ticks(100)
-                    try:
-                        vol = FatVolume(card.image)
-                        vol.delete_file(file_path)
-                        if card.path is not None:
-                            card.path.write_bytes(card.image)
-                        parent = "/" + "/".join([p for p in file_path.split("/") if p][:-1])
-                        entries = vol.list_dir(parent)
-                    finally:
-                        if was_running:
-                            session.sdhi.inserted = True
-            except (KeyError, FatError) as exc:
+                query = parse_qs(parsed.query)
+                target_path = query["path"][0]
+                recursive = query.get("recursive", ["0"])[0] in ("1", "true", "yes")
+            except KeyError as exc:
                 self._send(HTTPStatus.BAD_REQUEST, "application/json",
                            json.dumps({"error": str(exc)}, ensure_ascii=False).encode("utf-8"))
                 return
-            self._send(HTTPStatus.OK, "application/json",
-                       json.dumps({"ok": True, "entries": entries}, ensure_ascii=False).encode("utf-8"))
+            if path == "/api/sd/file":
+                self._mutate_sd(target_path, lambda vol: vol.delete_file(target_path))
+            else:
+                self._mutate_sd(target_path, lambda vol: vol.delete_dir(target_path, recursive=recursive))
 
     return Handler
 

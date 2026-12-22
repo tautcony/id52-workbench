@@ -1,16 +1,17 @@
-"""Unit and RxCpu execution tests for the ID-52E SD Card File Manager (sd_files)."""
+"""Unit and RxCpu execution tests for the ID-52E SD Card File Manager (SD_FILES.APP)."""
 
 from __future__ import annotations
 
 import unittest
-from struct import pack, unpack_from
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from tools._id52 import dat
+from tools._id52.rxdis import RxDisassembler
 from tools.analysis.paths import FIXTURES
 from tools.apps import app_hub as hub
-from tools.apps import sd_files
+from tools.apps import sd_files, sd_loader
+from tools.apps.sd_loader import format as app_fmt
 
 
 def _read_cstr(mem: MemoryBus, addr: int, limit: int = 256) -> str:
@@ -30,7 +31,7 @@ def _write_cstr(mem: MemoryBus, addr: int, text: str) -> None:
 
 
 class SdFilesHarness:
-    """Minimal RxCpu test harness for calling sd_files subroutines with mocked GRP_FS & LCD."""
+    """RxCpu test harness running SD_FILES.APP from SRAM @ APP_LOAD_BASE via HostApiTable."""
 
     def __init__(self, version: int = 127) -> None:
         root = FIXTURES / str(version)
@@ -38,22 +39,37 @@ class SdFilesHarness:
         self.ctx = hub.BundleContext(bytearray(stock_c1), bytearray((root / "component4.bin").read_bytes()))
         rx = bytearray(dat.word_swap(stock_c1))
         data_va = hub.BASE + hub.DATA_POOL_START
-        data_blob, self.sym = sd_files._build_data_blob(data_va)
-        self.ram_base = hub.RAM_STATE_START
-        self.info = sd_files.install(
+        data_blob, self.loader_sym = sd_loader._build_data_blob(data_va)
+        self.loader_ram = hub.RAM_STATE_START
+        self.loader_info = sd_loader.install(
             rx,
             code_off=hub.CODE_POOL_START,
             data_va=data_va,
-            sym=self.sym,
-            ram_base=self.ram_base,
+            sym=self.loader_sym,
+            ram_base=self.loader_ram,
             profile=self.ctx.profile,
         )
         patched_c1 = bytearray(dat.word_swap(rx))
         patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + len(data_blob)] = data_blob
-        # Patch trigger_sid=274, trigger_idx=1 for key_hook testing
-        patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + 4] = pack(">HH", 274, 1)
+        api_off = hub.DATA_POOL_START + self.loader_sym["host_api_rel"]
+        sd_loader.populate_host_api_table(patched_c1, api_off, self.ctx.profile, self.loader_info)
+
+        self.app_bytes, self.meta = sd_files.build_sd_files_app_with_info()
+        self.hdr, self.payload, _ = app_fmt.unpack_sd_app(self.app_bytes)
+        self.host_api = self.loader_sym["host_api"]
+        self.bss_base = self.meta["bss_base"]
+        self.cur_path = self.bss_base + sd_files.OFF_CUR_PATH
+        self.tmp_path = self.bss_base + sd_files.OFF_TMP_PATH
+        self.entry_table = self.bss_base + sd_files.OFF_ENTRY_TABLE
+        self.line_buf = self.bss_base + sd_files.OFF_LINE_BUF
 
         self.mem = MemoryBus(bytes(patched_c1), b"")
+        for i, b in enumerate(self.payload):
+            self.mem.write_u8(app_fmt.APP_LOAD_BASE + i, b)
+        for i in range(self.hdr.bss_size):
+            self.mem.write_u8(self.bss_base + i, 0)
+        self.mem.write_u32(self.bss_base + sd_files.OFF_S_API, self.host_api)
+
         self.p = self.ctx.profile
         self.drawn: list[tuple[str, int, int, int]] = []
         self.fs_calls: list[tuple[str, tuple]] = []
@@ -73,15 +89,15 @@ class SdFilesHarness:
         cpu.pc = self.mem.read_u32(cpu.r[0])
         cpu.r[0] += 4
 
-    def call(
+    def call_va(
         self,
-        fn_key: str,
+        pc_va: int,
         *,
         r1: int = 0,
         r2: int = 0,
         r3: int = 0,
         r4: int = 0,
-        max_steps: int = 200_000,
+        max_steps: int = 250_000,
     ) -> RxCpu:
         self.mem.write_u8(self.p.ram_sd_state, self.sd_mounted)
         cpu = RxCpu(self.mem)
@@ -90,10 +106,11 @@ class SdFilesHarness:
         cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[4] = r1, r2, r3, r4
         cpu.r[0] -= 4
         self.mem.write_u32(cpu.r[0], ret_addr)
-        cpu.pc = hub.BASE + self.info[fn_key]
+        cpu.pc = pc_va
 
         p = self.p
-        text_va = hub.BASE + self.info["text_pc"]
+        text_va = hub.BASE + self.loader_info["text_pc"]
+        fill_va = hub.BASE + self.loader_info["fill_pc"]
         blit_va = hub.BASE + p.fn_11023d
         bl_va = hub.BASE + p.ss_backlight
         wake_va = hub.BASE + p.fn_89b03
@@ -116,7 +133,7 @@ class SdFilesHarness:
                 self.drawn.append((_read_cstr(self.mem, cpu.r[1]), cpu.r[2], cpu.r[3], cpu.r[4]))
                 self._ret(cpu)
                 continue
-            if pc in (blit_va, bl_va, wake_va):
+            if pc in (fill_va, blit_va, bl_va, wake_va):
                 self._ret(cpu)
                 continue
             if pc == opendir_va:
@@ -209,34 +226,37 @@ class SdFilesHarness:
                 self._ret(cpu)
                 continue
             cpu.step()
-        raise AssertionError(f"{fn_key} did not return within {max_steps} steps (pc={cpu.pc:#x})")
+        raise AssertionError(f"call {pc_va:#x} did not return within {max_steps} steps (pc={cpu.pc:#x})")
+
+    def call(self, fn_key: str, **kwargs) -> RxCpu:
+        return self.call_va(app_fmt.APP_LOAD_BASE + self.meta[fn_key], **kwargs)
+
+    def on_enter(self) -> RxCpu:
+        return self.call_va(app_fmt.APP_LOAD_BASE + self.hdr.off_on_enter, r1=self.host_api)
+
+    def on_key(self, *, row0: int = 0, row1: int = 0, row2: int = 0) -> int:
+        cpu = self.call_va(app_fmt.APP_LOAD_BASE + self.hdr.off_on_key, r1=row0, r2=row1, r3=row2)
+        return cpu.r[1]
+
+    def on_render(self) -> RxCpu:
+        return self.call_va(app_fmt.APP_LOAD_BASE + self.hdr.off_on_render, r1=self.host_api)
 
 
 class SdFilesTests(unittest.TestCase):
-    def test_multi_version_build_and_menu_trigger_patch(self):
-        for version in (122, 123, 125, 126, 127):
-            root = FIXTURES / str(version)
-            stock_c1 = (root / "component1.bin").read_bytes()
-            stock_c4 = (root / "component4.bin").read_bytes()
-            for mods, expected_idx in (
-                (["sd_files"], 0),
-                (["sd_dump", "sd_files"], 1),
-            ):
-                with self.subTest(version=version, mods=mods):
-                    c1 = bytearray(stock_c1)
-                    c4 = bytearray(stock_c4)
-                    ctx = hub.BundleContext(c1, c4)
-                    for fn in hub.resolve_modules(mods):
-                        fn(ctx)
-                    ctx.write_app_table()
-                    self.assertIsNotNone(ctx.sd_files_sid_patch_off)
-                    assert ctx.sd_files_sid_patch_off is not None
-                    sid, idx = unpack_from(">HH", c1, ctx.sd_files_sid_patch_off)
-                    self.assertEqual(sid, ctx.profile.scr_count)
-                    self.assertEqual(idx, expected_idx)
-                    desc = next(d for d in ctx.descriptors if d.slug == "sd_files")
-                    self.assertEqual(desc.nor_res_size, 0)
-                    self.assertEqual(desc.ram_state_size, sd_files.SF_STATE_SIZE)
+    def test_pack_and_disassembly_zero_unknown(self):
+        h = SdFilesHarness()
+        self.assertEqual(h.hdr.title, "SD_FILES")
+        self.assertLessEqual(h.hdr.code_size + h.hdr.bss_size, app_fmt.APP_ARENA_SIZE)
+        dis = RxDisassembler(h.mem)
+        pc = app_fmt.APP_LOAD_BASE
+        end = app_fmt.APP_LOAD_BASE + h.meta["code_len"]
+        unknown = []
+        while pc < end:
+            txt, length = dis.disasm(pc)
+            if "???" in txt or txt.startswith(".byte"):
+                unknown.append((hex(pc), txt))
+            pc += length
+        self.assertEqual(unknown, [])
 
     def test_fmt_size_r8(self):
         h = SdFilesHarness()
@@ -251,42 +271,42 @@ class SdFilesTests(unittest.TestCase):
         ]
         for size, expected in cases:
             with self.subTest(size=size):
-                h.mem.write_u8(sd_files.LINE_BUF + 8, 0)
-                h.call("size_r8_pc", r1=sd_files.LINE_BUF, r2=size)
-                self.assertEqual(_read_cstr(h.mem, sd_files.LINE_BUF), expected)
+                h.mem.write_u8(h.line_buf + 8, 0)
+                h.call("size_r8_pc", r1=h.line_buf, r2=size)
+                self.assertEqual(_read_cstr(h.mem, h.line_buf), expected)
 
     def test_path_navigation_helpers(self):
         h = SdFilesHarness()
         # build_selected_path from root "C:\"
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\")
-        h.mem.write_u16(h.ram_base + 10, 0)  # S_SEL = 0
-        _write_cstr(h.mem, sd_files.ENTRY_TABLE + 8, "ID-52")
+        _write_cstr(h.mem, h.cur_path, "C:\\")
+        h.mem.write_u16(h.bss_base + sd_files.OFF_S_SEL, 0)
+        _write_cstr(h.mem, h.entry_table + 8, "ID-52")
         h.call("build_path_pc")
-        self.assertEqual(_read_cstr(h.mem, sd_files.TMP_PATH), "C:\\ID-52")
+        self.assertEqual(_read_cstr(h.mem, h.tmp_path), "C:\\ID-52")
 
         # build_selected_path from subdir "C:\ID-52"
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\ID-52")
-        _write_cstr(h.mem, sd_files.ENTRY_TABLE + 8, "Dump")
+        _write_cstr(h.mem, h.cur_path, "C:\\ID-52")
+        _write_cstr(h.mem, h.entry_table + 8, "Dump")
         h.call("build_path_pc")
-        self.assertEqual(_read_cstr(h.mem, sd_files.TMP_PATH), "C:\\ID-52\\Dump")
+        self.assertEqual(_read_cstr(h.mem, h.tmp_path), "C:\\ID-52\\Dump")
 
         # go_parent_dir: C:\ID-52\Dump -> C:\ID-52 -> C:\ -> unchanged (0)
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\ID-52\\Dump")
+        _write_cstr(h.mem, h.cur_path, "C:\\ID-52\\Dump")
         cpu = h.call("parent_pc")
         self.assertEqual(cpu.r[1], 1)
-        self.assertEqual(_read_cstr(h.mem, sd_files.CUR_PATH), "C:\\ID-52")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\ID-52")
 
         cpu = h.call("parent_pc")
         self.assertEqual(cpu.r[1], 1)
-        self.assertEqual(_read_cstr(h.mem, sd_files.CUR_PATH), "C:\\")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\")
 
         cpu = h.call("parent_pc")
         self.assertEqual(cpu.r[1], 0)
-        self.assertEqual(_read_cstr(h.mem, sd_files.CUR_PATH), "C:\\")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\")
 
     def test_load_dir_lfn_skip_dots_and_partition_dirs_first(self):
         h = SdFilesHarness()
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\")
+        _write_cstr(h.mem, h.cur_path, "C:\\")
         h.dirents = [
             (2, ".", 0),
             (2, "..", 0),
@@ -299,13 +319,13 @@ class SdFilesTests(unittest.TestCase):
         ]
         h.call("load_dir_pc")
 
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_BROWSE)
-        self.assertEqual(h.mem.read_u16(h.ram_base + 8), 4)   # S_COUNT
-        self.assertEqual(h.mem.read_u16(h.ram_base + 40), 2)  # S_DIR_CNT
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_BROWSE)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_COUNT), 4)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DIR_CNT), 2)
 
         entries = []
         for i in range(4):
-            base = sd_files.ENTRY_TABLE + i * sd_files.ENTRY_STRIDE
+            base = h.entry_table + i * sd_files.ENTRY_STRIDE
             entries.append((
                 h.mem.read_u8(base),
                 _read_cstr(h.mem, base + 8),
@@ -318,31 +338,31 @@ class SdFilesTests(unittest.TestCase):
 
     def test_load_dir_no_sd_error(self):
         h = SdFilesHarness()
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\")
+        _write_cstr(h.mem, h.cur_path, "C:\\")
         h.sd_mounted = 0
         h.opendir_rc = 0xFFFFB902
         h.call("load_dir_pc")
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_ERR)
-        self.assertEqual(h.mem.read_u8(h.ram_base + 5), sd_files.ERR_NO_SD)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_ERR)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_ERR_KIND), sd_files.ERR_NO_SD)
 
     def test_load_view_and_render_hex_and_text(self):
         h = SdFilesHarness()
         sample = b"Hello ID-52!\r\nLine 2\x00\xFF\nThird line"
-        _write_cstr(h.mem, sd_files.TMP_PATH, "C:\\NOTES.TXT")
+        _write_cstr(h.mem, h.tmp_path, "C:\\NOTES.TXT")
         h.files["C:\\NOTES.TXT"] = sample
         # Populate ENTRY[0] for header filename display
-        h.mem.write_u16(h.ram_base + 10, 0)  # S_SEL = 0
-        _write_cstr(h.mem, sd_files.ENTRY_TABLE + 8, "NOTES.TXT")
-        h.mem.write_u32(h.ram_base + 20, len(sample))  # S_VSIZE
-        h.mem.write_u32(h.ram_base + 16, 0)            # S_VOFF
+        h.mem.write_u16(h.bss_base + sd_files.OFF_S_SEL, 0)
+        _write_cstr(h.mem, h.entry_table + 8, "NOTES.TXT")
+        h.mem.write_u32(h.bss_base + sd_files.OFF_S_VSIZE, len(sample))
+        h.mem.write_u32(h.bss_base + sd_files.OFF_S_VOFF, 0)
 
         # 1. HEX mode
-        h.mem.write_u8(h.ram_base + 4, sd_files.VMODE_HEX)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_VMODE, sd_files.VMODE_HEX)
         h.call("load_view_pc")
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_VIEW)
-        self.assertEqual(h.mem.read_u16(h.ram_base + 14), len(sample))
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_VIEW)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_VLEN), len(sample))
         h.drawn.clear()
-        h.call("render_pc")
+        h.on_render()
         lines = [txt for txt, _, _, _ in h.drawn]
         self.assertEqual(lines[0], "[HEX] NOTES.TXT")
         self.assertEqual(lines[1], f"OFF 00000000  SIZE {len(sample)} B")
@@ -350,41 +370,41 @@ class SdFilesTests(unittest.TestCase):
         self.assertEqual(lines[3], "0008: 2D 35 32 21 0D 0A 4C 69 -52!..Li")
 
         # 2. TEXT mode
-        h.mem.write_u8(h.ram_base + 4, sd_files.VMODE_TXT)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_VMODE, sd_files.VMODE_TXT)
         h.call("load_view_pc")
         h.drawn.clear()
-        h.call("render_pc")
+        h.on_render()
         lines = [txt for txt, _, _, _ in h.drawn]
         self.assertEqual(lines[0], "[TXT] NOTES.TXT")
         self.assertEqual(lines[2], "Hello ID-52!")
         self.assertEqual(lines[3], "Line 2..")
         self.assertEqual(lines[4], "Third line")
-        self.assertEqual(h.mem.read_u16(h.ram_base + 42), len(sample))  # S_VNEXT
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_VNEXT), len(sample))
 
     def test_do_delete_file_and_dir(self):
         h = SdFilesHarness()
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\ID-52")
-        h.mem.write_u16(h.ram_base + 10, 0)
+        _write_cstr(h.mem, h.cur_path, "C:\\ID-52")
+        h.mem.write_u16(h.bss_base + sd_files.OFF_S_SEL, 0)
 
         # Delete regular file -> unlink
-        h.mem.write_u8(sd_files.ENTRY_TABLE, 0)
-        _write_cstr(h.mem, sd_files.ENTRY_TABLE + 8, "OLD.BIN")
+        h.mem.write_u8(h.entry_table, 0)
+        _write_cstr(h.mem, h.entry_table + 8, "OLD.BIN")
         h.call("del_pc")
         self.assertEqual(h.fs_calls[-1], ("unlink", ("C:\\ID-52\\OLD.BIN",)))
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_LOAD_DIR)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_DIR)
 
         # Delete directory -> rmdir (error case)
-        h.mem.write_u8(sd_files.ENTRY_TABLE, 1)
-        _write_cstr(h.mem, sd_files.ENTRY_TABLE + 8, "NONEMPTY")
+        h.mem.write_u8(h.entry_table, 1)
+        _write_cstr(h.mem, h.entry_table + 8, "NONEMPTY")
         h.rmdir_rc = 0xFFFFB905
         h.call("del_pc")
         self.assertEqual(h.fs_calls[-1], ("rmdir", ("C:\\ID-52\\NONEMPTY",)))
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_ERR)
-        self.assertEqual(h.mem.read_u8(h.ram_base + 5), sd_files.ERR_DELETE)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_ERR)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_ERR_KIND), sd_files.ERR_DELETE)
 
     def test_render_browser_del_confirm_and_error(self):
         h = SdFilesHarness()
-        _write_cstr(h.mem, sd_files.CUR_PATH, "C:\\ID-52")
+        _write_cstr(h.mem, h.cur_path, "C:\\ID-52")
         h.dirents = [
             (2, "Dump", 0),
             (1, "README.TXT", 512),
@@ -393,132 +413,86 @@ class SdFilesTests(unittest.TestCase):
 
         # ST_BROWSE render
         h.drawn.clear()
-        h.call("render_pc")
+        h.on_render()
         self.assertEqual(h.drawn[0][0], "SD: C:\\ID-52")
         self.assertEqual(h.drawn[1][0], "2 ITEMS   SEL 1/2")
         self.assertEqual(h.drawn[2], ("> Dump                           <DIR>", 36, sd_files.COL_YELLOW, sd_files.COL_SEL_BG))
         self.assertEqual(h.drawn[3], ("  README.TXT                     512 B", 55, sd_files.COL_WHITE, sd_files.COL_BG))
 
         # ST_DEL_CONFIRM render on selected dir
-        h.mem.write_u8(h.ram_base + 0, sd_files.ST_DEL_CONFIRM)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_DEL_CONFIRM)
         h.drawn.clear()
-        h.call("render_pc")
+        h.on_render()
         self.assertEqual(h.drawn[0][0], "DELETE DIRECTORY?")
         self.assertEqual(h.drawn[1][0], "Dump")
         self.assertEqual(h.drawn[3][0], "NOTE: DIRECTORY MUST BE EMPTY")
 
         # ST_ERR render
-        h.mem.write_u8(h.ram_base + 0, sd_files.ST_ERR)
-        h.mem.write_u8(h.ram_base + 5, sd_files.ERR_NO_SD)
-        h.mem.write_u32(h.ram_base + 32, 0xFFFFB902)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_ERR)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_ERR_KIND, sd_files.ERR_NO_SD)
+        h.mem.write_u32(h.bss_base + sd_files.OFF_S_RC, 0xFFFFB902)
         h.sd_mounted = 0
         h.drawn.clear()
-        h.call("render_pc")
+        h.on_render()
         self.assertEqual(h.drawn[1][0], "ERR: NO SD CARD DETECTED")
         self.assertEqual(h.drawn[2][0], "RC=FFFFB902  SD=00")
 
-    def test_key_hook_navigation_viewer_delete_and_exit(self):
+    def test_on_key_navigation_viewer_delete_and_exit(self):
         h = SdFilesHarness()
-        key_scan_base = h.p.g2048_key_ram + (0x4BE1F - 0x4BD67)
-        key_prev_base = h.p.g2048_key_ram + (0x4BD73 - 0x4BD67)
-        chain_exit = hub.BASE + h.p.g2048_key_hook + 6
-
-        def press(row0: int = 0, row1: int = 0, row2: int = 0) -> str:
-            """Invoke key_hook with given key matrix bits; return 'swallowed' or 'chained'."""
-            h.mem.write_u8(key_scan_base + 0, row0)
-            h.mem.write_u8(key_scan_base + 1, row1)
-            h.mem.write_u8(key_scan_base + 2, row2)
-            h.mem.write_u8(key_scan_base + 3, 0)
-            cpu = RxCpu(h.mem)
-            ret_addr = 0xFFE00004
-            cpu.r[0] = 0x7F000
-            # key_hook ends with popm(R6, R10) + rts when swallowing, so push 5 dummy regs + ret_addr
-            cpu.r[0] -= 4
-            h.mem.write_u32(cpu.r[0], ret_addr)
-            cpu.r[0] -= 20
-            cpu.pc = hub.BASE + h.info["key_hook_pc"]
-            bl_va = hub.BASE + h.p.ss_backlight
-            wake_va = hub.BASE + h.p.fn_89b03
-            for _ in range(5000):
-                if cpu.pc == ret_addr:
-                    return "swallowed"
-                if cpu.pc == chain_exit:
-                    return "chained"
-                if cpu.pc in (bl_va, wake_va):
-                    cpu.pc = h.mem.read_u32(cpu.r[0])
-                    cpu.r[0] += 4
-                    continue
-                cpu.step()
-            raise AssertionError(f"key_hook did not finish (pc={cpu.pc:#x})")
-
-        # 1. Trigger from App Hub screen (sid=274, menu_idx=1, ENT rising)
-        h.mem.write_u16(h.p.ram_screen, 274)
-        h.mem.write_u16(h.p.ram_menu_idx, 1)
-        h.mem.write_u32(key_prev_base, 0)
-        self.assertEqual(press(row1=1 << 1), "swallowed")  # ENT
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_LOAD_DIR)
-        self.assertEqual(_read_cstr(h.mem, sd_files.CUR_PATH), "C:\\")
-
-        # Release keys and load directory with 1 dir + 1 file (200 bytes)
-        press()
         h.dirents = [(2, "ID-52", 0), (1, "DATA.BIN", 200)]
-        h.call("load_dir_pc")
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_BROWSE)
-        self.assertEqual(h.mem.read_u16(h.ram_base + 10), 0)
+        h.files["C:\\DATA.BIN"] = bytes(range(200))
+
+        # 1. on_enter sets ST_LOAD_DIR + "C:\"
+        h.on_enter()
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_DIR)
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\")
+
+        # First on_render executes load_dir -> ST_BROWSE
+        h.on_render()
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_BROWSE)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 0)
 
         # 2. [DOWN] moves selection to DATA.BIN (index 1)
-        press(row1=1 << 0)
-        press()
-        self.assertEqual(h.mem.read_u16(h.ram_base + 10), 1)
+        self.assertEqual(h.on_key(row1=1 << 0), 1)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 1)
 
         # 3. [ENT] opens DATA.BIN in viewer
-        press(row1=1 << 1)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_LOAD_VIEW)
-        self.assertEqual(_read_cstr(h.mem, sd_files.TMP_PATH), "C:\\DATA.BIN")
-        self.assertEqual(h.mem.read_u32(h.ram_base + 20), 200)
+        self.assertEqual(h.on_key(row1=1 << 1), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_VIEW)
+        self.assertEqual(_read_cstr(h.mem, h.tmp_path), "C:\\DATA.BIN")
+        self.assertEqual(h.mem.read_u32(h.bss_base + sd_files.OFF_S_VSIZE), 200)
 
-        # Simulate load_view completing -> ST_VIEW
-        h.files["C:\\DATA.BIN"] = bytes(range(200))
-        h.call("load_view_pc")
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_VIEW)
+        h.on_render()
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_VIEW)
 
         # 4. [DOWN] in HEX mode advances offset by 88 bytes
-        press(row1=1 << 0)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_LOAD_VIEW)
-        self.assertEqual(h.mem.read_u32(h.ram_base + 16), 88)
-        h.call("load_view_pc")
+        self.assertEqual(h.on_key(row1=1 << 0), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_VIEW)
+        self.assertEqual(h.mem.read_u32(h.bss_base + sd_files.OFF_S_VOFF), 88)
+        h.on_render()
 
         # 5. [MENU] toggles HEX -> TEXT mode
-        press(row0=1 << 2)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 4), sd_files.VMODE_TXT)
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_LOAD_VIEW)
-        h.call("load_view_pc")
+        self.assertEqual(h.on_key(row0=1 << 2), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_VMODE), sd_files.VMODE_TXT)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_VIEW)
+        h.on_render()
 
         # 6. [VFO] exits viewer back to browser
-        press(row2=1 << 2)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_BROWSE)
+        self.assertEqual(h.on_key(row2=1 << 2), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_BROWSE)
 
         # 7. [MENU] opens delete confirm, [VFO] cancels, [MENU]+[ENT] triggers ST_DO_DELETE
-        press(row0=1 << 2)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_DEL_CONFIRM)
-        press(row2=1 << 2)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_BROWSE)
-        press(row0=1 << 2)
-        press()
-        press(row1=1 << 1)
-        press()
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_DO_DELETE)
+        self.assertEqual(h.on_key(row0=1 << 2), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_DEL_CONFIRM)
+        self.assertEqual(h.on_key(row2=1 << 2), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_BROWSE)
+        self.assertEqual(h.on_key(row0=1 << 2), 1)
+        self.assertEqual(h.on_key(row1=1 << 1), 1)
+        self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_DO_DELETE)
 
-        # 8. Return to browse and [VFO] exits to ST_IDLE
-        h.mem.write_u8(h.ram_base + 0, sd_files.ST_BROWSE)
-        press(row2=1 << 2)
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_files.ST_IDLE)
+        # 8. Return to browse at root "C:\" and [VFO] returns 2 (exit to SD App Loader)
+        h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_BROWSE)
+        self.assertEqual(h.on_key(row2=1 << 2), 2)
 
 
 if __name__ == "__main__":

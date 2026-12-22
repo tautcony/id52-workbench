@@ -57,30 +57,10 @@ class SdLoaderHarness:
         patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + len(data_blob)] = data_blob
         # Patch trigger_sid=274, trigger_idx=2 for key_hook testing
         patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + 4] = pack(">HH", 274, 2)
-        # Populate HostApiTable v1
+        # Populate HostApiTable v1 (all 36 slots)
         p = self.ctx.profile
         api_off = hub.DATA_POOL_START + self.sym["host_api_rel"]
-        pack_into(
-            ">16I",
-            patched_c1,
-            api_off,
-            app_fmt.APP_ABI_VERSION,
-            app_fmt.APP_LOAD_BASE,
-            app_fmt.APP_ARENA_SIZE,
-            p.theme_ram,
-            hub.BASE + p.fn_11023d,
-            hub.BASE + p.fn_111cb9,
-            hub.BASE + p.fn_89b03,
-            hub.BASE + p.ss_backlight,
-            hub.BASE + self.info["text_pc"],
-            hub.BASE + self.info["fill_pc"],
-            hub.BASE + self.info["blit_pc"],
-            hub.BASE + p.fn_fs_open,
-            hub.BASE + p.fn_fs_read,
-            hub.BASE + p.fn_fs_write,
-            hub.BASE + p.fn_fs_lseek,
-            hub.BASE + p.fn_fs_close,
-        )
+        sd_loader.populate_host_api_table(patched_c1, api_off, p, self.info)
 
         self.patched_c1 = bytes(patched_c1)
         self.mem = MemoryBus(self.patched_c1, b"")
@@ -333,7 +313,7 @@ class SdLoaderTests(unittest.TestCase):
             stock_c4 = (root / "component4.bin").read_bytes()
             for mods, expected_idx in (
                 (["sd_loader"], 0),
-                (["sd_dump", "sd_files", "sd_loader"], 2),
+                (["screensaver", "sd_loader"], 0),
             ):
                 with self.subTest(version=version, mods=mods):
                     c1 = bytearray(stock_c1)
@@ -348,14 +328,18 @@ class SdLoaderTests(unittest.TestCase):
                     self.assertEqual(sid, ctx.profile.scr_count)
                     self.assertEqual(idx, expected_idx)
 
-                    # Verify HostApiTable v1 entries immediately after trigger_sid/idx
-                    api = unpack_from(">16I", c1, ctx.sd_loader_sid_patch_off + 4)
+                    # Verify HostApiTable v1 entries (36 slots) immediately after trigger_sid/idx
+                    api = unpack_from(f">{app_fmt.HOST_API_COUNT}I", c1, ctx.sd_loader_sid_patch_off + 4)
                     self.assertEqual(api[0], app_fmt.APP_ABI_VERSION)
                     self.assertEqual(api[1], app_fmt.APP_LOAD_BASE)
                     self.assertEqual(api[2], app_fmt.APP_ARENA_SIZE)
                     self.assertEqual(api[3], ctx.profile.theme_ram)
-                    for fn_va in api[4:]:
-                        self.assertGreaterEqual(fn_va, hub.BASE)
+                    self.assertEqual(api[app_fmt.API_SD_STATE_ADDR // 4], ctx.profile.ram_sd_state)
+                    self.assertEqual(api[app_fmt.API_LCD_BUF_ADDR // 4], sd_loader.LCD_BUF)
+                    for slot_idx in range(4, app_fmt.HOST_API_COUNT):
+                        if slot_idx in (app_fmt.API_SD_STATE_ADDR // 4, app_fmt.API_LCD_BUF_ADDR // 4):
+                            continue
+                        self.assertGreaterEqual(api[slot_idx], hub.BASE)
 
                     desc = next(d for d in ctx.descriptors if d.slug == "sd_loader")
                     self.assertEqual(desc.nor_res_size, 0)
@@ -543,10 +527,17 @@ class SdLoaderTests(unittest.TestCase):
         h.press()
         self.assertEqual(h.mem.read_u32(bss_va + demo_app.BSS_COUNTER), 0)
 
-        # 7. Emergency exit chord [MENU]+[VFO] exits app to ST_LOAD_DIR
+        # 6b. Cooperative request_tick sets S_TICK_REQ = 1
+        req_tick_va = h.mem.read_u32(h.sym["host_api"] + app_fmt.API_FN_REQUEST_TICK)
+        self.assertEqual(h.mem.read_u8(h.ram_base + 52), 0)
+        h.call_addr(req_tick_va)
+        self.assertEqual(h.mem.read_u8(h.ram_base + 52), 1)
+
+        # 7. Emergency exit chord [MENU]+[VFO] exits app to ST_LOAD_DIR and clears S_TICK_REQ
         h.press(row0=1 << 2, row2=1 << 2)
         h.press()
         self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_loader.ST_LOAD_DIR)
+        self.assertEqual(h.mem.read_u8(h.ram_base + 52), 0)
 
         # 8. Re-launch HELLO.APP and test normal [VFO] exit -> ST_LOAD_DIR -> ST_BROWSE -> ST_IDLE
         h.call("load_app_pc")

@@ -23,6 +23,7 @@ class DirEntry:
     size: int
     cluster: int
     offset: int  # byte offset of short 32-byte entry in image
+    lfn_offsets: tuple[int, ...] = ()
 
 
 def _decode_short_name(raw: bytes) -> str:
@@ -43,7 +44,10 @@ def _encode_short_name(name: str) -> bytes:
         stem, ext = clean, ""
     if not stem or len(stem) > 8 or len(ext) > 3:
         raise FatError(f"当前仅支持 8.3 短文件名: {name!r}")
-    return stem.encode("ascii").ljust(8, b" ") + ext.encode("ascii").ljust(3, b" ")
+    try:
+        return stem.encode("ascii").ljust(8, b" ") + ext.encode("ascii").ljust(3, b" ")
+    except UnicodeEncodeError as exc:
+        raise FatError(f"当前仅支持 ASCII 8.3 短文件名: {name!r}") from exc
 
 
 def _lfn_chars(entry: bytes) -> str:
@@ -172,6 +176,7 @@ class FatVolume:
     def _read_dir(self, cluster: int) -> list[DirEntry]:
         entries: list[DirEntry] = []
         lfn_parts: list[str] = []
+        lfn_offsets: list[int] = []
         for base, length in self._dir_offsets(cluster):
             for rel in range(0, length, 32):
                 off = base + rel
@@ -181,16 +186,21 @@ class FatVolume:
                     return entries
                 if first == 0xE5:
                     lfn_parts.clear()
+                    lfn_offsets.clear()
                     continue
                 attr = raw[11]
                 if attr == ATTR_LFN:
                     lfn_parts.append(_lfn_chars(raw))
+                    lfn_offsets.append(off)
                     continue
                 if attr & ATTR_VOLUME_ID:
                     lfn_parts.clear()
+                    lfn_offsets.clear()
                     continue
                 name = "".join(reversed(lfn_parts)) if lfn_parts else _decode_short_name(raw[:11])
+                entry_lfn_offsets = tuple(lfn_offsets)
                 lfn_parts.clear()
+                lfn_offsets.clear()
                 if name in (".", ".."):
                     continue
                 hi = struct.unpack_from("<H", raw, 20)[0] if self.fs_type == "FAT32" else 0
@@ -202,6 +212,7 @@ class FatVolume:
                         size=0 if (attr & ATTR_DIR) else size,
                         cluster=(hi << 16) | lo,
                         offset=off,
+                        lfn_offsets=entry_lfn_offsets,
                     )
                 )
         return entries
@@ -278,21 +289,17 @@ class FatVolume:
         for c in self._cluster_chain(start):
             self._set_fat(c, 0)
 
-    def delete_file(self, path: str) -> None:
-        _, entry = self._resolve(path)
-        if entry is None or entry.is_dir:
-            raise FatError(f"只能删除文件: {path}")
-        self._free_chain(entry.cluster)
+    def _clear_entry_slots(self, entry: DirEntry) -> None:
+        for lfn_off in entry.lfn_offsets:
+            self.image[lfn_off] = 0xE5
         self.image[entry.offset] = 0xE5
 
-    def write_file(self, path: str, data: bytes) -> None:
+    def _resolve_parent(self, path: str) -> tuple[int, str]:
         parts = [p for p in path.split("/") if p]
         if not parts:
-            raise FatError("无效文件路径")
+            raise FatError("无效路径")
         parent_path = "/" + "/".join(parts[:-1])
-        filename = parts[-1]
-        short_name = _encode_short_name(filename)
-
+        name = parts[-1]
         if len(parts) == 1:
             dir_cluster = 0 if self.fs_type == "FAT16" else self.root_cluster
         else:
@@ -300,6 +307,99 @@ class FatVolume:
             if parent is None or not parent.is_dir:
                 raise FatError(f"父目录不存在: {parent_path}")
             dir_cluster = parent.cluster
+        return dir_cluster, name
+
+    def _write_dir_entry(self, slot_off: int, short_name: bytes, attr: int, cluster: int, size: int) -> None:
+        entry = bytearray(32)
+        entry[0:11] = short_name
+        entry[11] = attr
+        if self.fs_type == "FAT32":
+            struct.pack_into("<H", entry, 20, cluster >> 16)
+        struct.pack_into("<HI", entry, 26, cluster & 0xFFFF, size)
+        self.image[slot_off : slot_off + 32] = entry
+
+    def delete_file(self, path: str) -> None:
+        _, entry = self._resolve(path)
+        if entry is None or entry.is_dir:
+            raise FatError(f"只能删除文件: {path}")
+        self._free_chain(entry.cluster)
+        self._clear_entry_slots(entry)
+
+    def _delete_dir_recursive(self, entry: DirEntry, visited: set[int]) -> None:
+        if entry.cluster >= 2:
+            if entry.cluster in visited:
+                raise FatError(f"检测到目录环: {entry.name}")
+            visited.add(entry.cluster)
+            for child in self._read_dir(entry.cluster):
+                if child.is_dir:
+                    self._delete_dir_recursive(child, visited)
+                else:
+                    self._free_chain(child.cluster)
+                    self._clear_entry_slots(child)
+            self._free_chain(entry.cluster)
+        self._clear_entry_slots(entry)
+
+    def delete_dir(self, path: str, *, recursive: bool = False) -> None:
+        _, entry = self._resolve(path)
+        if entry is None:
+            raise FatError("不能删除根目录")
+        if not entry.is_dir:
+            raise FatError(f"不是目录: {path}")
+        children = self._read_dir(entry.cluster)
+        if children and not recursive:
+            raise FatError(f"目录非空: {entry.name}")
+        if recursive:
+            self._delete_dir_recursive(entry, set())
+        else:
+            self._free_chain(entry.cluster)
+            self._clear_entry_slots(entry)
+
+    def mkdir(self, path: str) -> None:
+        dir_cluster, dirname = self._resolve_parent(path)
+        short_name = _encode_short_name(dirname)
+        decoded_name = _decode_short_name(short_name)
+        existing = next(
+            (e for e in self._read_dir(dir_cluster) if e.name.lower() in (dirname.lower(), decoded_name.lower())),
+            None,
+        )
+        if existing is not None:
+            raise FatError(f"同名文件或目录已存在: {dirname}")
+        slot_off = self._find_free_dir_slot(dir_cluster)
+        new_cluster = self._alloc_clusters(1)[0]
+        csize = self.spc * SECTOR
+        cluster_off = self._cluster_offset(new_cluster)
+        self.image[cluster_off : cluster_off + csize] = b"\x00" * csize
+        parent_ref = 0 if (dir_cluster == 0 or (self.fs_type == "FAT32" and dir_cluster == self.root_cluster)) else dir_cluster
+        self._write_dir_entry(cluster_off, b".          ", ATTR_DIR, new_cluster, 0)
+        self._write_dir_entry(cluster_off + 32, b"..         ", ATTR_DIR, parent_ref, 0)
+        self._write_dir_entry(slot_off, short_name, ATTR_DIR, new_cluster, 0)
+
+    def rename(self, path: str, new_name: str) -> str:
+        dir_cluster, entry = self._resolve(path)
+        if entry is None:
+            raise FatError("不能重命名根目录")
+        short_name = _encode_short_name(new_name)
+        decoded_name = _decode_short_name(short_name)
+        conflict = next(
+            (
+                e
+                for e in self._read_dir(dir_cluster)
+                if e.offset != entry.offset and e.name.lower() in (new_name.strip().lower(), decoded_name.lower())
+            ),
+            None,
+        )
+        if conflict is not None:
+            raise FatError(f"目标名称已存在: {new_name}")
+        for lfn_off in entry.lfn_offsets:
+            self.image[lfn_off] = 0xE5
+        self.image[entry.offset : entry.offset + 11] = short_name
+        parts = [p for p in path.split("/") if p]
+        parts[-1] = decoded_name
+        return "/" + "/".join(parts)
+
+    def write_file(self, path: str, data: bytes) -> None:
+        dir_cluster, filename = self._resolve_parent(path)
+        short_name = _encode_short_name(filename)
 
         existing = next((e for e in self._read_dir(dir_cluster) if e.name.lower() == filename.lower()), None)
         if existing is not None:
@@ -319,13 +419,7 @@ class FatVolume:
             self.image[off : off + csize] = chunk.ljust(csize, b"\x00")
 
         first = chain[0] if chain else 0
-        entry = bytearray(32)
-        entry[0:11] = short_name
-        entry[11] = 0x20
-        if self.fs_type == "FAT32":
-            struct.pack_into("<H", entry, 20, first >> 16)
-        struct.pack_into("<HI", entry, 26, first & 0xFFFF, len(data))
-        self.image[slot_off : slot_off + 32] = entry
+        self._write_dir_entry(slot_off, short_name, 0x20, first, len(data))
 
     def _find_free_dir_slot(self, dir_cluster: int) -> int:
         for base, length in self._dir_offsets(dir_cluster):
