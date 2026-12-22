@@ -39,6 +39,8 @@ from tools.apps.sd_loader.format import (
     pack_sd_app,
 )
 
+APP_VER = 0x00010000    # v1.0.0
+
 # .bss layout relative to BSS_BASE
 BSS_API_PTR = 0x00      # u32: saved HostApiTable pointer
 BSS_COUNTER = 0x04      # u32: interactive counter
@@ -313,6 +315,7 @@ def build_hello_app() -> tuple[bytes, dict[str, int]]:
         rodata=bytes(rodata),
         bss_size=DEMO_BSS_SIZE,
         required_caps=CAP_CORE_UI,
+        app_ver=APP_VER,
     )
     meta = {
         **offs,

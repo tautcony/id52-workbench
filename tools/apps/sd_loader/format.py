@@ -5,7 +5,7 @@ Layout (Big-Endian):
     [0x50..]      code_size B payload (word-swapped RX71M code + optional unswapped rodata)
     [optional]    asset_size B trailing assets (verified via asset_crc32; read on demand via HostApiTable)
 
-CRC32 covers ``header[0x00:0x48] + payload`` using standard IEEE 802.3 CRC32 (zlib.crc32).
+CRC32 covers ``header[0x00:0x4C] + payload`` using standard IEEE 802.3 CRC32 (zlib.crc32).
 All offsets and field definitions are derived from ``tools.apps.sd_loader.abi_spec``.
 """
 
@@ -24,6 +24,7 @@ from tools.apps.sd_loader.abi_spec import (
     APP_FLAGS_KNOWN,
     APP_HEADER_SIZE,
     APP_MAGIC,
+    APP_VER_DEFAULT,
     CAP_CORE_UI,
     CAP_EEPROM,
     CAP_FS_READ,
@@ -61,6 +62,7 @@ from tools.apps.sd_loader.abi_spec import (
     HOST_CAPS_V1,
     MAX_OPEN_DIRS,
     MAX_OPEN_FILES,
+    format_app_ver,
     min_api_size_for_caps,
 )
 
@@ -126,8 +128,8 @@ class SdAppHeader:
     asset_size: int
     asset_crc32: int
     title: str
+    app_ver: int
     crc32: int
-    reserved: int = 0
 
 
 def _pad4(data: bytes) -> bytes:
@@ -135,11 +137,11 @@ def _pad4(data: bytes) -> bytes:
     return data if rem == 0 else data + b"\x00" * (4 - rem)
 
 
-def compute_app_crc32(header_prefix_72: bytes, payload: bytes) -> int:
-    """Compute IEEE 802.3 CRC32 over header[0..71] followed by stored payload bytes."""
-    if len(header_prefix_72) != APP_CRC_PREFIX_SIZE:
-        raise ValueError(f"Expected {APP_CRC_PREFIX_SIZE}-byte header prefix, got {len(header_prefix_72)}")
-    crc = zlib.crc32(header_prefix_72)
+def compute_app_crc32(header_prefix: bytes, payload: bytes) -> int:
+    """Compute IEEE 802.3 CRC32 over header[0x00:0x4C] followed by stored payload bytes."""
+    if len(header_prefix) != APP_CRC_PREFIX_SIZE:
+        raise ValueError(f"Expected {APP_CRC_PREFIX_SIZE}-byte header prefix, got {len(header_prefix)}")
+    crc = zlib.crc32(header_prefix)
     return zlib.crc32(payload, crc) & 0xFFFFFFFF
 
 
@@ -156,6 +158,7 @@ def pack_sd_app(
     assets: bytes = b"",
     required_caps: int = CAP_CORE_UI,
     min_api_size: int | None = None,
+    app_ver: int = APP_VER_DEFAULT,
 ) -> bytes:
     """Pack fetch-order RX71M code + optional unswapped rodata into a frozen ABI v1 .APP binary."""
     if not rx_code:
@@ -206,9 +209,10 @@ def pack_sd_app(
         asset_size,
         asset_crc32,
         title_bytes,
+        app_ver,
     )
     crc = compute_app_crc32(prefix, payload)
-    header = prefix + pack(">II", crc, 0)
+    header = prefix + pack(">I", crc)
     return header + payload + assets
 
 
@@ -242,8 +246,8 @@ def validate_app_for_host(
         asset_size,
         asset_crc32,
         _title_raw,
+        _app_ver,
         crc32,
-        _reserved,
     ) = unpack_from(HEADER_FMT, blob, 0)
 
     if magic != APP_MAGIC:
@@ -318,8 +322,8 @@ def unpack_sd_app(
         asset_size,
         asset_crc32,
         title_raw,
+        app_ver,
         crc32,
-        reserved,
     ) = unpack_from(HEADER_FMT, blob, 0)
 
     if magic == DEV_APP_MAGIC:
@@ -389,8 +393,8 @@ def unpack_sd_app(
         asset_size=asset_size,
         asset_crc32=asset_crc32,
         title=title,
+        app_ver=app_ver,
         crc32=crc32,
-        reserved=reserved,
     )
     return header, payload, assets
 
@@ -438,6 +442,7 @@ __all__ = [
     "APP_HEADER_SIZE",
     "APP_LOAD_BASE",
     "APP_MAGIC",
+    "APP_VER_DEFAULT",
     "CAP_CORE_UI",
     "CAP_EEPROM",
     "CAP_FS_READ",
@@ -477,6 +482,7 @@ __all__ = [
     "MAX_OPEN_FILES",
     "SdAppHeader",
     "compute_app_crc32",
+    "format_app_ver",
     "min_api_size_for_caps",
     "pack_sd_app",
     "unpack_sd_app",

@@ -509,6 +509,58 @@ class SdFilesTests(unittest.TestCase):
         self.assertEqual(h.mem.read_u8(h.loader_ram + sd_loader.OFF_S_ACTIVE_DIRS), 0)
         self.assertEqual(h.mem.read_u8(h.loader_ram + sd_loader.OFF_S_INFLIGHT), 0)
 
+    def test_dir_back_restores_cursor_and_scroll(self):
+        h = SdFilesHarness()
+        root_entries = [(2, f"DIR{i:02d}", 0) for i in range(16)]
+        sub_entries = [(2, f"SUB{i}", 0) for i in range(5)]
+        leaf_entries = [(1, "LEAF.TXT", 12)]
+
+        # 1. Enter root C:\ with 16 directories, scroll to DIR13 (sel=13, top=3)
+        h.dirents = root_entries
+        h.on_enter()
+        h.on_render()
+        for _ in range(13):
+            self.assertEqual(h.on_key(row1=1 << 0), 1)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 13)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 3)
+
+        # 2. Enter C:\DIR13 via [ENT]; cursor resets to (0, 0) and depth becomes 1
+        h.dirents = sub_entries
+        self.assertEqual(h.on_key(row1=1 << 1), 1)
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13")
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 1)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 0)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 0)
+        h.on_render()
+
+        # 3. Move to SUB2 (sel=2, top=0) and enter C:\DIR13\SUB2 via [RIGHT]
+        for _ in range(2):
+            self.assertEqual(h.on_key(row1=1 << 0), 1)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 2)
+        h.dirents = leaf_entries
+        self.assertEqual(h.on_key(row2=1 << 1), 1)
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13\\SUB2")
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 2)
+        h.on_render()
+
+        # 4. [LEFT] returns to C:\DIR13 and restores (sel=2, top=0)
+        h.dirents = sub_entries
+        self.assertEqual(h.on_key(row0=1 << 1), 1)
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13")
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 1)
+        h.on_render()
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 2)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 0)
+
+        # 5. [LEFT] returns to C:\ and restores scrolled (sel=13, top=3)
+        h.dirents = root_entries
+        self.assertEqual(h.on_key(row0=1 << 1), 1)
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\")
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 0)
+        h.on_render()
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 13)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

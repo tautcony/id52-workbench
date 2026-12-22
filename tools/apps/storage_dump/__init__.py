@@ -1449,6 +1449,7 @@ def build_sd_dump_app_with_info() -> tuple[bytes, dict[str, int]]:
             | CAP_EEPROM
             | CAP_SPI_FLASH
         ),
+        app_ver=APP_VER,
     )
     return blob, info
 
