@@ -130,7 +130,7 @@ class MemoryScopeTests(unittest.TestCase):
         p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
         gate_pc = ms.BASE + ms.FREQ + 0xB00
 
-        def run_gate(band, mode_byte, single_band, sq_b0, sq_b1):
+        def run_gate(band, mode_byte, single_band, sq_b0, sq_b1, bar=6):
             m.write_u8(p.settings_base + 7016 + band, mode_byte)
             m.write_u8(p.ram_single_band, single_band)
             m.write_u8(p.ram_rx_base + p.rx_sq_off, sq_b0)
@@ -140,7 +140,7 @@ class MemoryScopeTests(unittest.TestCase):
             m.write_u32(0x7EFF0 + 16, 5)
             self.cpu.r[11] = band
             self.cpu.r[12] = 300
-            self.cpu.r[13] = 6
+            self.cpu.r[13] = bar
             self.cpu.r[9] = 0
             self.cpu.pc = gate_pc
             self.assertEqual(self.cpu.run(50000), "breakpoint", hex(self.cpu.pc))
@@ -148,16 +148,18 @@ class MemoryScopeTests(unittest.TestCase):
             self.assertEqual(self.cpu.r[9], 5)
             return self.cpu.r[13], self.cpu.r[12]
 
-        # MR linear (0x10 -> mode 0) & grouped (0x00 -> mode 2): closed squelch zeroes bar and raw RSSI
-        self.assertEqual(run_gate(0, 0x10, 0, 0, 1), (0, 0))
-        self.assertEqual(run_gate(0, 0x10, 0, 1, 0), (6, 300))
-        self.assertEqual(run_gate(0, 0x00, 0, 0, 1), (0, 0))
-        self.assertEqual(run_gate(0, 0x00, 0, 1, 0), (6, 300))
-        # Single-band mode swaps rx_band (band ^ 1)
-        self.assertEqual(run_gate(0, 0x00, 1, 1, 0), (0, 0))
-        self.assertEqual(run_gate(0, 0x00, 1, 0, 1), (6, 300))
-        # VFO (0x20 -> mode 1) is not squelch-gated
-        self.assertEqual(run_gate(0, 0x20, 0, 0, 0), (6, 300))
+        for band in (0, 1):
+            for mode in (0x00, 0x10):
+                for swap in (0, 1):
+                    with self.subTest(band=band, mode=mode, swap=swap):
+                        sq = [0, 0]
+                        sq[band ^ swap] = 1
+                        self.assertEqual(run_gate(band, mode, swap, *sq, bar=0), (0, 300))
+                        sq.reverse()
+                        self.assertEqual(run_gate(band, mode, swap, *sq, bar=0), (0, 0))
+                        for bar in (1, 4, 8):
+                            self.assertEqual(run_gate(band, mode, swap, *sq, bar=bar), (bar, 300))
+        self.assertEqual(run_gate(0, 0x20, 0, 0, 0, bar=0), (0, 300))
 
     def test_dwell_mode(self):
         m = self.mem
@@ -367,77 +369,45 @@ class MemoryScopeTests(unittest.TestCase):
             self.assertEqual(self.cpu.run(50000), "breakpoint", hex(self.cpu.pc))
             self.assertEqual(self.cpu.pc, expected_pc)
 
-    def test_mr_squelch_and_tone_bypass(self):
-        m = self.mem
-        p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
-        rx = ms.dat.word_swap(self.rom)
-        sq_empty_fn = ms.fw_resolve._read_branch24_target(rx, p.scope_sq_empty_ch)
-        sq_tone_fn = ms.fw_resolve._read_branch24_target(rx, p.scope_sq_tone_bypass)
-        sq_mode_fn = ms.fw_resolve._read_branch24_target(rx, p.scope_sq_mode_chk)
+    def test_receive_and_recording_code_is_stock(self):
+        stock = (FIXTURES / "127/component1.bin").read_bytes()
+        for start, end in ((0xFAAD9, 0xFB034), (0xFC84C, 0xFC884), (0xFE08C, 0xFE214),
+                           (0x1009F8, 0x100CDC), (0x101702, 0x10182A), (0x16FD6A, 0x16FDE8)):
+            with self.subTest(start=hex(start)):
+                self.assertEqual(self.rom[start:end], stock[start:end])
 
-        latch = ms.fw_resolve._read_branch24_target(rx, p.scope_rx_latch)
+    def test_qso_snapshot_uses_foreground_mode(self):
+        m = self.mem
         for band in (0, 1):
-            state = p.ram_rx_base + band * 0x30
-            flags = p.settings_base + 7012 + band
-            m.write_u8(p.settings_base + 7010, 0x80)
-            m.write_u8(flags, 5)
-            m.write_u8(0x4B524 + band * 57 + 780, 3)
-            m.write_u32(state, 146010000)
-            self.cpu.r[8] = band
-            self.assertEqual(self.call(latch), 0)
-            self.assertEqual(m.read_u8(ms.RX_SWEEP + band), 1)
-            self.assertEqual(m.read_u8(ms.RX_SWEEP + (band ^ 1)), 0)
-            self.cpu.r[6] = band
-            for swap, inhibited, tone, freq in (
-                (0, 0, 0, 146010000), (1, 0, 3, 146010000),
-                (0, 1, 3, 0), (1, 1, 3, 0),
-            ):
-                m.write_u8(state + 41, swap)
-                m.write_u8(state + 32, inhibited)
-                self.assertEqual(self.call(sq_tone_fn, band), tone)
-                self.assertEqual(self.call(sq_empty_fn, band), freq)
-            m.write_u8(state + 41, 0)
-            m.write_u8(state + 32, 0)
-            m.write_u32(state, 0)
-            self.assertEqual(self.call(sq_empty_fn, band), 0)
-            for front, tuned in ((5, 0), (5, 2), (0, 5)):
-                m.write_u8(0x4B524 + band * 57 + 775, front)
-                m.write_u8(state + 9, tuned)
-                for status, expected in ((5, tuned), (4, front), (0, front), (1, front)):
-                    m.write_u8(flags, status)
-                    m.write_u8(0x50100, 0xFF)
-                    self.cpu.r[14] = 0x50100
-                    self.assertEqual(self.call(sq_mode_fn, band), expected)
-                    self.assertEqual(m.read_u8(0x50100), 0xBF)
-            # STOP before RF refresh must immediately restore all stock decisions.
-            m.write_u8(flags, 0)
-            m.write_u32(state, 146010000)
-            self.assertEqual(self.call(sq_tone_fn, band), 3)
-            self.assertEqual(self.call(sq_empty_fn, band), 0)
-            self.cpu.r[8] = band
-            self.call(latch)
-            self.assertEqual(m.read_u8(ms.RX_SWEEP + band), 0)
+            state = 0x41B18 + band * 0x30
+            snapshot = 0x41B18 + band * 0x18
+            for flags in (0, 4, 5, 7, 0):
+                m.write_u8(0x3D738 + band, flags)
+                for front, tuned in ((0, 5), (5, 0), (0, 0), (5, 5)):
+                    with self.subTest(band=band, flags=flags, front=front, tuned=tuned):
+                        m.write_u8(0x4F0B9 + band, 0xA0)
+                        m.write_u8(0x4B524 + band * 57 + 775, front)
+                        m.write_u8(state + 9, tuned)
+                        result = self.call(0xFAEF8, band)
+                        self.cpu.r[2] = band
+                        self.call(0xFAB83, result)
+                        self.call(0xFE08C, band)
+                        self.assertEqual(m.read_u8(snapshot + 0x464), 1)
+                        self.assertEqual(m.read_u8(snapshot + 0x466), 1)
+                        self.assertEqual(self.call(0xFAAC9, band), int(front == 0))
 
-    def test_single_band_foreground_uses_stock_mode(self):
+    def test_vfo_and_band_a_keep_stock_validation(self):
         p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
-        rx = ms.dat.word_swap(self.rom)
-        latch = ms.fw_resolve._read_branch24_target(rx, p.scope_rx_latch)
-        mode = ms.fw_resolve._read_branch24_target(rx, p.scope_sq_mode_chk)
-        m = self.mem
-        for main in (0, 1):
-            m.write_u8(p.settings_base + 7010, main << 6)
-            m.write_u8(p.settings_base + 7012 + main, 5)
-            m.write_u8(p.settings_base + 7012 + (main ^ 1), 0)
-            m.write_u8(p.ram_sb_swap, 1)
-            for band in (main, main ^ 1):
-                m.write_u8(0x4B524 + band * 57 + 775, 5)
-                m.write_u8(p.ram_rx_base + band * 0x30 + 9, 0)
-                self.cpu.r[8] = band
-                self.assertEqual(self.call(latch), 1)
-                self.assertEqual(m.read_u8(ms.RX_SWEEP + band), int(main != band))
-                self.cpu.r[6] = band
-                self.cpu.r[14] = 0x50100
-                self.assertEqual(self.call(mode, band), 5 if band == main else 0)
+        stock = ms.BASE + p.scope_validate + 4
+        self.cpu.breakpoints.add(stock)
+        for band, mode in ((0, 0), (0, 0x10), (1, 0x20), (1, 0x40)):
+            self.mem.write_u8(p.settings_base + 7016 + band, mode)
+            self.cpu.r[0] = 0x7EFFC
+            self.cpu.r[1] = band
+            self.cpu.pc = ms.BASE + p.scope_validate
+            self.assertEqual(self.cpu.run(50000), "breakpoint")
+            self.assertEqual(self.cpu.pc, stock)
+            self.assertEqual((self.cpu.r[1], self.cpu.r[6]), (band, band))
 
     def test_band_b_slot_validation(self):
         p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
@@ -457,25 +427,3 @@ class MemoryScopeTests(unittest.TestCase):
                 self.assertEqual(self.call(ms.FREQ, 1), freq)
                 self.assertEqual(self.call(ms.MODE, 1), mode)
                 self.assertEqual(self.call(p.scope_validate, 1), valid, (freq, mode))
-
-    def test_hardware_tone_dispatch(self):
-        p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
-        hook = ms.fw_resolve._read_branch24_target(ms.dat.word_swap(self.rom), p.scope_tone_hw_bypass)
-        for main in (0, 1):
-            for dual, swap, flags, expected in (
-                (1, 0, 5, 0), (1, 0, 0x85, 1), (0, 1, 5, 1), (0, 0, 5, 0), (1, 0, 0, 1),
-            ):
-                self.mem.write_u8(p.settings_base + 7010, (dual << 7) | (main << 6))
-                self.mem.write_u8(p.ram_sb_swap, swap)
-                self.mem.write_u8(p.settings_base + 7012 + main, flags)
-                self.mem.write_u8(p.settings_base + 7012 + (main ^ 1), 0)
-                for band in (main, main ^ 1):
-                    self.mem.write_u8(0x4B524 + band * 57 + 780, 3)
-                    self.mem.write_u32(0x4B524 + band * 57 + 766, 146010000)
-                    self.cpu.r[6] = band
-                    self.cpu.r[2] = 0x7EFFC + 10
-                    self.cpu.r[3] = 0x7EFFC + 11
-                    self.mem.write_u8(0x7EFFC + 10, 0xFF)
-                    self.call(hook, band)
-                    want = 1 if dual and band != main else expected
-                    self.assertEqual(self.mem.read_u8(0x7EFFC + 10), want, (main, dual, swap, flags, band))

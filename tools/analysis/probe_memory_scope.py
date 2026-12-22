@@ -16,13 +16,13 @@ from emu.runtime.models import ID52_PLUS_MODEL
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 from tools._id52.dat import pack, unpack, word_swap
-from tools.apps.memory_scope import FREQ, OUT, RX_SWEEP, SCOPE, SLOTS, STATE
+from tools.apps.memory_scope import FREQ, OUT, SCOPE, SLOTS, STATE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
 from tools.analysis.paths import DEFAULT_EEPROM, PROBES, FIXTURES
 from tools.apps.fw_resolve import BASE, resolve_profile
 
 
-def check_mr_samples(samples):
+def check_mr_samples(samples, *, delayed=False):
     """Default RF fixture, 31 slots. PLUS skips the gate on empty slots."""
     expected = {15: (146010000, 125, 4), 16: (440000000, 215, 8)}
     seen = set()
@@ -33,7 +33,9 @@ def check_mr_samples(samples):
             continue
         seen.add(slot)
         assert (row["freq"], row["arssi"], row["bar"]) == expected[slot], row
-        assert (row["sweeping"], row["squelch"], row["mode"]) == (1, 1, 0), row
+        assert (row["sweeping"], row["mode"]) == (1, 0), row
+        if not delayed:
+            assert row["squelch"] == 1, row
     assert seen == set(expected), seen
 
 
@@ -65,6 +67,7 @@ def main():
     target.add_argument("--bundle", choices=("122", "123", "125", "126", "127"))
     parser.add_argument("--dat", type=Path, help="Bundle DAT from a custom probe_bundle --out directory")
     parser.add_argument("--squelch-ticks", type=int, help="Override simulated squelch delay for this probe only")
+    parser.add_argument("--check-bars", action="store_true", help="Require both MR bars even with delayed squelch")
     parser.add_argument("--raw-display", action="store_true", help="Build and probe a display-only diagnostic DAT")
     args = parser.parse_args()
     if args.raw_display and not (args.bundle == "127" and args.dat and args.out):
@@ -187,17 +190,18 @@ def run(args):
             receiver = cpu.r[11]
             base = 0x42068 + receiver * 0x34
             sq = 0x42068 + receiver * 24 + 1128
-            latch = base + 46
+            sweeping = mem.read_u8(base + 46)
         else:
             receiver = band ^ int(bool(mem.read_u8(profile.ram_single_band)))
             base = profile.ram_rx_base + receiver * 0x30
             sq = profile.ram_rx_base + receiver * 24 + profile.rx_sq_off
-            latch = RX_SWEEP + receiver
+            sweeping = int((mem.read_u8(flags + band) & 5) == 5)
         samples.append(dict(
             tick=s.ticks, band=band, rx=receiver, slot=mem.read_u8(cursor + stride * band + 2),
             freq=mem.read_u32(base), mode=mem.read_u8(base + 9), tone=mem.read_u8(base + (27 if args.plus else 23)),
-            swap=mem.read_u8(base + (45 if args.plus else 41)), sweeping=mem.read_u8(latch),
+            swap=mem.read_u8(base + (45 if args.plus else 41)), sweeping=sweeping,
             inhibit=mem.read_u8(base + (36 if args.plus else 32)), squelch=mem.read_u8(sq),
+            initial=mem.read_u8(sq + 2), recording_input=mem.read_u8(sq + 3),
             raw=cpu.r[12], bar_before=cpu.r[bar],
         ))
         return False
@@ -236,8 +240,8 @@ def run(args):
             if args.raw_display:
                 for row in samples:
                     assert (row["raw"], row["bar_before"]) == (row["arssi"], row["bar"]), row
-            if args.squelch_ticks is None:
-                check_mr_samples(samples)
+            if args.squelch_ticks is None or args.check_bars:
+                check_mr_samples(samples, delayed=args.squelch_ticks is not None)
             valid = valid_slots(31)
             assert valid == [(15, 0, 0), (16, 0, 1)], valid
             clear_hits = []

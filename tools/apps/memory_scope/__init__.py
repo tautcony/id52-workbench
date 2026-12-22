@@ -18,7 +18,6 @@ from tools.apps.memory_scope.extract_assets import ASSETS_DIR
 from tools.apps.rx_asm import BASE, Code, branch, mov, near
 
 STATE = 0x5F310
-RX_SWEEP = STATE + 8  # Two physical RX flags in the unused cache header before SLOTS.
 STRIDE = 0xF8
 SLOTS = 0x16
 FREQ = 0x1A8000
@@ -255,8 +254,8 @@ def install(
     # Clear per-band cache keys during startup via generic hook chain.
     c.pc = COUNT + 0x80
     startup_pc = c.pc
-    c.startup(p, startup_next, mov(14, STATE), "e7e601 e7e602", mov(14, STATE + STRIDE), "e7e601")
-    # Match PLUS 1.13 Memory Scope squelch gating (0xFFEC51F4..0xFFEC5213) and
+    c.startup(p, startup_next, mov(14, STATE), "e7e601", mov(14, STATE + STRIDE), "e7e601")
+    # Keep measured bars even when the receiver snapshot lags the dwell. Match PLUS
     # dwell timing (0xFFEC518A..0xFFEC519E, 0xFFEC5254..0xFFEC526E).
     c.pc = FREQ + 0xB00
     gate_pc = c.pc
@@ -268,6 +267,8 @@ def install(
     c.emit("6121")
     c.jump(0x21, "gate_done")
     c.label("gate_ms")
+    c.emit("610d")
+    c.jump(0x21, "gate_done")
     c.emit(mov(14, p.ram_single_band), "58ee efb1 610e")
     c.jump(0x20, "gate_noswap")
     c.emit("6411 fde0f1")
@@ -468,7 +469,7 @@ def install(
 
     # Remaining PLUS 1.13 parity hooks in the free cave after UPDATE (0x1A828C..0x1A8400):
     # 1. Force Center Scope Mode (0) in MR/DR at the 4 remaining direct-read sites.
-    # 2. Allow empty MR channels, bypass TSQL/DTCS, and use tuned-slot mode in squelch eval.
+    # 2. Allow empty centers and validate B slots without changing receiver squelch.
     c.pc = update_end_pc
     is_ms_sweeping_pc = c.pc
     c.emit("7ea6 ef16")
@@ -489,47 +490,21 @@ def install(
     # B needs the same slot's modulation and frequency, in R2 and R3.
     rx[p.scope_validate : p.scope_validate + 4] = branch(p.scope_validate, c.pc)
     c.emit("7ea6 ef16 6106")
+    c.jump(0x20, "validate_stock")
+    c.call(is_ms_pc)
+    c.emit("6101")
     c.jump(0x21, "validate_b")
+    c.label("validate_stock")
+    c.emit("ef61")
     c.emit(branch(c.pc, p.scope_validate + 4))
     c.label("validate_b")
+    c.emit("ef61")
     c.call(FREQ)
     c.emit("7ea1 ef61")
     c.call(MODE)
     c.emit("ef12 ef61 7eb3")
     c.call(p.fn_validate_mode_freq)
     c.emit("6101 fcdb10 3f6601")
-
-    # In single-band swap only the background receiver follows the main sweep.
-    rx_sweeping_pc = c.pc
-    c.emit("7ea6 ef16")
-    c.call(p.fn_scope_swap_active)
-    c.emit("6101")
-    c.jump(0x20, "rx_same_band")
-    c.call(p.fn_af503)
-    c.emit("4716")
-    c.jump(0x20, "ms_sw_no")
-    c.emit("ef16")
-    c.label("rx_same_band")
-    c.emit("ef61")
-    c.call(is_ms_sweeping_pc)
-    c.emit("3f6601")
-
-    # Latch at dispatch. A stale latch must never override ordinary reception.
-    rx[p.scope_rx_latch : p.scope_rx_latch + 4] = branch(p.scope_rx_latch, c.pc, 5)
-    c.emit("ef81")
-    c.call(rx_sweeping_pc)
-    c.emit(mov(14, RX_SWEEP), "4b8e c3e1")
-    c.emit(branch(c.pc, p.fn_scope_swap_active))
-
-    # R6 = physical RX. Require both a latched slot and a live sweep.
-    latched_pc = c.pc
-    c.emit(mov(14, RX_SWEEP), "4b6e 58e1 6101")
-    c.jump(0x20, "rx_idle")
-    c.emit("ef61")
-    c.call(rx_sweeping_pc)
-    c.emit("ef6e 751e30", mov(15, p.ram_rx_base), "4bfe 6101")
-    c.label("rx_idle")
-    c.emit("02")
 
     mode_r14_common = c.pc
     c.emit("7eae")
@@ -571,76 +546,9 @@ def install(
     c.label("empty_rf_ok")
     c.emit(branch(c.pc, p.scope_empty_rf_guard + 10))
 
-    tone_hw_pc = c.pc
-    rx[p.scope_tone_hw_bypass : p.scope_tone_hw_bypass + 4] = branch(p.scope_tone_hw_bypass, tone_hw_pc, 5)
-    c.call(p.fn_ef9da3)
-    # PLUS FFF19B65: suppress hardware bypass during single-band swap.
-    c.call(p.fn_scope_swap_active)
-    c.emit("6101")
-    c.jump(0x21, "tone_hw_done")
-    c.call(p.fn_dual_band)
-    c.emit("6101")
-    c.jump(0x21, "tone_hw_same")
-    c.call(p.fn_af503)
-    c.emit("4716")
-    c.jump(0x20, "tone_hw_same")
-    c.emit("ef61 fde0f1")
-    c.jump(0x2E, "tone_hw_check")
-    c.label("tone_hw_same")
-    c.emit("ef61")
-    c.label("tone_hw_check")
-    c.emit("7ea1")
-    c.call(is_ms_sweeping_pc)
-    c.emit("6101 7eb1")
-    c.jump(0x20, "tone_hw_done")
-    c.call(p.fn_rx_flag32)
-    c.emit("6101")
-    c.jump(0x21, "tone_hw_done")
-    c.emit("3c0a00")
-    c.label("tone_hw_done")
-    c.emit("02")
-
-    sq_empty_pc = c.pc
-    rx[p.scope_sq_empty_ch : p.scope_sq_empty_ch + 4] = branch(p.scope_sq_empty_ch, sq_empty_pc, 5)
-    c.call(latched_pc)
-    c.jump(0x20, "sq_empty_orig")
-    c.emit("59ef20 610f")
-    c.jump(0x21, "sq_empty_orig")
-    c.emit("ece1 6101")
-    c.jump(0x20, "sq_empty_orig")
-    c.emit("02")
-    c.label("sq_empty_orig")
-    c.emit("ef61")
-    c.emit(branch(c.pc, p.fn_98a2b))
-
-    sq_tone_pc = c.pc
-    rx[p.scope_sq_tone_bypass : p.scope_sq_tone_bypass + 4] = branch(p.scope_sq_tone_bypass, sq_tone_pc, 5)
-    c.call(latched_pc)
-    c.jump(0x20, "sq_tone_orig")
-    for field in (41, 32):
-        c.emit("59ef", bytes([field]), "610f")
-        c.jump(0x21, "sq_tone_orig")
-    c.emit("6601 02")
-    c.label("sq_tone_orig")
-    c.emit("ef61")
-    c.emit(branch(c.pc, p.fn_988d0))
-
     if c.pc > CENTER:
         raise ValueError(f"Memory Scope parity hooks overflowed UPDATE cave: {c.pc:#x} > {CENTER:#x}")
-    c.pc = MODE + 0x80
-    sq_mode_pc = c.pc
-    rx[p.scope_sq_mode_chk : p.scope_sq_mode_chk + 7] = branch(p.scope_sq_mode_chk, sq_mode_pc, 5) + b"\x03\x03\x03"
-    # Preserve the stock BCLR and mode resolver outside the active sweep RX.
-    c.emit("f0ee")
-    c.call(latched_pc)
-    c.jump(0x20, "sq_mode_orig")
-    c.emit("59e109 02")
-    c.label("sq_mode_orig")
-    c.emit("ef61")
-    c.emit(branch(c.pc, p.fn_fc84c))
     c.finish()
-    if c.pc > UPDATE:
-        raise ValueError("Memory Scope mode hook overflowed MODE cave")
     return startup_pc
 
 

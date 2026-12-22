@@ -1,5 +1,27 @@
 # 1.27 Memory Scope 模拟器实验
 
+## scope-rx-v4 接收保护与显示修正
+
+六模块 1.27 产物 `build/probes/127/scope-rx-v4/id52-bundle.dat`，SHA-256 `fc4efc35015d10365c7599a5fcff3be9502a61c8f1b23eecf0f0705c95a6205c`。后文 v3、guard 与 raw-display 为历史对照。
+
+- 移除调谐锁存、硬件音调及三个软件静噪挂钩。回读 DAT 后核对原厂 `FFEFAAD9..FFEFB034`、`FFEFC84C..FFEFC884`、`FFEFE08C..FFEFE214`、`FFF009F8..FFF00CDC`、`FFF01702..FFF0182A` 和 `FFF6FD6A..FFF6FDE8` 六段字节一致。范围不含终点。保留扫描槽位调谐、空中心 RF 分发和 B 段 MR/DR 联合校验，VFO/CALL 和 A 段保留原校验路径。
+- MR/DR 槽位经原厂换算已有非零柱高时保留柱高与 ARSSI。零格且静噪关闭时清除瀑布图底噪，无效槽沿用原厂清零路径。与 PLUS 有意不同，低于静噪门限的信号也可能显示。探针的 1.27 sweeping 字段取逻辑频段使能及扫描位，PLUS 仍取接收状态偏移 46。
+- 默认 5 ticks 与人为延迟 60 ticks 两组，三轮的 146.010 MHz 和 440 MHz 均保留 4、8 格。60 ticks 组中六次有效采样有五次 +0x464 为 0。两组 MR、旋钮移动、连续扫描均为 288 个蓝像素，VFO 为 912。默认扩展探针通过单频段有信号与撤信号、冷启动脏 RAM、FIX 标记和旋钮清屏检查。
+- 接收录音探针检查 A 段 +0x464、+0x466、+0x467。原厂与合包在普通 VFO 注入载波时均为 1/1/1，撤去后均为 0/0/0。合包另测 MR 扫描 → QUICK OFF → 回 VFO → REC Start/Stop，生成 23440 帧 WAV。射频模型仅提供载波，原厂和合包 PCM 均静音。双频 MR 扫描中有效槽位 +0x467 为 0，未证明扫描期间可以同时录音。真实听音、录音内容、DR 和弱信号仍待实机核对。
+
+```sh
+dir=build/probes/127/scope-rx-v4
+run_scope_probe() {
+  uv run --locked --isolated --python pypy3.11 python -m "$@"
+}
+run_scope_probe tools.apps.app_hub --all --out "$dir/id52-bundle.dat"
+run_scope_probe tools.analysis.probe_memory_scope --bundle 127 --dat "$dir/id52-bundle.dat" --out "$dir/rf" --extended
+run_scope_probe tools.analysis.probe_memory_scope --bundle 127 --dat "$dir/id52-bundle.dat" --out "$dir/delay" --squelch-ticks 60 --check-bars
+run_scope_probe tools.analysis.probe_voice_recorder --qso-dat 52E127.dat --out "$dir/qso-stock"
+run_scope_probe tools.analysis.probe_voice_recorder --qso-dat "$dir/id52-bundle.dat" --out "$dir/qso-bundle"
+run_scope_probe tools.analysis.probe_voice_recorder --qso-dat "$dir/id52-bundle.dat" --out "$dir/qso-after" --after-scope
+```
+
 ## PLUS 1.13 与 1.27 五模块包对照
 
 从仓库根目录运行，首次运行先按仓库指南准备夹具。
@@ -229,3 +251,64 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_voic
 ```
 
 1.27 默认 EEPROM，内存 FAT32 卡，11400 ticks 后向 146.010 MHz 注入强度 100 的载波。通过 QUICK 的 REC Start 和 REC Stop 录制接收音频。原厂、移除 Memory Scope 的 six、v3 和 guard 均可打开 BUSY 并生成 8 kHz 单声道 16 位 WAV。四者 PCM 均全零。射频探针只注入载波强度，未提供调制语音，此结果只能验证文件和录音控制流程。真实听音、静噪切换时录音分段及 WAV 内容均待实机对照。
+
+### 伪 C 复核：频谱与接收录音使用不同状态
+
+本节更正早期“音调或 DV 判定直接清零频谱”的推断。使用 `build/pseudoc/{127,plus113}` 原厂骨架定位调用者。骨架会将部分 MOV、SCxx 等指令变为注释，也会合并相邻函数（如 1.27 的 FFEFAB83），应以原始 RX 指令和执行结果为准。
+
+1.27 令 `S = 0x41B18 + rx*0x18`、`F = 0x4F0B9 + rx`。FFEFE08C 在同一次调用中写入多个不同阶段的结果。
+
+| 快照 | 来源及消费者 |
+| --- | --- |
+| S+0x464 | FFEFAAED 取 F.bit7。FFF01703 在 FFF01813 经 FFEFAAD9 更新它，FFEFAFB9 的禁用路径也可将其清零。补丁门控读此字节。PLUS 对应 FFF16ECC 从 FFF13732 取 bit7 写 +0x468，FFEC5208 读取。 |
+| S+0x466 | FFEFAB74 取 F.bit5，正常启用分支经 FFEFAE7D、FFEFAB5C 更新。 |
+| S+0x467 | FFEFAEF8 评估音调和 DV，FFEFAB83 写 F.bit4。FFEFABAA 综合 bit4、+0x466 和其他条件得到此字节。QSO 路径 FFF6DA64 → FFF6FD6A → FFEFAAC9 读取它。 |
+
+原厂 FFEB6EDB 路径先执行 FFEFE1C9 更新快照，再经 FFEFB8BF、FFEFB889 调用 FFEFAFB9。不能假设同一轮后算出的 bit4 已反映到先前的快照。PLUS FFEC51B9 校验失败也会直接跳到 FFEC520F 清零，跳过 ARSSI 和静噪门控。
+
+独立 RX CPU 复现，未启动，频谱关闭，固定 bit7 和 bit5 为 1，其他状态为初始值。依次执行模式评估、结果写入和快照更新。
+
+```sh
+uv run --locked python - <<'PY'
+from pathlib import Path
+from tests.core.test_memory_scope import MemoryScopeTests
+from tools.apps import memory_scope as ms
+for f in ('52E127.dat','build/probes/127/scope-parity-v3/id52-bundle.dat','build/probes/127/rx-recovery/guard/id52-bundle.dat'):
+ t=MemoryScopeTests();t.rom=ms.dat.unpack(Path(f).read_bytes())[0][0][1]
+ for front,tuned in [(0,5),(5,0),(0,0),(5,5)]:
+  t.setUp();m=t.mem
+  m.write_u8(0x4f0b9,0xa0)
+  m.write_u8(0x4b524+775,front)
+  m.write_u8(0x41b18+9,tuned)
+  v=t.call(0xfaef8)
+  t.cpu.r[2]=0;t.call(0xfab83,v)
+  t.call(0xfe08c)
+  print(f,front,tuned,v,hex(m.read_u8(0x4f0b9)),m.read_bytes(0x41b18+1124,4).hex())
+PY
+```
+
+前景/接收状态模式分别为 FM/DV、DV/FM 时，+0x467 在原厂和 guard 分别为 1、0，v3 分别为 0、1。两者均为 FM 或均为 DV 时三个版本一致。全部 12 组 +0x464 恒为 1。此实验只证明模式冲突的后果，未证明实机发生了这种冲突。
+
+原厂 1.27 录音对照沿用上一节默认 ICF、载波和按键。无干预时生成 WAV。以下干预仅在 FFF6FD6E 调用返回处将 R1 清零，不改全局快照。A 段原返回值 1、B 段 0，各命中 787 次。画面仍有满格信号，录音指示变为暂停，停止时 /ID-52/Voice 为空，探针在期望唯一目录处报 ValueError。这只验证该配置下读值会影响录音建档，无法证明扬声器音频或录音内容。
+
+```sh
+uv run --locked --isolated --python pypy3.11 python - <<'PY'
+from tools.analysis import probe_voice_recorder as q
+from pathlib import Path
+from collections import Counter
+real=q.EmuSession
+hits=Counter()
+def make(*a,**kw):
+ s=real(*a,**kw)
+ def force(c,m):
+  hits[(c.r[6], c.r[1])]+=1
+  c.r[1]=0
+  return False
+ s.hooks.register(0xfff6fd72,force)
+ return s
+q.EmuSession=make
+out=Path('build/probes/127/qso-audit/forced')
+try: q.probe_qso(Path('52E127.dat'),out)
+finally: print(hits)
+PY
+```
