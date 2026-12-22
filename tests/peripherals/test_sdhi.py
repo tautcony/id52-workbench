@@ -258,3 +258,29 @@ class SdhiTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
+
+    def test_dat_mode_keeps_sd_path_for_persistence(self):
+        from emu import ui_server
+
+        with TemporaryDirectory(prefix="id52-test-") as tmp:
+            dat_file = Path(tmp) / "fw.dat"
+            sd_file = Path(tmp) / "sd.img"
+            dat_file.write_bytes(b"")
+            sd_file.write_bytes(b"")
+            captured: dict[str, object] = {}
+
+            def fake_create(src, dst, *, icf=None, eeprom=None, sd=None):
+                captured["create_sd"] = sd
+
+            def fake_run(_parser, args):
+                captured["run_sd"] = args.sd
+                return 0
+
+            with (
+                patch("tools._id52.runtime.create_directory", side_effect=fake_create),
+                patch.object(ui_server, "_run_console", side_effect=fake_run),
+            ):
+                rc = ui_server.main(["--dat", str(dat_file), "--sd", str(sd_file)])
+            self.assertEqual(rc, 0)
+            self.assertIsNone(captured["create_sd"])
+            self.assertEqual(captured["run_sd"], sd_file)
