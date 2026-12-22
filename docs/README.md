@@ -26,6 +26,8 @@
 ## 二、证据类（`docs/evidence/`）
 
 ### 1. 解码审计与系统逆向
+- [ID-52 实机存储转储](evidence/real-hardware-dump-analysis.md) — EEPROM 校准表读写与台站记录、Data Flash 擦除周期、双区代码与 NOR 差异
+- [ID-52 1.27 校准字段逐项对照](evidence/calibration-fields.md) — 187 个调整项的 ROM 标签、预设、EEPROM 地址和实机差异
 - [ID-50 1.05](evidence/id50-dat.md) — 两段 DAT 解码与兼容边界
 - [ID-50 与 ID-52 语音音频格式与汉化分析](evidence/speech-audio.md) — ID-50（AMBE-2400）与 ID-52（Bank 2 IMA ADPCM）编码格式、512 项词表、首尾底噪取证与语音替换可行性
 - [DAT 尾部 RSA 签名](evidence/dat-signatures.md) — ID-52 PLUS 与 ID-50 末尾签名布局、公钥和覆盖范围
