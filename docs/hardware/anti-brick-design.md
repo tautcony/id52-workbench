@@ -33,8 +33,8 @@
 | 顶部空白 8 KiB 块 | `0xFFFF0000..0xFFFFBFFF`（48 KiB） | 五版全 `0xFF`，适合作为锁定保护的 Recovery Bootloader 区 |
 | 独立侧键与绿灯 | `PORT3.PIDR`（`0x8C043`）bit5=`SQL`、bit1=`POWER`；`PORTF.PODR`（`0x8C02F`）bit5=绿灯 | 直连主控 GPIO，不依赖 Sub-CPU 或 LCD，复位后微秒级可读/可控 |
 | 片内看门狗 | `WDT`（`0x00088020`）/ `IWDT`（`0x00088030`） | 原厂未使用，可用于 Trial Boot 自动回滚 |
-| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | 可存放启动状态机（`TRIAL_PENDING`、尝试计数、黄金备份 CRC32） |
-| 外挂并行 NOR 第 1 页 | `IC27 IS29GL256`，`PG4=1` 映射 `0x05000000..0x05FFFFFF`（16 MiB） | 模拟器未见使用，**需先通过实机 Dump 确认是否全为空白** |
+| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | 普通读取有 35,981 B 非 FF，擦除后读值未定义，见[实机分析](../evidence/real-hardware-dump-analysis.md)。未判空前禁止盲写 |
+| 外挂并行 NOR 第 1 页 | `IC27 IS29GL256`，`PG4=1` 映射 `0x05000000..0x05FFFFFF`（16 MiB） | 实机 Dump 全 `0xFF`，写入黄金备份前仍需 `PG4` 切换与小块读-写-回读验证 |
 
 ## 4. 三档实施方案对比
 
@@ -46,10 +46,12 @@
 
 ### 方案 A 详细设计要点
 
-1. **保护区锁定**：将 Recovery 逻辑放入 `0xFFFF0000..0xFFFFBFFF`，仅在 `0xFFFFE2E9` 处插入跳板；将 RAM 刷写器（`0xFFFFF4F8` / `0xFFFFF522`）的擦写上限从 `0xFFFFFFFF` 收紧到 `0xFFFEFFFF`（即遇到 `0xFFFF0000` 停止），确保后续任何普通 DAT 升级都无法擦写 Bootloader。
+1. **保护区锁定**：将 Recovery 逻辑放入 `0xFFFF0000..0xFFFFBFFF`，仅在 `0xFFFFE2E9`（原 `05 b6 05 00: BSR.A 0xFFFFE89F`）插入跳板，并在新例程内保留原 `0xFFFFE89F` 的 `0xFFDFFFF0` 升级标记检查。收紧 RAM 刷写器时必须同时改两处：
+   - **`0xFFFFF4F8`（主循环终点）**：原版是 `CMP #0xFFE00000, R8; BGEU.B 0xFFFFF4B2`（靠 32 位回绕到 `0` 退出），**不能只改立即数**，否则首轮即退出；须同时将立即数改为 `0xFFFF0000` 且将 `BGEU`（`22 b3`）改为 `BLTU`（`23 b3`）。
+   - **`0xFFFFF529`（擦除边界检查）**：原版是 `ADD #0x400000, R1, R14; CMP #0x3FE000, R14; BGTU`（允许擦到 `0xFFFFE000`）；须将 `#0x3FE000` 收紧到 `#0x3E8000`（32 KiB 块首 `0xFFFE8000`）或 `#0x3EFFFF`，确保 `0xFFFF0000..0xFFFFFFFF` 全段不可擦。
 2. **双触发恢复**：
    - **手动触发**：复位早期检测 `PORT3.PIDR.bit5 == 0`（按住 `SQL` 持续 ~2 s，绿灯 `PF5` 快闪提示），校验 `IC27` 第 1 页黄金备份 CRC32 通过后，直接复用 RAM 刷写器回写 `0xFFE00000..0xFFFEFFFF` 并复位。
-   - **自动回滚（Trial Boot）**：刷入新自制固件前，在 Data Flash 写入 `TRIAL_PENDING = 2`。Bootloader 每次跳入 `0xFFE00430` 前递减计数并启动 `WDT`；主固件正常进入主界面循环并稳定运行数秒后，由 App Hub 钩子清除 `TRIAL_PENDING` 并停狗/交接喂狗。若新固件启动崩溃或看门狗超时，重启 2 次后自动执行黄金备份回滚。
+   - **自动回滚（Trial Boot）**：原设想将 `TRIAL_PENDING` 写入片内 Data Flash；实机 Dump 未采集硬件 Blank Check，尚不能确定哪些块可用，禁止盲写，状态机须改存已确认空闲的外部 NOR 区域（或在逆向后申请独立记录项）。
 3. **Bank 1 一致性**：若自定义包修改了 `component4` Bank 1 版本（如 `3.31.xxx`），仅回滚 `component1` 到原厂 `3.31` 会触发启动审计进入页面 182。回滚流程需同步还原 Bank 1 改动扇区及 `0xEFFFF0` 版本标记（或先验证页面 182 下是否仍可直接进 SD 升级）。
 
 ## 5. Phase 0 前置工具：TF 卡全量存储 Dump vs. PC 侧 ADB 式 Dump
@@ -95,6 +97,67 @@ PYTHONPATH=. python3 -m tools.apps.app_hub --base 52E127.dat --out build/id52-sd
 
 ## 6. 分阶段推进路线
 
-- **Phase 0（当前）**：实现 `storage_dump` App Hub 模块并在模拟器端到端验证，随后在实机导出全量存储镜像，核对 `IC27` 第 1 页、Option-Setting Memory 与 Data Flash 现状。
-- **Phase 1**：在模拟器补充 `WDT`/`IWDT` 与 Bootloader 保护边界测试，实现方案 A 的 48 KiB Recovery Bootloader 与 Data Flash 状态机原型。
+- **Phase 0（已完成转储）**：已通过 `sd_dump` 在实机导出全部 8 项非易失存储至 `Dump/`（见 [real-hardware-dump-analysis.md](../evidence/real-hardware-dump-analysis.md)）。
+- **Phase 1**：完成下节所列未知项的实机/静态核查，然后在模拟器补充 `WDT`/`IWDT` 与修正后的 Bootloader 保护边界（`0xFFFFF4F8` `BLTU` + `0xFFFFF529` `#0x3E8000`）测试。
 - **Phase 2**：验证 `component1` + `component4` Bank 1 联动回滚流程，完成一次性 Bootloader 实机安装与故障注入回滚测试。
+
+## 7. 实机核验后的 7 项未知点逐项排查结果
+
+以下 7 项已完成静态/文档核查；标为「待实机」的部分需在真机上做最小化测试闭环：
+
+| 序号 | 项目 | 本次已确认事实 | 仍待验证（下一步） |
+| --- | --- | --- | --- |
+| 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | `storage_dump` 置位 `PG4=1` 后**无总线同步/延时屏障**即直接 `SMOVF` 读取 `0x05000000`；`storage.md` 记录原厂启动前 6000 ticks 内 `PG4` 始终为低 | **待实机**：在 `PG4=1` 后加屏障，读 `IS29GL256` 器件 ID 或做单扇区擦-写-回读，区分“物理为空”与“未切页” |
+| 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | 原厂 `fn_spi_read`（`0xFFE8F452`）逻辑完整：先轮询 `0xFFE8F2AE` 状态位（最多 6 次），再拉低 `PORT1.PODR.bit6`（`CS#` @ `0x8C021`）经 `SCIFA10`（`0xD0044`）发标准 `0x03` 读命令 | **待实机**：发送 `JEDEC ID`（`0x9F`）区分“芯片为空/未贴装”与 `CS#`/引脚复用/轮询超时 |
+| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-hardware-dump-analysis.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 仍需实机逐块 Blank Check，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
+| 4 | `OPT_MEM.BIN`（64 B）出厂配置与锁 | **已查明**：`0x00120040`（`SPCC`）=`1e ff ff ff`（大端首字节 `0x1E`，`RDPR`/`WRPR`/`SEPR`/`IDE` 全清零启用保护）；`0x00120050..0x0012005F`（`OSIS` 16 B 认证 ID）已脱敏（见本地 `Dump/OPT_MEM.BIN` 偏移 `0x10..0x1F`）；`MDE`（`0x00120064`）=`0xFFFFFFF8`（Big Endian）；`OFS0`/`OFS1`=`0xFFFFFFFF`（IWDT/WDT/LVD0/HOCO 默认关闭） | **待实机**：确认 E2 / E2 Lite + RFP V3 使用 `OSIS` 通过认证后，`SPCC=0x1EFFFFFF` 对 Code Flash 擦写的实际放行行为与字节序（见第 8 节） |
+| 5 | `CODE_HI.BIN` `0x1FD800..0x1FDB49`（818 B Thumb-2 片段） | **已查明与原厂 `52E127.dat` 完全一致**；字面量池含 STM32 外设/SRAM 地址：`0x40022004`（`FLASH_KEYR`）、`0x40013000/0x40013008`（`SPI1`）、`0x200002FD`/`0x20000889`/`0x2000D1F6`（SRAM） | **基本闭环**：系原厂自带的 ARM 副控（`IC2` STM32L051R8）RAM 编程/辅助片段，**保护区必须保留 `0xFFFFC000..0xFFFFDFFF` 不动** |
+| 6 | 复位早期侧键与 `WDT`/`IWDT` | 原厂 `0xFFE00000..0xFFFEDFFF` 对 `WDT`（`0x88020`）与 `IWDT`（`0x88030`）无 3 字节直接引用；`PORT3.PIDR`/`PORTF.PODR`/`PORTG.PODR` 无 3 字节直接引用（原厂经基址+偏移访问） | **待实机**：验证 `0xFFFFE2E9` 处读 `PORT3.PIDR.bit5`（`SQL`）的上拉/消抖时间、`PF5` 闪烁及软件启用 `WDT` 后的超时复位 |
+| 7 | Bank 1 页面 182 可恢复性 | `storage.md` 已在模拟器实证 `component1`（`3.31`）与 Bank 1（`3.31.01`）不匹配会进入页面 182，提示重新更新固件 | **待实机**：确认页面 182 下是否仍可直接进入 `SET → SD Card → Firmware Update` |
+
+## 8. 硬件 Boot Mode / FINE / JTAG 救砖核查记录（方案 C）
+
+基于 `ID-52A:ID-52E SERVICE MANUAL.pdf`（第 40 页 `7-3`、第 41 页 `7-4`、第 49 页 `9-6`）与实机 `Dump/OPT_MEM.BIN` 核实：
+
+### 8.1 调试/烧录测试排针（`CP1..CP11`，`CP06S`）
+
+维修手册第 49 页原理图确认主板已引出完整 11 脚调试/烧录接口，无需飞线 BGA 球：
+
+| 焊盘 | 信号 | 电路偏置 / `IC1`（RX71M）引脚 | 用途 |
+| --- | --- | --- | --- |
+| `CP1` | `CPU3` | 3.3 V 逻辑电源 | 参考电压 |
+| `CP2` | `GND` | 地 | 共地 |
+| `CP3` | `EMLE` | `R502` 10 kΩ 下拉到地（`E2`） | 仿真器模式使能 |
+| `CP4` | `UB` | `R502` 10 kΩ 上拉到 `CPU3`（`N10` / `PC7`） | User/USB Boot 模式选择 |
+| `CP5` | **`MD/FINED`** | `R502` 10 kΩ 上拉到 `CPU3`（`G3`） | 模式选择 + **FINE 单线接口** |
+| `CP6` | **`RESET`** | `RES#`（`H3`） | 复位控制 |
+| `CP7` | `TDI` | `R525` 10 kΩ 上拉到 `CPU3`（`K3` / `PF2`） | JTAG |
+| `CP8` | `TMS` | `R60` 10 kΩ 上拉到 `CPU3`（`J4` / `PF3`） | JTAG |
+| `CP9` | `TDO` | `R526` 10 kΩ 上拉到 `CPU3` | JTAG |
+| `CP10` | `TRST` | `R502` 10 kΩ 下拉到地（`G4` / `PF4`） | JTAG |
+| `CP11` | `TCK` | `R524` 10 kΩ 上拉到 `CPU3` | JTAG |
+
+### 8.2 USB0 悬空限制
+
+- 原理图第 49 页 `IC1` 底部标注 **`USB0_DM`（`R5`）与 `USB0_DP`（`P5`）均打 `×` 悬空未连接**。
+- 机身 Micro-USB 口实际连接到 `USBA_DM`（`P7` → `D-`）与 `USBA_DP`（`R7` → `D+`）。
+- **结论**：不能通过拉低 `MD`/`UB` 直接插机身 Micro-USB 进入 RX71M 原生 `USB0` Boot Mode；硬件救砖需走 **FINE 单线模式**（`CP1`/`CP2`/`CP5`/`CP6`）或 **JTAG**（`CP1`/`CP2`/`CP6`/`CP7..CP11`），配合 Renesas E2 / E2 Lite + RFP V3。
+
+### 8.3 出厂保护与认证 ID（`Dump/OPT_MEM.BIN`）
+
+- **`SPCC`（`0x00120040..0x00120043`）**：`1e ff ff ff`。在 `MDE = 0xFFFFFFF8`（Big Endian）下首字节 `0x1E`（`0b0001_1110`）启用全部 4 项保护：`RDPR`（b31=0）、`WRPR`（b30=0）、`SEPR`（b29=0）、`IDE`（b24=0，启用 ID Code 认证）。
+- **`OSIS`（`0x00120050..0x0012005F`，16 B）**：`<REDACTED — 请从本地未入库的 Dump/OPT_MEM.BIN 偏移 0x10..0x1F 读取>`（后 8 字节为 `0xFF`，勿写入仓库文档）。
+- **红线**：硬件救砖只能擦写 `Code Flash`（`Dump/CODE_HI.BIN` 或损坏的启动块 `0xFFFFE000..0xFFFFFFFF`），**禁止清零或改写 `Option-Setting Memory`（`0x00120040..0x0012007F`）**。
+
+### 8.4 板图物理参考与万用表盲测辨认步骤
+
+- **已确认位置（第 41 页 `7-4` LOGIC 背面 `B9524A`）**：`H26..H29, V5`（紧挨 `D26` 与 `[PTT]` 侧键 `S15` 上方，`IC2` 屏蔽框正下方）从左到右依次为 **`R60`（`TMS`/`CP8`）、`R524`（`TCK`/`CP11`）、`R525`（`TDI`/`CP7`）、`R526`（`TDO`/`CP9`）**，各电阻下端均有过孔通向正面。
+- **勘误**：第 41 页 PDF 文本检索命中的 `205R` 经放大图像核实为 **`R205`**，不是 `R502`。
+- **丝印缺失与候选焊盘组（第 40 页 `7-3` LOGIC 正面 `B9524A`）**：板图未印 `CP1..CP11` 丝印；`DS12` LCD 虚线框下存在两组方形裸焊盘：上沿 `H12..H30, V7..V13`（`Q25` 右上方，上排 9 + 下排 5），下沿 `H20..H30, V46`（7 个，对应背面 `V5` 区域附近）。
+- **接线前万用表核对顺序**：
+  1. `CP2`（`GND`）：蜂鸣档直通屏蔽框/电池负极。
+  2. `CP1`（`CPU3`）：上电测 3.3 V，且与 `R60`/`R524`/`R525`/`R526` 公共上拉端导通。
+  3. `CP7`/`CP8`/`CP9`/`CP11`：分别与背面 `R525`/`R60`/`R526`/`R524` 下端过孔 0 Ω 导通。
+  4. `CP3`（`EMLE`）与 `CP10`（`TRST`）：断电对 `GND` 阻值约 10 kΩ（经 `R502` 下拉）。
+  5. `CP4`（`UB`）与 `CP5`（`MD/FINED`）：断电对 `CPU3` 阻值约 10 kΩ（经 `R502` 上拉）；剩余直连复位电路的焊盘为 `CP6`（`RESET`）。
+- **前置验证**：在首次刷入自定义 Bootloader 之前，先用 E2 / E2 Lite + RFP V3 做一次只读连接与 `OSIS` 认证测试，确认 `SPCC = 0x1EFFFFFF` 与大端字节序下的实际放行行为。
