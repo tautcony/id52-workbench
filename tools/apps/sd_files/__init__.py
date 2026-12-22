@@ -59,17 +59,19 @@ from tools.apps.sd_loader.format import (
     API_FN_DRAW_TEXT,
     API_FN_FILL_STRIP,
     API_FN_FS_CLOSE,
-    API_FN_FS_CLOSEDIR_SUBMIT,
-    API_FN_FS_LSEEK_SUBMIT,
-    API_FN_FS_OPEN_SUBMIT,
-    API_FN_FS_OPENDIR_SUBMIT,
-    API_FN_FS_READ_SUBMIT,
-    API_FN_FS_READDIR_SUBMIT,
-    API_FN_FS_RMDIR_SUBMIT,
-    API_FN_FS_UNLINK_SUBMIT,
-    API_FN_FS_WAIT,
+    API_FN_FS_CLOSEDIR,
+    API_FN_FS_LSEEK,
+    API_FN_FS_OPEN,
+    API_FN_FS_OPENDIR,
+    API_FN_FS_READ,
+    API_FN_FS_READDIR,
+    API_FN_FS_RMDIR,
+    API_FN_FS_UNLINK,
     API_SD_STATE_ADDR,
     APP_LOAD_BASE,
+    CAP_CORE_UI,
+    CAP_FS_READ,
+    CAP_FS_WRITE,
     pack_sd_app,
 )
 
@@ -450,13 +452,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(LFN_BUF, R14)
     c.mov_b(0, ind(R14))
 
-    # opendir(CUR_PATH, &S_FD, FS_ATTR_BUF)
+    # opendir(CUR_PATH, &S_FD, FS_ATTR_BUF) via managed Loader wrapper
     c.mov_l(CUR_PATH, R1)
     c.mov_l(S_FD, R2)
     c.mov_l(FS_ATTR_BUF, R3)
-    call_api(API_FN_FS_OPENDIR_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_OPENDIR)
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -505,9 +505,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     c.mov_l(FS_DIRENT_BUF, R2)
-    call_api(API_FN_FS_READDIR_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_READDIR)
     c.btst(31, R1)
     c.bne("ld_close", wide=True)
 
@@ -637,9 +635,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("ld_close")
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
-    call_api(API_FN_FS_CLOSEDIR_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_CLOSEDIR)
 
     c.mov_l(S_COUNT, R14)
     c.mov_w(R6, ind(R14))
@@ -683,9 +679,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R2)
     c.mov_l(S_FD, R3)
     c.mov_l(0, R4)
-    call_api(API_FN_FS_OPEN_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_OPEN)
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -706,9 +700,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(ind(R14), R1)
     c.mov_l(0, R3)
     c.mov_l(S_OUT, R4)
-    call_api(API_FN_FS_LSEEK_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_LSEEK)
 
     c.label("lv_do_read")
     c.mov_l(S_OUT, R14)
@@ -727,9 +719,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(ind(R14), R1)
     c.mov_l(VIEW_BUF, R2)
     c.mov_l(S_OUT, R4)
-    call_api(API_FN_FS_READ_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_READ)
     c.mov_l(S_OUT, R14)
     c.mov_l(ind(R14), R6)
     c.mov_l(VIEW_PAGE_TXT, R2)
@@ -764,13 +754,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R2)
     c.cmp(0, R6)
     c.bne("dd_rmdir")
-    call_api(API_FN_FS_UNLINK_SUBMIT)
-    c.bra("dd_wait")
+    call_api(API_FN_FS_UNLINK)
+    c.bra("dd_after")
     c.label("dd_rmdir")
-    call_api(API_FN_FS_RMDIR_SUBMIT)
-    c.label("dd_wait")
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_RMDIR)
+    c.label("dd_after")
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -1581,6 +1569,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R1)
     c.rts()
 
+    # =========================================================================
+    # 9. ABI v1 Entry Point: on_exit(R1 = &HostApiTable, R2 = reason)
+    # =========================================================================
+    c.label("on_exit")
+    off_on_exit = c.pc
+    c.rts()
+
     c.finish()
     rx_code = bytes(buf[: c.pc])
     info = {
@@ -1593,6 +1588,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
         "off_on_enter": off_on_enter,
         "off_on_key": off_on_key,
         "off_on_render": off_on_render,
+        "off_on_exit": off_on_exit,
         "dec_pc": dec_pc,
         "size_r8_pc": size_r8_pc,
         "entry_ptr_pc": entry_ptr_pc,
@@ -1627,6 +1623,8 @@ def build_sd_files_app_with_info() -> tuple[bytes, dict[str, int]]:
         off_on_enter=info["off_on_enter"],
         off_on_key=info["off_on_key"],
         off_on_render=info["off_on_render"],
+        off_on_exit=info["off_on_exit"],
+        required_caps=CAP_CORE_UI | CAP_FS_READ | CAP_FS_WRITE,
     )
     return blob, info
 

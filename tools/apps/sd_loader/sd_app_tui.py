@@ -54,7 +54,7 @@ class SdAppReport:
     slug: str
     path: Path
     title: str
-    abi_ver: int
+    abi_major: int
     file_size: int
     code_size: int
     code_len: int | None
@@ -62,7 +62,13 @@ class SdAppReport:
     asset_size: int
     crc32: int
     disasm_checked: bool
+    required_caps: int = 0
+    min_api_size: int = 0
     unknown_opcodes: tuple[tuple[str, str], ...] = ()
+
+    @property
+    def abi_ver(self) -> int:
+        return self.abi_major
 
     @property
     def arena_used(self) -> int:
@@ -156,7 +162,7 @@ def inspect_sd_app(
             for i, b in enumerate(payload):
                 mem.write_u8(app_fmt.APP_LOAD_BASE + i, b)
             dis = RxDisassembler(mem)
-            for off in (hdr.off_on_enter, hdr.off_on_key, hdr.off_on_render):
+            for off in (hdr.off_on_enter, hdr.off_on_key, hdr.off_on_render, hdr.off_on_exit):
                 pc = app_fmt.APP_LOAD_BASE + off
                 txt, _ = dis.disasm(pc)
                 if "???" in txt or txt.startswith(".byte"):
@@ -165,7 +171,7 @@ def inspect_sd_app(
         slug=slug or app_path.stem.lower(),
         path=app_path,
         title=hdr.title,
-        abi_ver=hdr.abi_ver,
+        abi_major=hdr.abi_major,
         file_size=len(raw),
         code_size=hdr.code_size,
         code_len=code_len,
@@ -173,6 +179,8 @@ def inspect_sd_app(
         asset_size=hdr.asset_size,
         crc32=hdr.crc32,
         disasm_checked=check_disasm,
+        required_caps=hdr.required_caps,
+        min_api_size=hdr.min_api_size,
         unknown_opcodes=tuple(unknown),
     )
 
@@ -342,7 +350,7 @@ def render_sd_app_report(
         meta_rows.append(("输出目录", str(out_dir)))
     elif len(reports) == 1:
         meta_rows.append(("目标文件", str(reports[0].path)))
-    meta_rows.append(("应用数量", f"{len(reports)} 个  |  ABI v{app_fmt.APP_ABI_VERSION}  |  Arena {app_fmt.APP_ARENA_SIZE // 1024} KiB @ {app_fmt.APP_LOAD_BASE:#010x}"))
+    meta_rows.append(("应用数量", f"{len(reports)} 个  |  ABI v{app_fmt.APP_ABI_MAJOR}  |  Arena {app_fmt.APP_ARENA_SIZE // 1024} KiB @ {app_fmt.APP_LOAD_BASE:#010x}"))
     if fat16_img is not None:
         meta_rows.append(("FAT16 镜像", f"{fat16_img} (ID-52/Apps/)"))
     meta_rows.append(("电台部署路径", "microSD 根目录 ID-52/Apps/  (机内 C:\\ID-52\\Apps\\)"))

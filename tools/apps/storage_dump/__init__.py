@@ -62,10 +62,9 @@ from tools.apps.sd_loader.format import (
     API_FN_EEPROM_READ,
     API_FN_FILL_STRIP,
     API_FN_FS_CLOSE,
-    API_FN_FS_MKDIR_SUBMIT,
-    API_FN_FS_OPEN_SUBMIT,
-    API_FN_FS_WAIT,
-    API_FN_FS_WRITE_SUBMIT,
+    API_FN_FS_MKDIR,
+    API_FN_FS_OPEN,
+    API_FN_FS_WRITE,
     API_FN_REQUEST_TICK,
     API_FN_SPI_INIT,
     API_FN_SPI_PIN_A,
@@ -75,6 +74,12 @@ from tools.apps.sd_loader.format import (
     API_LCD_BUF_ADDR,
     API_SD_STATE_ADDR,
     APP_LOAD_BASE,
+    CAP_CORE_UI,
+    CAP_EEPROM,
+    CAP_FS_READ,
+    CAP_FS_WRITE,
+    CAP_SPI_FLASH,
+    CAP_TICK,
     pack_sd_app,
 )
 
@@ -149,6 +154,7 @@ OFF_S_ABORT = 0x0007
 OFF_S_SPI = 0x0008
 OFF_S_RAM_ON = 0x0009
 OFF_S_OSIS_SHOW = 0x000A
+OFF_S_FD_OPEN = 0x000B
 OFF_S_FD = 0x000C
 OFF_S_OFF = 0x0010
 OFF_S_DONE = 0x0014
@@ -261,6 +267,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_SPI = bss_base + OFF_S_SPI
     S_RAM_ON = bss_base + OFF_S_RAM_ON
     S_OSIS_SHOW = bss_base + OFF_S_OSIS_SHOW
+    S_FD_OPEN = bss_base + OFF_S_FD_OPEN
     S_FD = bss_base + OFF_S_FD
     S_OFF = bss_base + OFF_S_OFF
     S_DONE = bss_base + OFF_S_DONE
@@ -949,9 +956,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(R6, R1)
     c.mov_l(0, R2)
     c.mov_l(COPY_BUF, R3)
-    call_api(API_FN_FS_MKDIR_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_MKDIR)
     c.pop(R6)
     c.rts()
 
@@ -977,7 +982,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_OP_RC, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
-    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI):
+    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI, S_FD_OPEN):
         c.mov_l(addr, R14)
         c.mov_b(0, ind(R14))
     c.mov_l(S_OFF, R14)
@@ -1026,9 +1031,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0x0601, R2)
     c.mov_l(S_FD, R3)
     c.mov_l(0, R4)
-    call_api(API_FN_FS_OPEN_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_OPEN)
     c.mov_l(S_OP_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -1042,6 +1045,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.bra("st_done_step", wide=True)
 
     c.label("st_open_ok")
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(1, ind(R14))
     c.movu_b(disp(R8, 13), R1)
     c.btst(0, R1)
     c.beq("st_no_dfl")
@@ -1178,9 +1183,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(ind(R14), R1)
     c.mov_l(R11, R3)
     c.mov_l(S_OUT, R4)
-    call_api(API_FN_FS_WRITE_SUBMIT)
-    c.mov_l(0x46, R2)
-    call_api(API_FN_FS_WAIT)
+    call_api(API_FN_FS_WRITE)
     c.mov_l(S_OP_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -1188,6 +1191,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSE)
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(S_SPI, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)
@@ -1224,6 +1229,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSE)
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(S_SPI, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)
@@ -1242,6 +1249,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSE)
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(S_SPI, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)
@@ -1357,6 +1366,34 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R1)
     c.rts()
 
+    # =========================================================================
+    # 11. ABI v1 Entry Point: on_exit(R1 = &HostApiTable, R2 = reason)
+    #     Closes any active dump FD, releases SCIFA10/SPI pins, clears green LED.
+    # =========================================================================
+    c.label("on_exit")
+    off_on_exit = c.pc
+    c.mov_l(S_API, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(S_FD_OPEN, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("ox_chk_spi")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    call_api(API_FN_FS_CLOSE)
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(0, ind(R14))
+    c.label("ox_chk_spi")
+    c.mov_l(S_SPI, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("ox_clr_led")
+    c.call(spi_td_pc)
+    c.label("ox_clr_led")
+    c.mov_l(REG_PORTF_PODR, R14)
+    c.bclr(5, ind(R14))
+    c.rts()
+
     c.finish()
     rx_code = bytes(buf[: c.pc])
     info = {
@@ -1369,6 +1406,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
         "off_on_enter": off_on_enter,
         "off_on_key": off_on_key,
         "off_on_render": off_on_render,
+        "off_on_exit": off_on_exit,
         "bar_pc": bar_pc,
         "osis_pc": osis_pc,
         "diag_pc": diag_pc,
@@ -1402,6 +1440,15 @@ def build_sd_dump_app_with_info() -> tuple[bytes, dict[str, int]]:
         off_on_enter=info["off_on_enter"],
         off_on_key=info["off_on_key"],
         off_on_render=info["off_on_render"],
+        off_on_exit=info["off_on_exit"],
+        required_caps=(
+            CAP_CORE_UI
+            | CAP_TICK
+            | CAP_FS_READ
+            | CAP_FS_WRITE
+            | CAP_EEPROM
+            | CAP_SPI_FLASH
+        ),
     )
     return blob, info
 

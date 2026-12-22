@@ -10,6 +10,7 @@
 - [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
 - [homebrew-app-dev-guide.md](homebrew-app-dev-guide.md) — ID-52E 多应用二次开发与 App Hub 架构规划指南
 - [sd-app-dev-guide.md](sd-app-dev-guide.md) — ID-52E microSD 动态应用（`.APP` / ABI v1）开发、打包与验证手册
+- [sd-loader-freeze.md](sd-loader-freeze.md) — sd_loader 首次发布冻结方案、问题复现与验收条件
 
 ### 2. 硬件与外设分析结论（`docs/hardware/`）
 - [运行目录与物理存储](hardware/storage.md) — DAT 转换、固定文件名、芯片映射、FACI 擦写、固件升级与持久化
