@@ -209,21 +209,24 @@ struct EepromAppSlot {           // 16 bytes（或 32 bytes）
 
 ### 5.1 推荐主流程：统一 App Hub 底包重放（Rebuild-from-Base）
 
-**强烈建议将「纯净原厂 `52E127.dat` + `tools/apps/app_hub.py` 模块清单重放」作为唯一正式发布流程**，而不是在已经打过补丁的 `.dat` 上反复打二进制差分。统一安装入口已接入 `python3 tools/id52.py bundle`，内置依赖排序、防重叠记账、CRC32 生成、Bank 1 版本号按内容自动哈希（如 `3.31 -> 3.31.4b5`），并自带原生菜单状态页 `app_info`（`SET -> Others -> Information -> App Hub`）：
+从未修改的原厂 DAT 重建所选模块。`--base` 指定底包，省略时使用 `52E127.dat`。输出默认取底包文件名去掉扩展名，写入 `build/bundles/<底包名>-bundle.dat`。相同底包的多种组合可用 `--out` 分开保存。汉化模块仅支持 1.27。统一安装入口已接入 `python3 tools/id52.py bundle`，内置依赖排序、防重叠记账、CRC32 生成、Bank 1 版本号按内容自动哈希（如 `3.31 -> 3.31.4b5`），并自带原生菜单状态页 `app_info`（`SET -> Others -> Information -> App Hub`）：
 
 ```bash
 # 查看全部可选模块与依赖关系
 python3 tools/id52.py bundle --list
 
-# 一键构建 5 合 1 完整固件（汉化 + 屏保 NOR + 频谱 + 双主题 2048 + 原生模块信息页）
-python3 tools/id52.py bundle --all --out build/probes/127/bundle/id52-bundle.dat
+# 使用默认底包构建全部模块
+uv run --locked id52 bundle --all
+
+# 改用 1.26，输出 build/bundles/52E126-bundle.dat
+uv run --locked id52 bundle --base 52E126.dat --with sd_loader
 
 # 按需添加或跳过模块（自动补齐或级联跳过依赖）
 uv run --locked id52 bundle --with zh_cn,game_2048,app_info --out build/scratch/custom.dat
 uv run --locked id52 bundle --skip screensaver --out build/scratch/zh-info-only.dat
 
 # 盘点与校验任意 .dat 中的所有模块、地址、NOR CRC32 与剩余空间
-python3 tools/id52.py bundle --inspect build/probes/127/bundle/id52-bundle.dat
+python3 tools/id52.py bundle --inspect build/bundles/52E127-bundle.dat
 
 # 端到端模拟器回归验证（全量 + 跳过模块）
 PYTHONPATH=. python3 tools/analysis/probe_bundle.py

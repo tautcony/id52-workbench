@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from struct import pack
 
+from tools.analysis.paths import SD_APPS
 from tools.apps.rx_asm import (
     PSW,
     R0,
@@ -1563,8 +1564,8 @@ def main() -> None:
         "-o",
         "--output",
         type=Path,
-        default=Path("SD_DUMP.APP"),
-        help="Output .APP file path (default: SD_DUMP.APP)",
+        default=SD_APPS / "SD_DUMP.APP",
+        help="Output .APP path (default: %(default)s)",
     )
     args = parser.parse_args()
     blob, info = build_sd_dump_app_with_info()

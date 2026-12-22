@@ -41,7 +41,7 @@ id-52-firmware/
 │   ├── apps/               # App Hub 与模块化应用/补丁包（含 zh_cn/）
 │   └── analysis/           # 调查、探测、性能分析与研究辅助脚本
 ├── build/
-│   ├── 127/                # 解包产物
+│   ├── 127/                # 显式解包到此目录的 1.27 示例
 │   │   ├── component1.elf          # 主控 RX，含载入地址/入口点，分析环境可直接打开
 │   │   ├── component1.bin          # 同一镜像裸字节（字符串可读，适合直接改写）
 │   │   ├── component2.elf          # 副控 Cortex-M（Thumb 入口、初始 SP）
@@ -66,6 +66,38 @@ id-52-firmware/
     └── evidence/           # 逆向分析与校验审计证据
 ```
 
+### 输出目录
+
+从仓库根目录执行命令。下表的“底包名”指输入文件去掉最后一个扩展名，例如 `release/52E126.dat` 得到 `52E126`。文件名只用于区分产物，支持的固件仍由具体模块决定。同名底包、同一底包的多种配置和并行实验应显式指定不同路径。工具不会搬迁或清空旧目录。旧的 `build/zh/menu/` 产物可以继续显式使用。旧的 `build/zh/` 单页预览和 `build/p1_render/` 参考帧应使用相同的词表重新生成，避免混用不同译文。
+
+| 命令或用途 | 默认位置 | 修改方式 |
+|---|---|---|
+| `id52 bundle` | `build/bundles/<底包名>-bundle.dat` | `--base`、`--out`。TUI 更换底包会重算默认名，手动设置后保留 |
+| `id52 sd-app` 及各独立应用 | `build/sd_apps/` | 批量用 `--out-dir`，独立应用用 `--out` 或 `--output`。TUI 可选镜像跟随目录，也可用 `--fat16-img` |
+| `id52 build` | `build/translations/<底包名>/` | `--out` 指定整套汉化产物的目录 |
+| `id52 catalog` | `build/catalog/<底包名>-menu.json` | `--out` 指定文件，`--bitmap-dir` 另导出图集 |
+| `id52 preview`、`preview verify` | `build/preview/`，原厂组件放在其 `components/` 下 | `--out` 指定工作目录，单步命令的显式输入优先 |
+| `id52 text` 渲染、`screenshot check`、`update check` | 共用预览目录，字形清单和帧在 `p1_render/`，整行输出在 `p1_loop/` | `--work-dir` 指向同一次预览。模拟器的 `--out` 只指定帧文件 |
+| `tools.analysis.extract_font_baseline` | `build/fonts/<底包名>/` | `--images-dir` 指定样张目录，`--json` 指定报告 |
+| 应用图标、屏保和频谱素材生成脚本 | `build/assets/<模块名>/` | `--out` 指定目录。合包仍读取仓库内的 `tools/apps/<模块名>/assets/`，核对后再显式更新 |
+| `tools.analysis.export_pseudoc_skeleton` | `build/pseudoc/<镜像名>/`，常见的 `component1.bin`、`CODE_HI.BIN` 使用父目录名 | `--rom`、`--out` |
+| 诊断探针 | `build/probes/<版本>/<实验名>/` | 专项探针用 `--out`，`probe_hw` 用 `--save-dir`，`profile_emu` 用 `--output` |
+| 自动化输入 | `build/tests/fixtures/` | 由 `tools.analysis.prepare_fixtures` 创建。测试和探针只读 |
+| 运行设备、解包、重打包和 SD 镜像 | 命令指定的目录或文件 | 显式传入目标。模拟器会写回挂载的设备和 SD 卡，实验要使用独立副本 |
+
+`id52 disasm --fw 126` 从夹具目录读取 1.26，也可传 `--rom` 指定镜像。省略镜像和版本参数时，反汇编和伪 C 工具使用 1.27 夹具。向量 144、侧键、录音、SD 状态和原厂屏保专项使用固定的 1.27 地址或镜像。它们保留版本目录，`--out` 只改变写入位置。历史证据中的路径保持当次实验记录。
+
+下面的命令可把同一组预览和验证结果保存在指定目录，避免混用其他实验的组件、字形清单和参考帧。
+
+```sh
+work=build/preview-review
+uv run --locked id52 preview --no-open --out "$work"
+uv run --locked id52 text render-glyphs --backend ghidra --work-dir "$work"
+uv run --locked id52 text render-glyphs --backend emu --work-dir "$work"
+```
+
+`preview verify --out "$work"` 还会打包、刷新共享测试夹具并运行测试。不要与使用同一套夹具的测试并行执行。只做图片对比时使用以上三条命令即可。
+
 **本地工具与临时产物一律放 `build/` 下，不要用 `/tmp`。** `build/` 已被 `.gitignore` 忽略，
 重启或系统清理不会把它带走，文档里的命令可以隔天原样复现；`/tmp` 会被 macOS 定期清理，
 路径写进文档后下次就失效。分流约定：
@@ -75,7 +107,7 @@ id-52-firmware/
 | 交叉工具链、源码包、翻转镜像 | `build/toolchain/` |
 | 分析环境工程、脚本输出 | `build/ghidra_proj/` |
 | 一次性中间文件（帧缓冲、重打包 DAT） | `build/scratch/` |
-| 解包产物 | `build/127/`（不要手改） |
+| 解包产物 | 由 `id52 unpack` 的第二个位置参数指定，例如 `build/127/` |
 
 Python 工具使用 Python 3.10 或更新版本。第 8 节的可选分析环境需要 Ghidra 12.0、RX 处理器模块和 JDK 21，并通过 PATH 或环境变量 `GHIDRA` 定位 `analyzeHeadless`；汉化、打包和 Python 虚拟机本身只需要 Python。
 
@@ -355,7 +387,7 @@ GB2312 汉字 6763 个
 
 ### 6.5 补字验证
 
-先按[测试说明](../README.md#进阶验证与测试)准备独立输入，再运行 `uv run --locked python -m unittest discover -s tests -t .` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
+先按[测试说明](../AGENTS.md#复用探测工具)准备独立输入，再运行 `uv run --locked python -m unittest discover -s tests -t .` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
 
 ## 7. 字符串表定位（汉化落点）
 
@@ -495,7 +527,7 @@ analyzeHeadless \
 #   参数： <ramp> <输出> "off,w,h,stride,top,x[;...]"
 
 # ④ 帧缓冲转图
-uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
+uv run --locked id52 frame-png build/scratch/fb.bin build/scratch/line_fw.png
 ```
 
 `PcodeRunLine.java` 的调用约定（本轮实测）：
@@ -533,43 +565,43 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 
 构建进度写入标准错误，摘要写入标准输出。终端按字形数量和组件压缩字节数刷新进度条，重定向时按约 25% 的间隔记录。加 `--no-progress` 可关闭进度，保留摘要及错误信息。
 
-汉化包在原固件文件名的扩展名前加 `-zh`，例如 `firmware.dat` 生成 `firmware-zh.dat`。构建产物默认输出至 `build/zh/`：
+以 `firmware.dat` 为例，汉化包为 `firmwareZH.DAT`。下表路径均相对于 `build/translations/firmware/`。
 
 | 产物路径 | 说明 |
 |---|---|
 | `menu_catalog.json` | 当次构建提取的原厂文案与偏移清单 |
-| `menu/component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
-| `menu/menu_tiles.png` | 九宫格位图核对图，含两种主题和选中状态 |
-| `menu/bitmaps/index.html` | 全部位图左右对照，可搜索、放大和筛选改动 |
-| `menu/bitmaps/changes.png` | 本次变更的全部位图，左原厂、右汉化 |
-| `menu/bitmaps/{before,after}/` | 两套同版式总览及 `images/000.png` 至 `images/841.png` 原尺寸单图 |
-| `menu/bitmap_labels.png` | 写入目标和 FM 收音机位图，左原图、右构建结果 |
-| `menu/component4.patched.bin` | 写入字形与位图后的外部资源镜像 |
-| `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
-| `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
-| `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
-| `menu/firmware-zh.dat` | 汉化构建生成的 DAT 固件包 |
+| `component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
+| `menu_tiles.png` | 九宫格位图核对图，含两种主题和选中状态 |
+| `bitmaps/index.html` | 全部位图左右对照，可搜索、放大和筛选改动 |
+| `bitmaps/changes.png` | 本次变更的全部位图，左原厂、右汉化 |
+| `bitmaps/{before,after}/` | 两套同版式总览及 `images/000.png` 至 `images/841.png` 原尺寸单图 |
+| `bitmap_labels.png` | 写入目标和 FM 收音机位图，左原图、右构建结果 |
+| `component4.patched.bin` | 写入字形与位图后的外部资源镜像 |
+| `wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
+| `build.json` / `verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
+| `glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
+| `firmwareZH.DAT` | 汉化构建生成的 DAT 固件包 |
 
 ### 9.1 全量包的 Display 首屏预览
 
-全量构建的 `pack_input/` 已按组件命名，可直接用于单页渲染（需先按第 4 节解包原厂组件到 `build/127/`）：
+全量构建的 `pack_input/` 已按组件命名，可直接用于单页渲染：
 
 ```sh
 uv run --locked id52 preview render-real \
-  --patched-dir build/zh/menu/pack_input \
-  --mapping build/zh/menu/glyphs.json \
-  --out build/zh/menu/render
+  --patched-dir build/translations/firmware/pack_input \
+  --mapping build/translations/firmware/glyphs.json \
+  --out build/translations/firmware/render
 ```
 
-预览从改后的槽位读取实际字节；[zh_cn_display.json](../wordlists/zh_cn_display.json) 提供 Display 首屏的槽位定位与译文复核基准，全量写回结果以 `build/zh/menu/wordlist.md` 为准。
+预览从改后的槽位读取实际字节；[zh_cn_display.json](../wordlists/zh_cn_display.json) 提供 Display 首屏的槽位定位与译文复核基准，全量写回结果以 `build/translations/firmware/wordlist.md` 为准。
 
-运行 `uv run --locked id52 preview` 可生成并打开三语对照图，加 `--no-open` 仅生成图片。运行 `uv run --locked id52 preview verify` 可完成单页验证、打包与测试。该流程需要 Ghidra RX 处理器模块、JDK 21 和 `analyzeHeadless`（加入 `PATH` 或通过 `GHIDRA` 指定安装目录）。
+运行 `uv run --locked id52 preview` 可生成并打开三语对照图，加 `--no-open` 仅生成图片。运行 `uv run --locked id52 preview verify` 可完成单页验证、打包与测试。该流程需要 Ghidra RX 处理器模块、JDK 21 和 `analyzeHeadless`（加入 `PATH` 或通过 `GHIDRA` 指定可执行文件）。
 
 官方截图核对和字体匹配分别使用 `id52 screenshot check` 和 `id52 screenshot match-font`。[time_set_reference.json](../wordlists/time_set_reference.json) 提供 TIME SET 截图比对基准。
 
 ### 9.2 文本测宽与双后端渲染复核
 
-构建完成后，可单独复跑固件测宽与字形绘制校验（`--backend ghidra` 走可选分析环境 PCode，`--backend emu` 走内置 Python 虚拟机）：
+运行 `uv run --locked id52 preview --no-open` 后，可单独复跑固件测宽与字形绘制校验（`--backend ghidra` 走可选分析环境 PCode，`--backend emu` 走内置 Python 虚拟机）：
 
 ```sh
 uv run --locked id52 text measure-width
@@ -578,7 +610,7 @@ uv run --locked id52 text render-glyphs --backend ghidra
 uv run --locked id52 text render-lines
 ```
 
-模拟器输出大端帧 `build/p1_render/emu_text.bin`，Ghidra 输出小端参考帧 `build/p1_render/text.bin`。参考帧存在时，重新运行 `emu` 后端会自动转换字节序并比对结果。
+模拟器输出大端帧 `build/preview/p1_render/emu_text.bin`，Ghidra 输出小端参考帧 `build/preview/p1_render/text.bin`。参考帧存在时，重新运行 `emu` 后端会自动转换字节序并比对结果。
 
 相关坐标与更新限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](archive/display-coordinates.md) 与 [Bank 1 更新模拟](archive/bank1-update-check.md)。
 

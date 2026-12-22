@@ -11,6 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
+from tools.analysis.paths import PREVIEW
 from tools._id52 import dat as core
 from tools._id52 import preview as proto
 from tools._id52.display import stock_scroll
@@ -18,10 +19,10 @@ from tools._id52.display import stock_scroll
 BASE = core.COMPONENT1_BASE
 SCREENSHOT = ROOT / "build/inventory/basic-ui-001.png"
 REFERENCE = ROOT / "wordlists/time_set_reference.json"
-COMPONENTS = ROOT / "build/127"
-PATCHED_C4 = ROOT / "build/zh/component4.patched.bin"
+COMPONENTS = PREVIEW / "components"
+PATCHED_C4 = PREVIEW / "component4.patched.bin"
 DISPLAY_SPEC = ROOT / "wordlists/zh_cn_display.json"
-DISPLAY_MAPPING = ROOT / "build/zh/glyphs.json"
+DISPLAY_MAPPING = PREVIEW / "glyphs.json"
 MULTIPAGE_SCREENSHOT = ROOT / "build/inventory/ui-002.png"
 
 
@@ -740,15 +741,20 @@ def check_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52 screenshot check", description=__doc__)
     parser.add_argument("--screenshot", type=Path, default=SCREENSHOT)
     parser.add_argument("--reference", type=Path, default=REFERENCE)
-    parser.add_argument("--components", type=Path, default=COMPONENTS)
+    parser.add_argument("--work-dir", type=Path, default=PREVIEW)
+    parser.add_argument("--components", type=Path)
     parser.add_argument("--report", type=Path, help="optional JSON output path")
     parser.add_argument("--comparison-image", type=Path,
                         help="optional PNG with official screenshot left and renderer right")
     args = parser.parse_args(argv)
-    report = check_menu_screen(args.screenshot, args.reference, args.components)
+    args.components = args.components or args.work_dir / "components"
+    report = check_menu_screen(args.screenshot, args.reference, args.components,
+                               patched=args.work_dir / "component4.patched.bin",
+                               mapping_path=args.work_dir / "glyphs.json")
     rendered = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
     print(rendered, end="")
     if args.report:
+        args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(rendered, encoding="utf-8")
     if args.comparison_image:
         write_time_set_comparison(args.screenshot, args.reference, args.components,
@@ -811,9 +817,9 @@ def best_match(text, observed, fonts, c4):
 def match_font_main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(prog="id52 screenshot match-font")
     parser.add_argument("--screenshot", type=Path,
-                        default=Path("build/inventory/basic-ui-001.png"))
-    parser.add_argument("--component1", type=Path, default=Path("build/127/component1.bin"))
-    parser.add_argument("--component4", type=Path, default=Path("build/127/component4.bin"))
+                        default=SCREENSHOT)
+    parser.add_argument("--component1", type=Path, default=COMPONENTS / "component1.bin")
+    parser.add_argument("--component4", type=Path, default=COMPONENTS / "component4.bin")
     args = parser.parse_args(argv)
     width, height, rows = read_rgb_png(args.screenshot)
     if (width, height) != (320, 280):

@@ -1,5 +1,6 @@
 """Probe vector 144 from the repository root with python -m tools.analysis.probe_vector144."""
 import argparse
+from pathlib import Path
 
 from tools.analysis.paths import FIXTURES, PROBES
 from tools.analysis.probe_hw import create_session
@@ -9,6 +10,7 @@ parser.add_argument("--start", type=int, default=0)
 parser.add_argument("--correct-store", action="store_true")
 parser.add_argument("--correct-boot-store", action="store_true")
 parser.add_argument("--freeze-vol", action="store_true")
+parser.add_argument("--out", type=Path, default=PROBES / "127/vector144")
 args = parser.parse_args()
 if not 0 <= args.start <= 3000:
     parser.error("--start must be between 0 and 3000")
@@ -52,6 +54,6 @@ for t in range(args.start, 5500):
         raise RuntimeError(s.status)
 print('vec144', s.icu.delivered[144], 'UI calls', len(visits), 'last', visits[-3:], 'PC', hex(s.cpu.pc))
 name = f'v144-session-{args.start}-{int(args.correct_store)}-{int(args.correct_boot_store)}-{int(args.freeze_vol)}'
-out = PROBES / "127/vector144"
+out = args.out
 out.mkdir(parents=True, exist_ok=True)
 (out / (name + ".png")).write_bytes(s.render_png())

@@ -2,7 +2,7 @@
 
 Loads Light & Dark PNG icons, tiles, digits, and UI cards from
 `tools/apps/game_2048/assets/{light,dark}/*.png`. To regenerate PNGs, run:
-    python3 -m tools.apps.game_2048.generate_assets
+    python3 -m tools.apps.game_2048.generate_assets --out tools/apps/game_2048/assets
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from PIL import Image
 
 from tools._id52 import dat
 from tools._id52 import text as firmware_text
-from tools.analysis.paths import PROBES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
 from tools.apps.game_2048.generate_assets import ASSETS_DIR, localized_sidebar
@@ -113,7 +112,6 @@ IDX_ZH_SIDEBAR = 35
 BASE_SPRITE_COUNT = 35
 ZH_SIDEBAR_COUNT = 4
 
-OUT = PROBES / "127/game2048"
 
 rgb888_to_rgb565_be = image_to_rgb565_be
 
@@ -142,7 +140,7 @@ def _load_png_items(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> l
     if not folder.is_dir():
         raise FileNotFoundError(
             f"Missing 2048 assets directory {folder}. "
-            "Run `python3 -m tools.apps.game_2048.generate_assets` to generate them."
+            "Run `python3 -m tools.apps.game_2048.generate_assets --out tools/apps/game_2048/assets` to generate them."
         )
     items: list[bytes] = []
     for fname, expected_size in files:
@@ -1180,7 +1178,15 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+    from tools.analysis.paths import BUILD
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--base", type=Path, default=Path("52E127.dat"))
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
     hub.build_bundle_dat(
-        OUT / "game2048.dat",
+        args.out or BUILD / "bundles" / f"{args.base.stem}-game2048.dat",
         hub.resolve_modules(["screensaver", "mem_scope", "game_2048"]),
+        base_dat=args.base,
     )

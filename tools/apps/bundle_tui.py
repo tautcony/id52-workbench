@@ -18,6 +18,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from tools.analysis.paths import SD_APPS, bundle_output
+
 if TYPE_CHECKING:
     from tools.apps.app_hub import AppDescriptor, ModuleSpec
 
@@ -379,7 +381,7 @@ def _curses_selector(
     stdscr: curses.window,
     registry: dict[str, ModuleSpec],
     *,
-    default_out: Path,
+    default_out: Path | None,
     default_base: Path,
     default_selected: set[str],
     default_bank1: str | None,
@@ -389,12 +391,11 @@ def _curses_selector(
     optional_names = {s.name for s in specs if not s.required}
     recommended_names = {s.name for s in specs if s.default_selected or s.required}
     selected = set(default_selected) | required_names
-    out_path = str(default_out)
     base_dat = str(default_base)
     base_bank1_cur, base_bank1_next = _read_base_bank1(base_dat)
     bank1_ver = default_bank1 or ""
     export_sd_apps = False
-    sd_apps_dir = str(default_out.parent.parent / "sd_apps")
+    sd_apps_dir = str(SD_APPS)
     cursor = 0
     status = "按 Space 开关模块，r 恢复推荐，s 同步导出 SD .APP，Enter 构建，q 退出"
 
@@ -416,6 +417,7 @@ def _curses_selector(
     c_dim = curses.A_DIM
 
     while True:
+        out_path = str(default_out or bundle_output(Path(base_dat)))
         stdscr.erase()
         max_y, max_x = stdscr.getmaxyx()
 
@@ -528,8 +530,8 @@ def _curses_selector(
         elif ch in (ord("o"), ord("O")):
             val = _prompt_line(stdscr, max_y - 1, "输出 .dat 路径", out_path)
             if val is not None:
-                out_path = val
-                status = f"输出路径已设为 {out_path}"
+                default_out = Path(val)
+                status = f"输出路径已设为 {val}"
         elif ch in (ord("b"), ord("B")):
             val = _prompt_line(stdscr, max_y - 1, "基础底包路径", base_dat)
             if val is not None:
@@ -633,7 +635,7 @@ def _fallback_prompt(
 def run_bundle_tui(
     registry: dict[str, ModuleSpec],
     *,
-    default_out: Path,
+    default_out: Path | None,
     default_base: Path,
     default_selected: list[str] | None = None,
     default_bank1: str | None = None,
@@ -657,7 +659,7 @@ def run_bundle_tui(
     except (curses.error, OSError):
         return _fallback_prompt(
             registry,
-            default_out=default_out,
+            default_out=default_out or bundle_output(default_base),
             default_base=default_base,
             default_selected=sel,
             default_bank1=default_bank1,

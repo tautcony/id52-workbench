@@ -12,11 +12,8 @@ Verifies:
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 from struct import unpack_from
-
-sys.path.append(".venv/lib/python3.12/site-packages")
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
@@ -203,7 +200,7 @@ def main() -> None:
     # Part 2: Partial build (zh_cn + app_info only)
     # =========================================================================
     partial_path = out / "id52-zh-info.dat"
-    p_stats = hub.build_bundle_dat(partial_path, hub.resolve_modules(["zh_cn", "app_info"]))
+    p_stats = hub.build_bundle_dat(partial_path, hub.resolve_modules(["zh_cn", "app_info"]), base_dat=base)
     p_apps = hub.inspect_dat(partial_path)
     assert [a.slug for a in p_apps] == ["zh_cn", "app_info"]
     print(f"[partial] inspect_dat OK: {[a.slug for a in p_apps]} (Bank1={p_stats['bank1_version']})", flush=True)

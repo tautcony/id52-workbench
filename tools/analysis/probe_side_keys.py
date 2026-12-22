@@ -1,5 +1,6 @@
 """Compare side keys and ADC levels from the same firmware 1.27 boot."""
 import argparse
+from pathlib import Path
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
@@ -27,8 +28,9 @@ def check_ptt(rom: bytes, session: EmuSession) -> int:
 
 
 def main() -> None:
-    argparse.ArgumentParser(description=__doc__).parse_args()
-    out = PROBES / "127/side-keys"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=PROBES / "127/side-keys")
+    out = parser.parse_args().out
     out.mkdir(parents=True, exist_ok=True)
     session = create_session("127", str(DEFAULT_EEPROM), 6500)
     state = session.save_snapshot()

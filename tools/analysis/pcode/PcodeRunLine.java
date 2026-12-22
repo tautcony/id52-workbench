@@ -38,7 +38,7 @@ public class PcodeRunLine extends GhidraScript {
         String spec = a[2];
 
         Path c4Path = a.length > 3 ? Paths.get(a[3])
-            : Paths.get(System.getProperty("user.dir"), "build", "127", "component4.bin");
+            : Paths.get(System.getProperty("user.dir"), "build", "preview", "components", "component4.bin");
         byte[] c4 = Files.readAllBytes(c4Path);
 
         EmulatorHelper emu = new EmulatorHelper(currentProgram);

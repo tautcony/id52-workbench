@@ -2,7 +2,7 @@
 
 Loads pre-extracted PLUS RX code snippets and menu labels from
 `tools/apps/memory_scope/assets/plus_snippets.json`. To re-extract from
-`52PLUSE113.dat`, run `python3 -m tools.apps.memory_scope.extract_assets`.
+`52PLUSE113.dat`, run `python3 -m tools.apps.memory_scope.extract_assets --out tools/apps/memory_scope/assets`.
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def _load_assets(assets_dir: Path = ASSETS_DIR) -> dict:
     if not p.exists():
         raise FileNotFoundError(
             f"Missing Memory Scope assets at {p}. "
-            "Run `python3 -m tools.apps.memory_scope.extract_assets` to extract them."
+            "Run `python3 -m tools.apps.memory_scope.extract_assets --out tools/apps/memory_scope/assets` to extract them."
         )
     return json.loads(p.read_text(encoding="utf-8"))
 
@@ -789,4 +789,8 @@ def patch(rom, *, assets_dir: Path = ASSETS_DIR):
 
 
 if __name__ == "__main__":
-    ss.build_dat(OUT / "memory-scope.dat", patch)
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=OUT / "memory-scope.dat")
+    ss.build_dat(parser.parse_args().out, patch)

@@ -109,14 +109,19 @@ class CommandTests(unittest.TestCase):
     def test_preview_opens_comparison_without_running_verification(self):
         with (
             TemporaryDirectory(prefix="id52-test-") as tmp,
-            patch.object(firmware.preview, "__file__", str(Path(tmp) / "tools/_id52/preview.py")),
+            patch.object(firmware.preview, "PREVIEW", Path(tmp) / "preview"),
             patch.object(firmware.preview.subprocess, "Popen") as process,
             patch.object(firmware.preview.webbrowser, "open") as show,
             redirect_stdout(io.StringIO()),
         ):
             process.return_value.__enter__.return_value.wait.return_value = 0
             self.assertEqual(firmware.main(["preview"]), 0)
-            steps = [call.args[0][2:4] for call in process.call_args_list]
+            workspace = (Path(tmp) / "preview").resolve()
+            commands = [call.args[0] for call in process.call_args_list]
+            self.assertEqual(commands[0][2:], ["unpack", "52E127.dat", str(workspace / "components")])
+            for command in commands[1:]:
+                self.assertEqual(command[-2:], ["--out", str(workspace)])
+            steps = [command[2:4] for command in commands]
             self.assertEqual(steps[1:], [["preview", step] for step in
                                          ("baseline", "inject", "patch", "render-real", "splice")])
             show.assert_called_once()

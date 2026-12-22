@@ -19,6 +19,7 @@ def main(argv: list[str] | None = None) -> int:
             data = encode_icf(args.source.read_bytes())
         else:
             parser.error("请指定 .icf 和 .bin 各一个，输入文件在前")
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         with args.output.open("xb") as file:
             file.write(data)
     except (OSError, ValueError) as exc:

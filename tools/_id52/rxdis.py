@@ -449,14 +449,16 @@ def main(argv: list[str] | None = None) -> int:
     """``id52 disasm 0xFFE00A84 0xFFE00B25``"""
     import argparse
     from pathlib import Path
+    from tools.analysis.paths import FIXTURES
 
     parser = argparse.ArgumentParser(prog="id52 disasm", description="解码 RX 固件区间（MDE=0，指令按 32 位字翻转）")
     parser.add_argument("start", type=lambda v: int(v, 0), help="起始地址，如 0xFFE00A84")
     parser.add_argument("end", type=lambda v: int(v, 0), help="结束地址（不含）")
-    parser.add_argument("--rom", type=Path,
-                        default=Path(__file__).resolve().parents[2] / "build/127/component1.bin",
-                        help="component1 裸镜像")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--rom", type=Path, help="component1 裸镜像")
+    source.add_argument("--fw", default="127", help="测试夹具版本（默认 %(default)s）")
     args = parser.parse_args(argv)
+    args.rom = args.rom or FIXTURES / args.fw / "component1.bin"
     if not args.rom.exists():
         print(f"缺少固件镜像：{args.rom}")
         return 2

@@ -18,6 +18,7 @@ from tools._id52 import text as firmware_text
 from tools._id52 import update as update_tool
 from tools._id52.display.layout import TEXT_BUDGET
 from tools._id52.progress import Progress
+from tools.analysis.paths import translation_output
 from tools.apps.zh_cn.patcher import (
     C1_ALLOC_START,
     DEFAULT_FONT,
@@ -35,7 +36,7 @@ from tools.apps.zh_cn.patcher import (
     split_display_language,
 )
 
-DEFAULT_OUT = Path("build/zh/menu")
+DEFAULT_OUT = translation_output(catalog_tool.STOCK_DAT)
 
 
 def write_reference_review(out: Path, catalog: dict, report: dict) -> Path:
@@ -406,7 +407,7 @@ def build(
     tiles = [bitmap_labels.get(str(i)) for i in range(347, 357)]
     render_tiles = any(tiles)
     if catalog_path is None:
-        generated_catalog = catalog_tool.BUILD_CATALOG if out == DEFAULT_OUT else out / "menu_catalog.json"
+        generated_catalog = out / "menu_catalog.json"
         catalog_tool.write_catalog(generated_catalog, catalog)
         print(f"原厂文案清单：{generated_catalog}")
     texts = sorted(
@@ -624,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--components", type=Path, help="核对已有的原厂组件目录")
     parser.add_argument("--catalog", type=Path, help="使用已有的原厂文案清单")
     parser.add_argument("--words", type=Path, default=Path("wordlists/zh_cn_menu.json"))
-    parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    parser.add_argument("--out", type=Path, help="输出目录（默认 build/translations/<底包名>）")
     parser.add_argument(
         "--bank1-version",
         help="显式指定 Bank 1 版本号（ASCII，最多 8 字符；默认按 Bank 1 内容自动哈希，如 3.31.xxx）",
@@ -633,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--verify", action="store_true", help="构建后回读校验")
     parser.add_argument("--no-progress", action="store_true", help="关闭进度输出，保留构建摘要")
     args = parser.parse_args(argv)
+    args.out = args.out or translation_output(args.dat)
     progress = Progress(not args.no_progress, 6 + int(not args.no_pack) + int(args.verify))
 
     check: dict | None = None

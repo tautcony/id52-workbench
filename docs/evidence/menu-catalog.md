@@ -74,7 +74,7 @@ uv run --locked id52 build --out build/probes/127/catalog-v6 --verify
 
 ## 3. 词表
 
-运行 `uv run --locked id52 catalog` 可从原厂 DAT 重建 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。[简体中文译文](../../wordlists/zh_cn_menu.json) 采用 `id52-zh-menu-v2` 格式，在 `translations` 中以 `component1` 十六进制偏移为键、值为 `[原文, 译文]`，支持同一日文词在不同语境下独立翻译，当前有 1,524 条启用的地址译文。
+运行 `uv run --locked id52 catalog` 默认生成 `build/catalog/52E127-menu.json`。核对差异后，显式加 `--out wordlists/id52e_127_menu_catalog.json` 才会更新 [文案与地址清单](../../wordlists/id52e_127_menu_catalog.json)。[简体中文译文](../../wordlists/zh_cn_menu.json) 采用 `id52-zh-menu-v2` 格式，在 `translations` 中以 `component1` 十六进制偏移为键、值为 `[原文, 译文]`，支持同一日文词在不同语境下独立翻译，当前有 1,524 条启用的地址译文。
 
 App Hub 插件新增的字符串没有原厂 DAT 偏移，统一放在同一词表的 `app_translations` 中。按模块名分组，以英文或日文原文为键、简体中文译文为值。日文保留半角假名和标点。安装 `zh_cn` 时，构建器将插件译文纳入字形收集，按生成的码表编码。未安装汉化、词条缺失或译文为空时沿用原文。英文显示分支始终保留。
 
@@ -89,7 +89,7 @@ App Hub 插件新增的字符串没有原厂 DAT 偏移，统一放在同一词�
 
 修改文字时，在清单中按 `text_offset` 定位对应条目，核对原文和 `slot_bytes`（含结尾 `NUL`）。译文留空或缺失时沿用日文原文。重复键或清单以外的偏移会导致构建失败。图标文字单独维护在 `bitmap_translations` 中，见[位图标签与倒影](#九宫格位图标签与倒影)。
 
-修改后运行 `uv run --locked id52 build --dat firmware.dat --verify`，将 `firmware.dat` 换成原厂 1.27 固件路径。检查 `build/zh/menu/wordlist.md` 中的原文、译文和写回状态，跳过原因见同目录的 `build.json`。
+修改后运行 `uv run --locked id52 build --dat firmware.dat --verify`，将 `firmware.dat` 换成原厂 1.27 固件路径。检查 `build/translations/firmware/wordlist.md` 中的原文、译文和写回状态，跳过原因见同目录的 `build.json`。
 
 - 术语统一：`レピータ`→中继台、`コールサイン`→呼号、`トーン`→亚音频、`リフレクタ`→反射器。`Tone選択` 译为「亚音频」而非「音调选择」，与手册术语一致。
 - 译文不含假名残留（测试断言只允许汉字与拉丁字符）。

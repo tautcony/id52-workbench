@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-import sys
+import argparse
 from pathlib import Path
-
-sys.path.append(".venv/lib/python3.12/site-packages")
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
-from tools.analysis.paths import DEFAULT_EEPROM
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve
 from tools.apps import game_2048 as g
-
-OUT = g.OUT
 
 
 def dump_board(mem) -> tuple[list[int], int]:
@@ -32,11 +28,18 @@ def fmt_board(cells: list[int]) -> str:
 
 
 def main() -> None:
-    OUT.mkdir(parents=True, exist_ok=True)
-    dat_path = OUT / "game2048.dat"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--fw", choices=("122", "123", "125", "126", "127"), default="127")
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    base = Path(f"52E{args.fw}.dat")
+    out = args.out or PROBES / args.fw / "game2048"
+    out.mkdir(parents=True, exist_ok=True)
+    dat_path = out / "game2048.dat"
     stats = hub.build_bundle_dat(
         dat_path,
         hub.resolve_modules(["screensaver", "mem_scope", "game_2048"]),
+        base_dat=base,
     )
     apps = hub.inspect_dat(dat_path)
     print(f"  [inspect_dat] Verified {len(apps)} apps (CRC32 OK):")
@@ -55,7 +58,7 @@ def main() -> None:
 
     components, _ = unpack(dat_path.read_bytes())
     rom, _, dsp, flash = [data for _, data in components]
-    profile = fw_resolve.resolve_profile(unpack(Path("52E127.dat").read_bytes())[0][0][1])
+    profile = fw_resolve.resolve_profile(unpack(base.read_bytes())[0][0][1])
     session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(), diagnostics=False)
     session._advance_ticks(6500)
     mem = session.mem
@@ -65,11 +68,11 @@ def main() -> None:
         session._advance_ticks(wait)
 
     def snap(name: str) -> None:
-        p = OUT / f"{name}.png"
+        p = out / f"{name}.png"
         p.write_bytes(session.render_png())
         print(
-            f"[{name}] ticks={session.ticks} screen={mem.read_u16(0x3D932)} "
-            f"cursor={mem.read_u16(0x44300)} page={mem.read_u8(0xFF800A)} "
+            f"[{name}] ticks={session.ticks} screen={mem.read_u16(profile.ram_screen)} "
+            f"cursor={mem.read_u16(profile.ram_menu_idx)} page={mem.read_u8(0xFF800A)} "
             f"slot={mem.read_u8(0xFF800C)} active={mem.read_u8(g.ACTIVE)} "
             f"seq={mem.read_u8(g.SEQ)} score={mem.read_u32(g.SCORE)}",
             flush=True,
@@ -80,7 +83,7 @@ def main() -> None:
     # 1. Open Main MENU (Page 1)
     press("MENU")
     snap("01_menu_p1")
-    assert mem.read_u16(0x3D932) == 1, f"Expected Main MENU (1), got {mem.read_u16(0x3D932)}"
+    assert mem.read_u16(profile.ram_screen) == 1, f"Expected Main MENU (1), got {mem.read_u16(profile.ram_screen)}"
     assert mem.read_u8(0xFF800A) == 0, "Expected Page 1 (0)"
 
     # 2. Navigate to Main MENU Page 2 (cursor 9 = slot 0 on Page 2)
@@ -90,14 +93,17 @@ def main() -> None:
             break
         press("RIGHT")
     snap("02_menu_p2")
-    assert mem.read_u8(0xFF800A) == 1, f"Failed to reach Page 2, cursor={mem.read_u16(0x44300)}"
+    assert mem.read_u8(0xFF800A) == 1, f"Failed to reach Page 2, cursor={mem.read_u16(profile.ram_menu_idx)}"
     page2_icons = bytes(mem.read_u8(0xFF800D + i) for i in range(9))
     print(f"  Page 2 icon IDs: {list(page2_icons)}", flush=True)
     assert page2_icons[0] == 4 and page2_icons[1] == 11, f"Unexpected Page 2 icons: {list(page2_icons)}"
 
     # 3. Move to slot 1 (cursor 10 = 2048)
-    while mem.read_u16(0x44300) != 10:
+    for _ in range(15):
+        if mem.read_u16(profile.ram_menu_idx) == 10:
+            break
         press("RIGHT")
+    assert mem.read_u16(profile.ram_menu_idx) == 10, "Could not select menu slot 10"
     snap("03_menu_p2_2048_sel")
     assert mem.read_u8(0xFF800C) == 1, "Expected slot 1 selected on Page 2"
 
@@ -151,7 +157,7 @@ def main() -> None:
     press("V_MHZ", wait=600)
     snap("07_game_exit")
     assert mem.read_u8(g.ACTIVE) == 0, "2048 did not exit on V_MHZ"
-    assert mem.read_u16(0x3D932) == 1 and mem.read_u16(0x44300) == 10, "Did not return cleanly to Main MENU Page 2"
+    assert mem.read_u16(profile.ram_screen) == 1 and mem.read_u16(profile.ram_menu_idx) == 10, "Did not return cleanly to Main MENU Page 2"
 
     # 8. Select Background Color > Black from a fresh boot.
     session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(), diagnostics=False)
@@ -165,11 +171,11 @@ def main() -> None:
     press("MENU")  # exit Display menu to VFO
     press("MENU", wait=500)  # reopen Main MENU in Dark Theme
     for _ in range(12):
-        if mem.read_u16(0x44300) == 10:
+        if mem.read_u16(profile.ram_menu_idx) == 10:
             break
         press("RIGHT")
     snap("08_dark_menu_p2_2048_sel")
-    assert mem.read_u8(profile.theme_ram) == 1 and mem.read_u16(0x44300) == 10
+    assert mem.read_u8(profile.theme_ram) == 1 and mem.read_u16(profile.ram_menu_idx) == 10
 
     press("ENT", wait=600)
     for mv in ["LEFT", "DOWN", "RIGHT", "UP", "LEFT", "DOWN", "LEFT", "DOWN"]:

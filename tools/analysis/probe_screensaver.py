@@ -1,11 +1,12 @@
 """Replay a Display menu selection, first frame, shift and wake from the rebuilt DAT."""
 
 import argparse
+from pathlib import Path
 from struct import unpack_from
 
 from emu.runtime.session import EmuSession
 from tools._id52.dat import unpack
-from tools.analysis.paths import DEFAULT_EEPROM, PROBES
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES, input_name
 from tools.apps.screensaver import ACTIVE, BASE, IDLE, LOGOS, MODEL, SEED, SETTING, SHIFT, THEME
 
 OUT = PROBES / "127/screensaver"
@@ -14,10 +15,14 @@ OUT = PROBES / "127/screensaver"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dark", action="store_true", help="Select Background Color > Black through Display")
-    dark = parser.parse_args().dark
-    output = OUT / "dark" if dark else OUT
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--dat", type=Path, help="1.27 screensaver DAT")
+    args = parser.parse_args()
+    dark = args.dark
+    base = OUT / input_name(args.dat) if args.dat else OUT
+    output = args.out or (base / "dark" if dark else base)
     output.mkdir(parents=True, exist_ok=True)
-    components, _ = unpack((OUT / "screensaver.dat").read_bytes())
+    components, _ = unpack((args.dat or OUT / "screensaver.dat").read_bytes())
     rom, _, dsp, flash = [data for _, data in components]
     session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(), diagnostics=False)
     session._advance_ticks(6500)

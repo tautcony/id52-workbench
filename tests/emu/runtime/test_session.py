@@ -15,6 +15,8 @@ from emu.core.storage import Mounts
 from emu.runtime.images import DeviceImages
 from emu.runtime.session import EmuSession
 from tests.support.firmware_cache import load_firmware_components, load_zh_patched_ext
+from tools._id52 import dat
+from tools._id52.text import run_text
 from tools.analysis.paths import FIXTURES
 from tools.analysis.research.glyphs import render_glyphs
 
@@ -122,7 +124,8 @@ class SessionCoreTests(unittest.TestCase):
         cpu.breakpoints.add(SENTINEL)
 
         positions = [(5, 3), (20, 42), (20, 82), (20, 122), (20, 162), (20, 202), (20, 242)]
-        widths = []
+        font = dat.read_fonts(comps[0], zh_ext)[0]
+        self.assertEqual(len(labels), len(positions) * 64)
         for item, (x, top) in enumerate(positions):
             chunk = labels[item * 64 : (item + 1) * 64].split(b"\x00", 1)[0]
             mem.write_bytes(TEXT, chunk)
@@ -142,9 +145,9 @@ class SessionCoreTests(unittest.TestCase):
             cpu.r[4] = 0
             cpu.pc = 0xFFF10FAE
             self.assertEqual(cpu.run(max_steps=500_000), "breakpoint")
-            widths.append(cpu.r[1] - x)
-
-        self.assertEqual(widths, [100, 50, 125, 50, 50, 125, 100])
+            expected = run_text(chunk, font, zh_ext, mode=1)["advance_px"]
+            self.assertGreater(expected, 0)
+            self.assertEqual(cpu.r[1] - x, expected, f"menu label {item}")
 
     def test_ui_session_renders_and_handles_actions(self):
         comps = load_firmware_components(127)

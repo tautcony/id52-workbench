@@ -88,7 +88,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--voice-tx", action="store_true")
     parser.add_argument("--qso-dat", type=Path, help="Test RX recording on an ID-52E 1.27 DAT with the default EEPROM")
-    parser.add_argument("--out", type=Path, help="Separate output directory for RX recording")
+    parser.add_argument("--out", type=Path, help="Output directory for recordings")
     parser.add_argument("--after-scope", action="store_true", help="Open MR Scope, turn it off and return to VFO before REC")
     args = parser.parse_args()
     if args.after_scope and not args.qso_dat:
@@ -97,7 +97,7 @@ def main() -> None:
         if args.voice_tx or not args.out:
             parser.error("--qso-dat requires --out and excludes --voice-tx")
         return probe_qso(args.qso_dat, args.out, after_scope=args.after_scope)
-    out = PROBES / "127/rec"
+    out = args.out or PROBES / "127/rec"
     out.mkdir(parents=True, exist_ok=True)
     sd = make_fat32_image()
     session = create_session("127", str(DEFAULT_EEPROM), 11400, sd_image=sd)

@@ -191,10 +191,10 @@ app_bytes = pack_sd_app(
 )
 ```
 
-批量构建仓库内全部 3 个 `.APP`（输出至隔离目录 `build/probes/127/sd_apps/`）：
+独立构建、批量构建和合包界面同步导出的 `.APP` 默认放入 `build/sd_apps/`。批量构建可用 `--out-dir` 改目录。交互界面的 FAT16 镜像默认跟随应用目录，指定 `--fat16-img` 后使用指定路径。
 
 ```bash
-python3 -m tools.apps.sd_loader.sd_app_tui --all --out-dir build/probes/127/sd_apps --plain
+python3 -m tools.apps.sd_loader.sd_app_tui --all --plain
 ```
 
 ### Step 4：自动化验证
@@ -208,8 +208,8 @@ python3 -m tools.apps.sd_loader.sd_app_tui --all --out-dir build/probes/127/sd_a
    ```
 3. **带 `sd_loader` 的测试固件构建与检查**
    ```bash
-   python3 -m tools.apps.app_hub --with sd_loader --out build/probes/127/bundle/id52-sd-loader.dat --base 52E127.dat --plain
-   python3 -m tools.apps.app_hub --inspect build/probes/127/bundle/id52-sd-loader.dat --plain
+   python3 -m tools.apps.app_hub --with sd_loader --out build/bundles/52E127-sd-loader.dat --base 52E127.dat --plain
+   python3 -m tools.apps.app_hub --inspect build/bundles/52E127-sd-loader.dat --plain
    ```
 
 ### Step 5：部署到 microSD 卡与电台运行
@@ -224,5 +224,5 @@ python3 -m tools.apps.sd_loader.sd_app_tui --all --out-dir build/probes/127/sd_a
 2. **保护 callee-saved 寄存器**：四个入口中若修改 `R6..R13`，必须成对 `pushm`/`popm`。
 3. **严格遵守 `LCD_BUF` 借用边界**：仅在 `on_render` 执行期间读写 `0x00063D40..0x0006653F`，禁止越界触碰 `0x00066600+` 的 Loader 缓冲区。
 4. **托管句柄配额与防重复关闭**：单应用最多同时打开 4 个文件句柄与 2 个目录句柄；请用标志位跟踪已开句柄并在 `on_exit` 中主动清理，避免重复关闭返回 `FS_ERR_BAD_HANDLE`。
-5. **保持仓库测试隔离**：测试 `.APP` 和 `.dat` 始终输出至 `build/probes/127/` 或临时目录，不覆盖 `build/radio`、`build/<ver>`、`build/zh` 或根目录 `52_eeprom.bin`。
+5. **保持仓库测试隔离**：默认将独立应用放入 `build/sd_apps/`、合包放入 `build/bundles/`。专项实验使用 `build/probes/<fw>/` 或临时目录，不覆盖 `build/radio`、`build/<ver>`、`build/zh` 或根目录 `52_eeprom.bin`。
 6. **真机硬件验证边界**：当前冻结 ABI v1 `sd_loader` 及全部 3 个存量 `.APP` 已在单元测试与 RxCpu 仿真环境中完成全量验证，**真机 RX71M 物理硅片的 SRAM 取指/预取特性、物理 microSD 卡 SDHI 时序与实机刷写行为仍需在真机上最终确认**。

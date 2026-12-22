@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from tools.analysis.paths import SD_APPS
 from tools.apps.rx_asm import (
     R0,
     R1,
@@ -333,8 +334,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--out",
         type=Path,
-        default=Path("build/probes/127/sd_apps/HELLO.APP"),
-        help="Output .APP path",
+        default=SD_APPS / "HELLO.APP",
+        help="Output .APP path (default: %(default)s)",
     )
     args = ap.parse_args(argv)
     app_bytes, meta = build_hello_app()

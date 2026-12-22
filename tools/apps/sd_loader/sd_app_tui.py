@@ -21,13 +21,13 @@ from pathlib import Path
 from emu.core.memory import MemoryBus
 from tools._id52.rxdis import RxDisassembler
 from tools.analysis import sd_image
-from tools.analysis.paths import PROBES
+from tools.analysis.paths import SD_APPS
 from tools.apps import bundle_tui, sd_files, storage_dump
 from tools.apps.sd_loader import demo_app
 from tools.apps.sd_loader import format as app_fmt
 
-DEFAULT_SD_APPS_DIR = PROBES / "127/sd_apps"
-DEFAULT_FAT16_IMG = PROBES / "127/sd_apps/id52-sd-apps.img"
+DEFAULT_SD_APPS_DIR = SD_APPS
+DEFAULT_FAT16_IMG = SD_APPS / "id52-sd-apps.img"
 
 
 @dataclass(frozen=True)
@@ -435,7 +435,6 @@ def _curses_sd_app_selector(
     out_dir = str(default_out_dir)
     check_disasm = default_check_disasm
     fat16_enabled = default_fat16_img is not None
-    fat16_path = str(default_fat16_img or DEFAULT_FAT16_IMG)
     cursor = 0
     status = "按 Space 勾选就绪应用，Enter 构建并校验，q 退出"
 
@@ -456,6 +455,7 @@ def _curses_sd_app_selector(
     c_dim = curses.A_DIM
 
     while True:
+        fat16_path = str(default_fat16_img or Path(out_dir) / DEFAULT_FAT16_IMG.name)
         stdscr.erase()
         max_y, max_x = stdscr.getmaxyx()
 
@@ -578,6 +578,7 @@ def _curses_sd_app_selector(
                 fat16_enabled = True
                 val = bundle_tui._prompt_line(stdscr, max_y - 1, "FAT16 测试镜像路径（回车默认）", fat16_path)
                 if val is not None:
+                    default_fat16_img = Path(val)
                     fat16_path = val
                 status = f"将同时打包 FAT16 测试镜像: {fat16_path}"
             else:
@@ -694,7 +695,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--list", dest="list_apps", action="store_true", help="列出全部已注册的 SD .APP 及迁移状态")
     ap.add_argument("--build", action="append", help="构建指定 .APP（逗号分隔，可重复）")
     ap.add_argument("--all", action="store_true", help="构建全部已就绪的 SD .APP")
-    ap.add_argument("--out-dir", type=Path, default=DEFAULT_SD_APPS_DIR, help="输出 .APP 目录（默认 build/probes/127/sd_apps）")
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_SD_APPS_DIR, help="输出 .APP 目录（默认 build/sd_apps）")
     ap.add_argument("--fat16-img", type=Path, help="同时生成包含 ID-52/Apps/*.APP 的 16 MiB FAT16 测试 SD 镜像")
     ap.add_argument("--inspect", type=Path, help="校验已有 .APP 的头部、ABI、CRC32 与反汇编入口")
     ap.add_argument("--no-disasm", action="store_true", help="跳过 RX71M 反汇编门禁校验")

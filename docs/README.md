@@ -7,6 +7,7 @@
 ### 1. 指南与架构（`docs/`）
 - [仿真控制台与 MCP](emu-console.md) — 启动、限速、输入队列和子系统操作
 - [manual.md](manual.md) — ID-52A/E 固件汉化与虚拟机操作手册（工具用法、DAT 容器格式、字库与写回约束）
+- [默认输出目录](manual.md#输出目录) — 构建、预览、分析和运行目录的用途与覆盖参数
 - [architecture.md](architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
 - [app-dev-guide.md](app-dev-guide.md) — ID-52E 多应用二次开发与 App Hub 架构规划指南
 - [sd-app-dev-guide.md](sd-app-dev-guide.md) — ID-52E microSD 动态应用（`.APP` / ABI v1）开发、打包与验证手册

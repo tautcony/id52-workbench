@@ -13,12 +13,13 @@ import tempfile
 from pathlib import Path
 
 from tools._id52 import dat, preview
+from tools.analysis.paths import PREVIEW
 
 ROOT = Path(__file__).resolve().parents[3]
 GHIDRA_SCRIPTS = ROOT / "tools/analysis"
 
-PATCH = ROOT / "build/zh/patch.json"
-GLYPH_DIR = ROOT / "build/p1_render"
+PATCH = PREVIEW / "patch.json"
+GLYPH_DIR = PREVIEW / "p1_render"
 FB_WIDTH, FB_HEIGHT, FB_STRIDE = 320, 280, 0x280
 FB_SIZE = FB_STRIDE * FB_HEIGHT
 
@@ -116,12 +117,21 @@ def verify_frame(frame, c1, c4, *, glyph_dir=GLYPH_DIR):
     return sum(expected[i : i + 2] != b"\0\0" for i in range(0, FB_SIZE, 2))
 
 
+def _work_paths(parser, argv):
+    parser.add_argument("--work-dir", type=Path, default=PREVIEW, help="预览工作目录（默认 %(default)s）")
+    args = parser.parse_args(argv)
+    args.work_dir = args.work_dir.resolve()
+    args.c1 = args.c1 or args.work_dir / "component1.patched.bin"
+    args.c4 = args.c4 or args.work_dir / "component4.patched.bin"
+    return args
+
+
 def render_main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(prog="id52 text render-glyphs", description="生成字形清单，逐字绘制菜单并核对参考帧")
     parser.add_argument("--backend", choices=("emu", "ghidra"), default="ghidra",
                         help="使用 RX 模拟器或 Ghidra PCode（默认 ghidra）")
-    parser.add_argument("--component1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
-    parser.add_argument("--component4", "--ext", type=Path, default=ROOT / "build/zh/component4.patched.bin")
+    parser.add_argument("--component1", dest="c1", type=Path)
+    parser.add_argument("--component4", "--ext", dest="c4", type=Path)
     parser.add_argument("--row-font", type=int, default=0)
     parser.add_argument("--prepare-only", action="store_true", help="仅根据中文组件生成字形清单")
     ghidra = parser.add_argument_group("Ghidra")
@@ -132,7 +142,8 @@ def render_main(argv: list[str] | None = None):
     emu.add_argument("--spec", type=Path, help="使用已有字形清单，跳过清单生成")
     emu.add_argument("--out", type=Path, help="大端 RGB565 输出路径")
     emu.add_argument("--compare", type=Path, help="小端参考帧，默认在 text.bin 存在时比对")
-    args = parser.parse_args(argv)
+    args = _work_paths(parser, argv)
+    glyph_dir = args.work_dir / "p1_render"
     if args.backend == "ghidra" and any((args.rom, args.spec, args.out, args.compare)):
         parser.error("--rom、--spec、--out 和 --compare 仅用于 --backend emu")
     if args.backend == "emu" and (args.verify or args.ghidra):
@@ -142,19 +153,19 @@ def render_main(argv: list[str] | None = None):
     if args.compare and not args.compare.is_file():
         parser.error(f"找不到参考帧 {args.compare}")
 
-    c4 = args.component4.read_bytes()
-    c1 = args.component1.read_bytes()
+    c4 = args.c4.read_bytes()
+    c1 = args.c1.read_bytes()
     if not args.spec:
-        prepare(c1, c4, args.row_font)
+        prepare(c1, c4, args.row_font, patch=args.work_dir / "patch.json", glyph_dir=glyph_dir)
     if args.prepare_only:
         return 0
     if args.backend == "emu":
         from .glyphs import render_frame
 
-        reference = GLYPH_DIR / "text.bin"
+        reference = glyph_dir / "text.bin"
         return render_frame(
-            args.rom or ROOT / "build/127/component1.bin", c4,
-            args.spec or GLYPH_DIR / "spec.txt", args.out or GLYPH_DIR / "emu_text.bin",
+            args.rom or args.work_dir / "components/component1.bin", c4,
+            args.spec or glyph_dir / "spec.txt", args.out or glyph_dir / "emu_text.bin",
             args.compare or (reference if reference.is_file() else None),
         )
 
@@ -164,26 +175,26 @@ def render_main(argv: list[str] | None = None):
         ghidra = args.ghidra or os.environ.get("GHIDRA", "analyzeHeadless")
         if not shutil.which(ghidra):
             parser.error("找不到 analyzeHeadless，请指定 --ghidra 或使用 --backend emu")
-        specs = (GLYPH_DIR / "spec.txt").read_text().strip()
-        log_path = GLYPH_DIR / "text.log"
+        specs = (glyph_dir / "spec.txt").read_text().strip()
+        log_path = glyph_dir / "text.log"
         with tempfile.TemporaryDirectory(prefix="id52-glyphs-") as project:
             frame_path = Path(project) / "text.bin"
             with log_path.open("w") as log:
                 run = subprocess.run(
-                    [ghidra, project, "glyphs", "-import", str(ROOT / "build/127/component1.elf"),
+                    [ghidra, project, "glyphs", "-import", str(args.work_dir / "components/component1.elf"),
                      "-noanalysis", "-scriptPath", str(GHIDRA_SCRIPTS / "pcode"),
                      "-postScript", "PcodeRunLine.java", "0", str(frame_path), specs,
-                     str(Path(args.component4).resolve())],
+                     str(Path(args.c4).resolve())],
                     cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
                 )
             if run.returncode or not frame_path.is_file():
                 raise SystemExit(f"PCode rendering failed. See {log_path}")
             frame = frame_path.read_bytes()
 
-    count = verify_frame(frame, c1, c4)
+    count = verify_frame(frame, c1, c4, glyph_dir=glyph_dir)
     if args.verify is None:
-        (GLYPH_DIR / "text.bin").write_bytes(frame)
-        write_frame_png(frame, GLYPH_DIR / "text.png")
+        (glyph_dir / "text.bin").write_bytes(frame)
+        write_frame_png(frame, glyph_dir / "text.png")
     print(f"pixel verification passed: original per-state ramps, "
           f"{FB_WIDTH}x{FB_HEIGHT}, ink_pixels={count}, text pixels match")
     return 0
@@ -194,6 +205,7 @@ def write_frame_png(raw: bytes, out: Path) -> None:
     for index, (value,) in enumerate(struct.iter_unpack("<H", raw[:FB_SIZE])):
         y, x = divmod(index, FB_WIDTH)
         canvas.set_rgb(x, y, preview.rgb565_to_rgb888(value))
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(canvas.png())
 
 
@@ -212,8 +224,8 @@ def frame_png_main(argv: list[str] | None = None) -> int:
 
 def measure_main(argv: list[str] | None = None):
     ap = argparse.ArgumentParser(prog="id52 text measure-width", description="测量菜单标题和各行文字的像素宽度")
-    ap.add_argument("--c1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
-    ap.add_argument("--c4", type=Path, default=ROOT / "build/zh/component4.patched.bin")
+    ap.add_argument("--c1", type=Path)
+    ap.add_argument("--c4", type=Path)
     ap.add_argument("--row-font", type=int, default=0, help="font index for the title and menu rows")
     ap.add_argument(
         "--ghidra",
@@ -225,9 +237,9 @@ def measure_main(argv: list[str] | None = None):
             )
         ),
     )
-    args = ap.parse_args(argv)
+    args = _work_paths(ap, argv)
     c1 = args.c1.read_bytes()
-    patch = json.loads((ROOT / "build/zh/patch.json").read_text())
+    patch = json.loads((args.work_dir / "patch.json").read_text())
     entries = [x for x in patch["entries"]
                if not x.get("synthetic") and x["key"] != "set.display.item"]
     entries.sort(key=lambda x: (x["key"] != "title", x["slot_offset"]))
@@ -251,7 +263,7 @@ def measure_main(argv: list[str] | None = None):
         rows.append(raw + b"\0" * (64 - len(raw)))
         fi = args.row_font
         expected.append(preview.run_text(raw, fonts[fi], c4, mode=1)["advance_px"])
-    out = ROOT / "build/zh/p1-measure-input.bin"
+    out = args.work_dir / "p1-measure-input.bin"
     out.write_bytes(b"".join(rows))
     print("expected advances via dat.read_fonts/preview.run_text:", expected)
     print("patched c1 bytes:", len(c1), "c4 glyph image:", len(c4))
@@ -269,15 +281,15 @@ def measure_main(argv: list[str] | None = None):
             str(td / "proj"),
             "p1measure",
             "-import",
-            str(ROOT / "build/127/component1.elf"),
+            str(args.work_dir / "components/component1.elf"),
             "-noanalysis",
             "-scriptPath",
             str(td / "scripts"),
             "-postScript",
             "MeasureP1.java",
-            str(args.c1),
+            str(args.c1.resolve()),
             str(out),
-            str(args.c4),
+            str(args.c4.resolve()),
             str(args.row_font),
             str(len(entries)),
         ]
@@ -288,7 +300,7 @@ def measure_main(argv: list[str] | None = None):
         r"line=(\d+) bytes=(\d+) measure_ok=(\w+) stop=([0-9a-f]+) consumed=(\d+) advance=(\d+)",
         run.stdout,
     )
-    runpath = ROOT / f"build/zh/p1-measure-run-font{args.row_font}.txt"
+    runpath = args.work_dir / f"p1-measure-run-font{args.row_font}.txt"
     runpath.write_text(
         "\n".join(
             f"line={i} bytes={b} ok={ok} stop={pc} consumed={n} advance={w}"
@@ -311,18 +323,18 @@ def measure_main(argv: list[str] | None = None):
 
 def loop_main(argv: list[str] | None = None):
     parser = argparse.ArgumentParser(prog="id52 text render-lines", description="执行固件的整行文字绘制循环")
-    parser.add_argument("--c1", type=Path, default=ROOT / "build/zh/component1.patched.bin")
-    parser.add_argument("--c4", type=Path, default=ROOT / "build/zh/component4.patched.bin")
+    parser.add_argument("--c1", type=Path)
+    parser.add_argument("--c4", type=Path)
     parser.add_argument("--font", type=int, default=0, help="font index for title and menu rows")
     parser.add_argument("--selected-ramp", type=lambda x: int(x, 0), default=0x0C)
     parser.add_argument("--normal-ramp", type=lambda x: int(x, 0), default=0x0A)
     parser.add_argument("--ghidra", type=Path, default=Path(os.environ.get(
         "GHIDRA", "analyzeHeadless")))
-    args = parser.parse_args(argv)
+    args = _work_paths(parser, argv)
 
     c1 = args.c1.read_bytes()
     c4 = args.c4.read_bytes()
-    patch = json.loads((ROOT / "build/zh/patch.json").read_text(encoding="utf-8"))
+    patch = json.loads((args.work_dir / "patch.json").read_text(encoding="utf-8"))
     # The Display entry belongs to the parent menu.
     entries = [entry for entry in patch["entries"]
                if not entry.get("synthetic") and entry["key"] != "set.display.item"]
@@ -333,7 +345,7 @@ def loop_main(argv: list[str] | None = None):
     if not 0 <= args.font < len(fonts):
         raise SystemExit(f"font index out of range: {args.font}")
 
-    glyph_map_path = ROOT / "build/zh/glyphs.json"
+    glyph_map_path = args.work_dir / "glyphs.json"
     glyph_data = json.loads(glyph_map_path.read_text(encoding="utf-8"))
     mapping = {char: int(code, 0) for char, code in glyph_data["mapping"].items()}
     all_hanzi = {ch for entry in entries for ch in entry["zh"]
@@ -379,7 +391,7 @@ def loop_main(argv: list[str] | None = None):
         font_index = args.font
         expected.append(preview.run_text(text, fonts[font_index], c4, mode=1)["advance_px"])
 
-    out_dir = ROOT / "build/p1_loop"
+    out_dir = args.work_dir / "p1_loop"
     out_dir.mkdir(parents=True, exist_ok=True)
     labels_path = out_dir / "labels.bin"
     labels_path.write_bytes(label_data)
@@ -397,7 +409,7 @@ def loop_main(argv: list[str] | None = None):
         project.mkdir()
         shutil.copy2(script, scripts / script.name)
         cmd = [str(args.ghidra), str(project), "p1loop",
-               "-import", str(ROOT / "build/127/component1.elf"), "-noanalysis",
+               "-import", str(args.work_dir / "components/component1.elf"), "-noanalysis",
                "-scriptPath", str(scripts), "-postScript", script.name,
                str(args.c1.resolve()), str(args.c4.resolve()), str(labels_path.resolve()),
                hex(args.selected_ramp), hex(args.normal_ramp), ",".join(map(str, expected)),

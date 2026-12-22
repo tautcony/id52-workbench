@@ -8,11 +8,13 @@ import json
 import re
 from pathlib import Path
 
+from tools.analysis.paths import PREVIEW
+
 from . import dat as id52_dat
 
 ROOT = Path(__file__).resolve().parents[2]
 STOCK = ROOT / "52E127.dat"
-CANDIDATE = ROOT / "build/zh/52E127-zh-proto-verify-only.dat"
+CANDIDATE = PREVIEW / "52E127-zh-proto-verify-only.dat"
 BANKS = ((3, 0x1FFF0, 0, 0x20000), (4, 0xEFFFF0, 0x20000, 0xF00000),
          (5, 0xF9FFF0, 0xF00000, 0xFA0000), (6, 0xFBFFF0, 0xFA0000, 0xFC0000))
 BANK1_FIELD, BANK1_RESOURCE_MARKER, BANK1_START, BANK1_END = BANKS[1]
@@ -220,15 +222,19 @@ def validate_font0_resources(resource_path: Path, stock_c4: bytes, c1: bytes,
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="id52 update check", description=__doc__)
     ap.add_argument("--stock", type=Path, default=STOCK)
-    ap.add_argument("--candidate", type=Path, default=CANDIDATE)
+    ap.add_argument("--work-dir", type=Path, default=PREVIEW, help="预览工作目录（默认 %(default)s）")
+    ap.add_argument("--candidate", type=Path)
     ap.add_argument("--resources", type=Path,
-                    default=ROOT / "build/zh/component4.patched.bin",
                     help="complete patched component4.bin (default: main prototype artifact)")
-    ap.add_argument("--glyph-map", type=Path, default=ROOT / "build/zh/glyphs.json",
+    ap.add_argument("--glyph-map", type=Path,
                     help="glyph mapping/metrics JSON used to verify font-0 code compatibility")
-    ap.add_argument("--prototype-glyph-map", type=Path, default=ROOT / "build/zh/glyphs.json",
+    ap.add_argument("--prototype-glyph-map", type=Path,
                     help="prototype code map that font-0 mapping must match")
     args = ap.parse_args(argv)
+    args.candidate = args.candidate or args.work_dir / CANDIDATE.name
+    args.resources = args.resources or args.work_dir / "component4.patched.bin"
+    args.glyph_map = args.glyph_map or args.work_dir / "glyphs.json"
+    args.prototype_glyph_map = args.prototype_glyph_map or args.work_dir / "glyphs.json"
     stock_pairs, stock_meta = id52_dat.unpack(args.stock.read_bytes())
     stock = dict(stock_pairs)
     candidate_raw = args.candidate.read_bytes()

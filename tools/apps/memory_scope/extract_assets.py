@@ -8,13 +8,16 @@ Re-extracts snippets from `52PLUSE113.dat`:
 
 from __future__ import annotations
 
+import argparse
 import json
 from hashlib import sha256
 from pathlib import Path
 
 from tools._id52 import dat
+from tools.analysis.paths import ASSET_OUTPUT
 
 PLUS_SHA256 = "6003a147bdc8fc95c595b34febfe57e8b36a5ea663e89ef9429e242f375060bc"
+GENERATED = ASSET_OUTPUT / "memory_scope"
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 RX_RANGES = {
@@ -25,7 +28,7 @@ RX_RANGES = {
 }
 
 
-def extract(plus_dat: Path = Path("52PLUSE113.dat"), out_dir: Path = ASSETS_DIR) -> None:
+def extract(plus_dat: Path = Path("52PLUSE113.dat"), out_dir: Path = GENERATED) -> None:
     raw = plus_dat.read_bytes()
     if sha256(raw).hexdigest() != PLUS_SHA256:
         raise ValueError(f"Expected unmodified 52PLUSE113.dat at {plus_dat}")
@@ -62,4 +65,6 @@ def extract(plus_dat: Path = Path("52PLUSE113.dat"), out_dir: Path = ASSETS_DIR)
 
 
 if __name__ == "__main__":
-    extract()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=GENERATED, help="Asset directory (default: %(default)s)")
+    extract(out_dir=parser.parse_args().out)

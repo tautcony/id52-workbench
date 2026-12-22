@@ -1,6 +1,7 @@
 """Trace 1.27 SD cache writers and verify CMD8 with synthetic register responses."""
 import argparse
 from collections import Counter
+from pathlib import Path
 from unittest.mock import patch
 
 from emu.core.memory import MemoryBus
@@ -67,7 +68,7 @@ class TraceBus(MemoryBus):
             print(f"{phase} first={self.first[key]} pc={pc:#010x} {op} {addr:#x}={value:#x} n={count}")
 
 
-def baseline():
+def baseline(out: Path = OUT):
     s = create_session("127", str(DEFAULT_EEPROM), 6500)
     mem = s.mem
     assert isinstance(mem, TraceBus)
@@ -79,7 +80,7 @@ def baseline():
     def sample():
         print(f"{mem.phase} t={s.ticks} cb/cc={mem.ram_low[0x4F9CB:0x4F9CD].hex()} "
               f"descriptor={mem.read_u32(0x3F4BC)} index={mem.read_u16(0xFF8942)}")
-        (OUT / f"{mem.phase}.png").write_bytes(s.render_png())
+        (out / f"{mem.phase}.png").write_bytes(s.render_png())
 
     mem.phase = "ready"
     # Fresh ICF starts on VOICE, then DUP/TONE in SET.
@@ -182,8 +183,8 @@ def verify_cmd8():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cmd8", action="store_true", help="Only run CMD8 controls through tick 5500")
+    parser.add_argument("--out", type=Path, default=OUT)
     args = parser.parse_args()
-    OUT.mkdir(parents=True, exist_ok=True)
     with patch("emu.runtime.machine.MemoryBus", TraceBus):
         if args.cmd8:
             verify_cmd8()
@@ -191,4 +192,5 @@ if __name__ == "__main__":
             for cd, ready in [(0, 0x2000), (0x20, 0), (0x20, 0x2000)]:
                 controller(cd, ready)
             controller(0x20, 0x2000, complete_first=True)
-            baseline()
+            args.out.mkdir(parents=True, exist_ok=True)
+            baseline(args.out)

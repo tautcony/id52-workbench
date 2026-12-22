@@ -11,13 +11,14 @@ import struct
 from pathlib import Path
 from typing import Any
 
+from tools.analysis.paths import BUILD
+
 from . import bitmaps
 from .dat import COMPONENT1_BASE as BASE
 from .dat import read_source, unpack
 
 STOCK_DAT = Path("52E127.dat")
 STOCK_CATALOG = Path("wordlists/id52e_127_menu_catalog.json")
-BUILD_CATALOG = Path("build/zh/menu_catalog.json")
 
 ITEM_TABLE = 0x2AF84              # 条目表起点（FUN_ffe22823：&UNK_ffe2af84 + idx*0x44 + lang*0xc）
 ITEM_STRIDE = 0x44
@@ -762,7 +763,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52 catalog", description="ID-52 固件文案清单提取")
     parser.add_argument("--dat", type=Path, default=STOCK_DAT)
     parser.add_argument("--components", type=Path, help="核对已有目录中的原厂 component1.bin 和 component4.bin")
-    parser.add_argument("--out", type=Path, help=f"默认输出 {STOCK_CATALOG}")
+    parser.add_argument("--out", type=Path, help="默认输出 build/catalog/<底包名>-menu.json")
     parser.add_argument("--bitmap-dir", type=Path, help="导出带图像 ID 的 component4 原图总览")
     args = parser.parse_args(argv)
 
@@ -779,7 +780,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.bitmap_dir:
         bitmaps.atlas(component4, catalog["bitmaps"], args.bitmap_dir)
     print(f"位图资源  : {len(catalog['bitmaps'])} 张，双语标签 {len(catalog['bitmap_texts'])} 组")
-    out = args.out or (STOCK_CATALOG if args.dat.resolve() == STOCK_DAT.resolve() else BUILD_CATALOG)
+    out = args.out or BUILD / "catalog" / f"{args.dat.stem}-menu.json"
     write_catalog(out, catalog)
     print_summary(catalog)
     print(f"输出: {out}")

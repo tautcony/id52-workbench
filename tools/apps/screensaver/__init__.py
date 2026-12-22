@@ -1,7 +1,7 @@
 """ID-52E 1.27 Screen Saver app (app_id=1).
 
 Loads dual-theme logo PNGs from `tools/apps/screensaver/assets/`.
-To re-extract PNGs from `52PLUSE113.dat`, run `python3 -m tools.apps.screensaver.extract_assets`.
+To re-extract PNGs from `52PLUSE113.dat`, run `python3 -m tools.apps.screensaver.extract_assets --out tools/apps/screensaver/assets`.
 """
 
 from __future__ import annotations
@@ -286,7 +286,7 @@ def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[t
     if not manifest_path.exists():
         raise FileNotFoundError(
             f"Missing Screen Saver assets at {manifest_path}. "
-            "Run `python3 -m tools.apps.screensaver.extract_assets` to extract them."
+            "Run `python3 -m tools.apps.screensaver.extract_assets --out tools/apps/screensaver/assets` to extract them."
         )
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     blob = bytearray()
@@ -461,4 +461,8 @@ def build_dat(path, transform):
 
 
 if __name__ == "__main__":
-    build_dat(PROBES / "127/screensaver/screensaver.dat", patch)
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=PROBES / "127/screensaver/screensaver.dat")
+    build_dat(parser.parse_args().out, patch)

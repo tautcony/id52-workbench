@@ -8,10 +8,14 @@ Regenerates 2048 artwork:
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+from tools.analysis.paths import ASSET_OUTPUT
+
+GENERATED = ASSET_OUTPUT / "game_2048"
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 TILE_SIZE = 52
@@ -321,11 +325,13 @@ def generate_dark_menu_only(out_dir: Path) -> int:
     return len(files)
 
 
-def generate_all(assets_dir: Path = ASSETS_DIR) -> None:
+def generate_all(assets_dir: Path = GENERATED) -> None:
     n_light = generate_theme(False, assets_dir / "light")
     n_dark = generate_dark_menu_only(assets_dir / "dark")
     print(f"Generated {n_light} light + {n_dark} dark-menu PNG sprites -> {assets_dir}")
 
 
 if __name__ == "__main__":
-    generate_all()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=GENERATED, help="Asset directory (default: %(default)s)")
+    generate_all(parser.parse_args().out)

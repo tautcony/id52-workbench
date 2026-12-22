@@ -71,14 +71,14 @@ ID-52E 1.27 汉化版将原厂日文界面替换为简体中文，涵盖九宫�
 
 ### 构建与运行
 
-将 `firmware.dat` 和 `settings.icf` 替换为原厂 1.27 固件和配置文件的实际路径。第二条命令中的汉化包文件名也要随原文件名调整，在扩展名前加 `-zh`。
+将 `firmware.dat` 和 `settings.icf` 替换为原厂 1.27 固件和配置文件的实际路径。第二条命令中的汉化包文件名也要随原文件名调整，构建目录使用底包文件名去掉扩展名，汉化包名在这个名称后加 `ZH.DAT`。
 
 ```sh
 uv run --locked id52 build --dat firmware.dat --verify
-uv run --locked id52 runtime build/zh/menu/firmware-zh.dat build/radio-zh --icf settings.icf
+uv run --locked id52 runtime build/translations/firmware/firmwareZH.DAT build/radio-zh --icf settings.icf
 ./emu.sh --dir build/radio-zh
 ```
 
 再次启动时只需运行最后一条命令。打开[控制台](http://127.0.0.1:8520)，点击「连续运行」。汉化版使用独立目录 `build/radio-zh`，与原厂设备分别保存设置。
 
-[构建产物与进阶验证](docs/manual.md#9-离线汉化与验证) · [译文与字形维护](docs/evidence/menu-catalog.md#3-词表)
+[默认输出目录](docs/manual.md#输出目录) · [构建产物与进阶验证](docs/manual.md#9-离线汉化与验证) · [译文与字形维护](docs/evidence/menu-catalog.md#3-词表)

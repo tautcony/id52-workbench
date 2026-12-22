@@ -46,7 +46,7 @@ from typing import Any
 
 from tools._id52 import dat
 from tools._id52 import update as update_tool
-from tools.analysis.paths import PROBES
+from tools.analysis.paths import bundle_output
 from tools.apps import bundle_tui, fw_resolve
 from tools.apps.rx_asm import BASE
 from tools.apps.screensaver import TABLE as SETTINGS_TABLE_OFF
@@ -953,8 +953,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--with", "--modules", dest="with_modules", action="append", help="仅安装指定模块（逗号分隔，可重复；默认全选）")
     ap.add_argument("--skip", "--without", dest="skip_modules", action="append", help="跳过指定模块（逗号分隔，可重复）")
     ap.add_argument("--all", action="store_true", help="安装全部模块（默认行为，可配合 --skip 使用）")
-    ap.add_argument("--out", type=Path, default=PROBES / "127/bundle/id52-bundle.dat", help="输出 .dat 路径")
-    ap.add_argument("--base", type=Path, default=Path("52E127.dat"), help="原厂 52E127.dat 路径")
+    ap.add_argument("--out", type=Path, help="输出路径（默认 build/bundles/<底包文件名去扩展名>-bundle.dat）")
+    ap.add_argument("--base", type=Path, default=Path("52E127.dat"), help="原厂 DAT 路径（默认 %(default)s）")
     ap.add_argument("--bank1-version", help="显式指定 Bank 1 版本号")
     ap.add_argument("--inspect", type=Path, help="检查并校验已有 App Hub .dat 的模块清单与 CRC32")
     ap.add_argument("--plain", "--no-color", dest="plain", action="store_true", help="禁用 ANSI 颜色输出")
@@ -1001,7 +1001,7 @@ def main(argv: list[str] | None = None) -> int:
         export_sd_apps_dir = choice.export_sd_apps_dir
     else:
         names = ["all"] if (args.all or not with_list) else with_list
-        out_path = args.out
+        out_path = args.out or bundle_output(args.base)
         base_dat = args.base
         bank1_version = args.bank1_version
 

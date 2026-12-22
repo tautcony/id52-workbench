@@ -31,6 +31,7 @@ uv run --locked python -m tools.analysis.prepare_fixtures
 ```
 
 - `build/tests/fixtures/` 存放从原厂 DAT、ICF 和词表生成的独立测试输入。测试和探针只读。单测可写文件使用带 `id52-test-` 前缀的随机临时目录。
+- 按[输出目录表](docs/manual.md#输出目录)存放构建和分析产物。通用工具按输入命名，固定版探针使用实际实验版本。并行构建、同名底包或多种模块组合用独立输出目录。
 - `build/probes/<版本>/<实验名>/` 存放诊断输出和专项实验用的可写镜像。并行执行相同实验时使用不同子目录。不要把活动目录作为自动化用例的默认输入。
 - 以下地址限 1.27，跨版本先重新定位。默认 `--fw 127` 读取 `build/tests/fixtures/127/`，EEPROM 默认使用从 ICF 转换的 `build/tests/fixtures/eeprom.bin`，启动 6500 ticks。可显式传入 `--eeprom 路径`。静态查询只需 component1，动态探测还读 component4 和可选 component3。
 

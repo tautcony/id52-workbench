@@ -29,7 +29,7 @@ from typing import Any
 from emu.core.memory import MemoryBus
 from tools._id52 import dat
 from tools._id52.rxdis import RxDisassembler
-from tools.analysis.paths import BUILD, FIXTURES
+from tools.analysis.paths import BUILD, FIXTURES, input_name
 
 
 @dataclass(frozen=True)
@@ -795,26 +795,20 @@ def export_skeleton(rom_path: Path, out_dir: Path, profile_name: str = "auto") -
     }
 
 
-def default_rom_path() -> Path:
-    candidates = [
-        FIXTURES / "127" / "component1.bin",
-        BUILD / "127" / "component1.bin",
-    ]
-    for p in candidates:
-        if p.exists():
-            return p
-    return candidates[0]
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="生成 ID-52 / ID-52 PLUS CODE_HI 伪 C 参考骨架到 build/pseudoc/")
-    parser.add_argument("--rom", type=Path, default=default_rom_path(), help="2 MiB CODE_HI / component1.bin 或原厂 .dat 路径")
-    parser.add_argument("--out", type=Path, default=BUILD / "pseudoc" / "127", help="输出目录（默认 build/pseudoc/127）")
+    parser.add_argument("--rom", type=Path, default=FIXTURES / "127/component1.bin", help="2 MiB CODE_HI / component1.bin 或原厂 .dat 路径（默认 %(default)s）")
+    parser.add_argument("--out", type=Path, help="输出目录（默认 build/pseudoc/<镜像名>，component1.bin 和 CODE_HI.BIN 使用所在目录名）")
     parser.add_argument("--profile", choices=("auto", *PROFILES.keys()), default="auto", help="分区配置（默认 auto 自动识别）")
     args = parser.parse_args(argv)
     if not args.rom.exists():
         print(f"缺少固件镜像：{args.rom}")
         return 2
+    if args.out is None:
+        label = input_name(args.rom)
+        if args.rom.name.lower() in {"component1.bin", "code_hi.bin"}:
+            label = args.rom.parent.resolve().name or label
+        args.out = BUILD / "pseudoc" / label
     stats = export_skeleton(args.rom, args.out, profile_name=args.profile)
     print(
         f"已生成伪 C 骨架 -> {args.out} (profile={stats['profile']})\n"

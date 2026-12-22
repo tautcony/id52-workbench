@@ -241,7 +241,7 @@ if __name__ == "__main__":
         if not 0 <= reg < 16 or pc in watches:
             parser.error("expected one register 0..15 per PC")
         watches[pc] = reg
-    output = args.output or PROBES / Path(args.fw).name / "profile"
+    output = args.output or PROBES / Path(args.fw).resolve().name / "profile"
     session = create_session(args.fw, args.eeprom, 0)
     if args.benchmark or args.guest:
         session.rtc.start = datetime(2026, 12, 17, 12)

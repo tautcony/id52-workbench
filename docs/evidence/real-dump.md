@@ -15,10 +15,10 @@
 从仓库根目录构建测试卡上的应用。
 
 ```sh
-uv run --locked python -m tools.apps.storage_dump --output build/probes/127/storage-dump/SD_DUMP.APP
+uv run --locked python -m tools.apps.storage_dump
 ```
 
-将应用复制到测试卡的 `ID-52/Apps/`。从 `SET → Others → Information → App Hub → SD App Loader` 选择 `SD_DUMP.APP`，确认页按 [MENU] 切换 OSIS 显示，按 [ENT] 开始，运行中按 [VFO/MHz] 请求中止。文件写入 `C:\ID-52\Dump\`。请使用独立测试卡并核对可用空间，避免覆盖已有备份。诊断含敏感设备信息，分享前检查并脱敏。
+将 `build/sd_apps/SD_DUMP.APP` 复制到测试卡的 `ID-52/Apps/`。从 `SET → Others → Information → App Hub → SD App Loader` 选择 `SD_DUMP.APP`，确认页按 [MENU] 切换 OSIS 显示，按 [ENT] 开始，运行中按 [VFO/MHz] 请求中止。文件写入 `C:\ID-52\Dump\`。请使用独立测试卡并核对可用空间，避免覆盖已有备份。诊断含敏感设备信息，分享前检查并脱敏。
 
 ## 1. 核心结论与证据等级
 

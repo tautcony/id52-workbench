@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
+from tools.analysis.paths import SD_APPS
 from tools.apps.rx_asm import (
     R0,
     R1,
@@ -1683,8 +1684,8 @@ def main() -> None:
         "-o",
         "--output",
         type=Path,
-        default=Path("SD_FILES.APP"),
-        help="Output .APP file path (default: SD_FILES.APP)",
+        default=SD_APPS / "SD_FILES.APP",
+        help="Output .APP path (default: %(default)s)",
     )
     args = parser.parse_args()
     blob, info = build_sd_files_app_with_info()

@@ -16,7 +16,7 @@ from emu.runtime.models import ID52_PLUS_MODEL
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
 from tools._id52.dat import pack, unpack, word_swap
-from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES, PROBES
+from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES, PROBES, input_name
 from tools.apps.fw_resolve import BASE, resolve_profile
 from tools.apps.memory_scope import FREQ, OUT, SCOPE, SLOTS, STATE, STRIDE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
@@ -90,7 +90,7 @@ def run(args):
         captures = args.out or PROBES / "plus113/scope"
     else:
         path = args.dat or (PROBES / fw / "bundle/id52-bundle.dat" if fw else OUT / "memory-scope.dat")
-        captures = args.out or path.parent / "rf"
+        captures = args.out or (PROBES / fw / "scope" / input_name(path) if args.dat else path.parent / "rf")
     captures.mkdir(parents=True, exist_ok=True)
     raw = path.read_bytes()
     if args.raw_display:

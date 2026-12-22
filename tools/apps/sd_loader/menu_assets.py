@@ -10,15 +10,18 @@ Chinese labels via firmware font 3 when `zh_cn` is bundled.
 
 from __future__ import annotations
 
+import argparse
 from pathlib import Path
 from struct import pack
 
 from PIL import Image, ImageDraw, ImageFont
 
 from tools._id52 import dat, menu_tiles
+from tools.analysis.paths import ASSET_OUTPUT
 from tools.apps import app_hub as hub
 from tools.apps.screensaver.extract_assets import image_to_rgb565_be
 
+GENERATED = ASSET_OUTPUT / "sd_loader"
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
 MENU_ICO_W, MENU_ICO_H = 106, 55
@@ -196,7 +199,7 @@ def _load_png_items(folder: Path, files: list[tuple[str, tuple[int, int]]]) -> l
     if not folder.is_dir():
         raise FileNotFoundError(
             f"Missing sd_loader assets directory {folder}. "
-            "Run `python3 -m tools.apps.sd_loader.menu_assets` to generate them."
+            "Run `python3 -m tools.apps.sd_loader.menu_assets --out tools/apps/sd_loader/assets` to generate them."
         )
     items: list[bytes] = []
     for fname, expected_size in files:
@@ -259,7 +262,7 @@ def build_menu_sprites(
     return b"".join(pack(">I", off) for off in offsets) + bytes(payload)
 
 
-def generate_all(assets_dir: Path = ASSETS_DIR) -> int:
+def generate_all(assets_dir: Path = GENERATED) -> int:
     """Generate Light & Dark Main MENU icon and label PNGs into assets/{light,dark}/."""
     count = 0
     for dark, subdir in ((False, "light"), (True, "dark")):
@@ -273,4 +276,6 @@ def generate_all(assets_dir: Path = ASSETS_DIR) -> int:
 
 
 if __name__ == "__main__":
-    generate_all()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=GENERATED, help="Asset directory (default: %(default)s)")
+    generate_all(parser.parse_args().out)

@@ -20,6 +20,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from tools._id52 import dat as datmod
+from tools.analysis.paths import BUILD, input_name
 
 SMALL_FONT_LAYOUT = {
     1: (4, 6),   # (scale, cols)
@@ -438,11 +439,13 @@ def render_samples(c1: bytes, c4: bytes, out_dir: Path, dat_name: str) -> list[s
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--dat", type=Path, default=REPO_ROOT / "52E127.dat", help="输入官方 DAT 文件路径")
-    parser.add_argument("--images-dir", type=Path, default=REPO_ROOT / "docs/images/fonts", help="样张 PNG 输出目录")
+    parser.add_argument("--images-dir", type=Path, help="样张 PNG 输出目录（默认 build/fonts/<底包名>）")
     parser.add_argument("--json", type=Path, default=None, help="可选：导出结构化基线 JSON")
     parser.add_argument("--no-images", action="store_true", help="仅统计并打印基线信息，不生成 PNG")
     args = parser.parse_args(argv)
 
+    if args.images_dir is None:
+        args.images_dir = BUILD / "fonts" / input_name(args.dat)
     raw = args.dat.read_bytes()
     images, _ = datmod.unpack(raw)
     c1, c4 = images[0][1], images[3][1]

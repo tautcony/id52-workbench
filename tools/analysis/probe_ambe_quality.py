@@ -1,5 +1,6 @@
 """Compare ID-50 QUICK speech synthesis offline using identical firmware frames."""
 
+import argparse
 import importlib
 import math
 import struct
@@ -16,6 +17,7 @@ from pymbelib.core import synth
 
 from emu.hardware.board.ambe import unpack_id50_frame
 from tools._id52.runtime import create_directory
+from tools.analysis.paths import PROBES
 from tools.analysis.probe_hw import create_runtime_session
 
 
@@ -78,7 +80,9 @@ def render(path, frames, decoder):
 
 
 def main():
-    output = Path("build/probes/50J105/ambe-quality")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--out", type=Path, default=PROBES / "50J105/ambe-quality")
+    output = parser.parse_args().out
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
         tmp = Path(directory)

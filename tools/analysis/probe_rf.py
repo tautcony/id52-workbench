@@ -1,18 +1,19 @@
 """Capture stock ID-50/ID-52 PLL writes and ADC reads around Band Scope."""
 
-import sys
+import argparse
 from pathlib import Path
 
 from emu.hardware.onchip.gpio import PORTA, PORTF
-from tools.analysis.paths import DEFAULT_EEPROM
+from tools.analysis.paths import DEFAULT_EEPROM, PROBES
 from tools.analysis.probe_hw import create_runtime_session, create_session
 
 
-def main(fw):
-    out = Path("build/probes") / fw / "rf"
+def main(fw, mode=None, out=None):
+    default_dir = PROBES / Path(fw).resolve().name / "rf"
+    out = out or default_dir
     out.mkdir(parents=True, exist_ok=True)
     direct = fw == "50J105"
-    s = create_runtime_session(out / "device", 6500) if direct else create_session(fw, str(DEFAULT_EEPROM), 6500)
+    s = create_runtime_session(default_dir / "device", 6500) if direct else create_session(fw, str(DEFAULT_EEPROM), 6500)
     boot = s.save_snapshot()
     events = []
 
@@ -39,7 +40,7 @@ def main(fw):
             events.append((s.ticks, "adc", channel, s.rf.tuned[channel - 6], value))
         return value
 
-    if sys.argv[2:] == ["receive"]:
+    if mode == "receive":
         s.rf.configure([dict(frequency_hz=s.rf.tuned[0], bandwidth_hz=4000, strength=100)])
         s._advance_ticks(1200)
         print(s.rf.state(), s.busy_led_on())
@@ -47,7 +48,7 @@ def main(fw):
         assert s.rf.activity(0) == "receiving" and s.busy_led_on()
         return
 
-    if sys.argv[2:] == ["ptt"]:
+    if mode == "ptt":
         s.begin_hold({"key": "PTT"})
         for duration in (300, 900, 600):
             if duration == 600:
@@ -67,7 +68,7 @@ def main(fw):
     ]:
         if direct and case == "air":
             keys = keys[:5]
-        if len(sys.argv) > 2 and case != sys.argv[2]:
+        if mode and case != mode:
             continue
         s.load_snapshot(boot)
         events.clear()
@@ -146,4 +147,9 @@ def main(fw):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fw")
+    parser.add_argument("mode", nargs="?", choices=("receive", "ptt", "air", "single", "dual", "dual_b", "single_b"))
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    main(args.fw, args.mode, args.out)

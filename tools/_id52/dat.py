@@ -701,6 +701,7 @@ def cmd_pack(args) -> int:
                                   base_report["components"][i]["offset"]
                                   + base_report["components"][i]["stored_size"]])
     out = pack(images, base_report["header_versions"], preserved=preserved)
+    Path(args.out).parent.mkdir(parents=True, exist_ok=True)
     Path(args.out).write_bytes(out)
     changed = [i + 1 for i in range(4) if images[i] != base_images[i][1]]
     print(f"改动组件: {changed or '无'}")

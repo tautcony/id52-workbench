@@ -14,6 +14,8 @@ import zlib
 from dataclasses import dataclass
 from pathlib import Path
 
+from tools.analysis.paths import PREVIEW
+
 from . import dat as core
 from .dat import COMPONENT1_BASE as BASE
 from .dat import RESOURCE_BASE as RESOURCE_BASE
@@ -735,6 +737,7 @@ def cmd_glyphsheet(args) -> int:
                     for dx in range(scale):
                         canvas.blend(x0 + x * scale + dx, 10 + y * scale + dy,
                                      "#ffffff", "#101010", 15 - level)
+    Path(args.out).mkdir(parents=True, exist_ok=True)
     (Path(args.out) / "glyph_compare.png").write_bytes(canvas.png())
     print("写出 glyph_compare.png：", " ".join(label for label, _ in cells))
     return 0
@@ -759,14 +762,14 @@ def cmd_splice(args) -> int:
     return 0
 
 
-def run_preview(*, verify: bool = False, show: bool = True) -> int:
+def run_preview(*, verify: bool = False, show: bool = True, output: Path = PREVIEW) -> int:
     """生成三语对照图，仅在 verify 模式执行完整验证。"""
     from tools.analysis.research.screenshots import SCREENSHOT
 
     root = Path(__file__).resolve().parents[2]
-    output = root / "build/zh"
+    output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    components = root / "build/127"
+    components = output / "components"
     cli = [sys.executable, str(root / "tools/id52.py")]
 
     with (output / "run.log").open("w", encoding="utf-8") as log:
@@ -789,19 +792,21 @@ def run_preview(*, verify: bool = False, show: bool = True) -> int:
 
         required = ["component1.elf", *(f"component{i}.bin" for i in range(1, 5))]
         if any(not (components / name).is_file() for name in required):
-            run(*cli, "unpack", "52E127.dat", "build/127")
+            run(*cli, "unpack", "52E127.dat", str(components))
+
+        def step(name, *extra):
+            run(*cli, "preview", name, "--out", str(output), *extra)
 
         if verify:
-            run(*cli, "preview", "analyze")
-        run(*cli, "preview", "baseline")
-        run(*cli, "preview", "inject")
+            step("analyze")
+        step("baseline")
+        step("inject")
         if verify:
-            run(*cli, "preview", "render", "--variant", "zh_stock")
-            run(*cli, "preview", "render", "--variant", "zh", "--injected",
-                "--patched", "build/zh/component4.patched.bin", "--mapping", "build/zh/glyphs.json")
-            run(*cli, "preview", "glyphsheet", "--chars", *"显示设置背光定时器亮度暗屏")
-        for step in ("patch", "render-real", "splice"):
-            run(*cli, "preview", step)
+            step("render", "--variant", "zh_stock")
+            step("render", "--variant", "zh", "--injected")
+            step("glyphsheet", "--chars", *"显示设置背光定时器亮度暗屏")
+        for name in ("patch", "render-real", "splice"):
+            step(name)
 
         image = output / "page_en-jp-zh_splice.png"
         print(f"Display 英 / 日 / 中对照图：{image}")
@@ -810,10 +815,10 @@ def run_preview(*, verify: bool = False, show: bool = True) -> int:
                 webbrowser.open(image.as_uri())
             return 0
 
-        run(*cli, "text", "render-glyphs")
+        run(*cli, "text", "render-glyphs", "--work-dir", str(output))
         report = output / "menu-screen-validation.json"
         if SCREENSHOT.is_file():
-            run(*cli, "screenshot", "check", "--report", str(report), "--comparison-image",
+            run(*cli, "screenshot", "check", "--work-dir", str(output), "--report", str(report), "--comparison-image",
                 str(output / "time_set_reference_vs_render.png"))
         else:
             payload = {
@@ -824,13 +829,13 @@ def run_preview(*, verify: bool = False, show: bool = True) -> int:
             rendered = json.dumps(payload, ensure_ascii=False, indent=2)
             report.write_text(rendered + "\n", encoding="utf-8")
             emit(rendered)
-        run(*cli, "preview", "regress", "--patched-dir", "build/zh/pack_input")
-        run(*cli, "pack", "--base", "52E127.dat", "--src", "build/zh/pack_input",
-            "--out", "build/zh/52E127-zh-proto-verify-only.dat")
+        step("regress", "--patched-dir", str(output / "pack_input"))
+        run(*cli, "pack", "--base", "52E127.dat", "--src", str(output / "pack_input"),
+            "--out", str(output / "52E127-zh-proto-verify-only.dat"))
         run(sys.executable, "-m", "tools.analysis.prepare_fixtures",
-            "--pcode-frame", "build/p1_render/text.bin",
+            "--pcode-frame", str(output / "p1_render/text.bin"),
             *(["--inventory", str(SCREENSHOT.parent)] if SCREENSHOT.is_file() else []))
-        run(sys.executable, "-m", "unittest", "discover", "-s", "tests")
+        run(sys.executable, "-m", "unittest", "discover", "-s", "tests", "-t", ".")
         emit(f"单页复现完成：{output}")
     return 0
 
@@ -839,13 +844,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="id52 preview", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--no-open", action="store_true", help="只生成三语对照图，不自动打开")
+    parser.add_argument("--out", type=Path, default=PREVIEW, help="预览工作目录（默认 %(default)s）")
     commands = parser.add_subparsers(dest="command")
-    commands.add_parser("verify", help="运行完整验证，包括 Ghidra、回归、打包与单元测试")
+    verify = commands.add_parser("verify", help="运行完整验证，包括 Ghidra、回归、打包与单元测试")
+    verify.add_argument("--out", type=Path, default=argparse.SUPPRESS)
 
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--components", default="build/127")
+    common.add_argument("--components", type=Path)
     common.add_argument("--spec", default="wordlists/zh_cn_display.json")
-    common.add_argument("--out", default="build/zh")
+    common.add_argument("--out", type=Path, default=argparse.SUPPRESS)
 
     command = commands.add_parser("analyze", parents=[common])
     command.set_defaults(run=cmd_analyze)
@@ -867,34 +874,42 @@ def main(argv: list[str] | None = None) -> int:
     command.set_defaults(run=cmd_render)
 
     command = commands.add_parser("patch", parents=[common])
-    command.add_argument("--patched", default="build/zh/component4.patched.bin")
-    command.add_argument("--mapping", default="build/zh/glyphs.json")
+    command.add_argument("--patched", type=Path)
+    command.add_argument("--mapping", type=Path)
     command.set_defaults(run=cmd_patch)
 
     command = commands.add_parser("render-real", parents=[common])
-    command.add_argument("--patched-dir", default="build/zh/pack_input")
-    command.add_argument("--mapping", default="build/zh/glyphs.json")
+    command.add_argument("--patched-dir", type=Path)
+    command.add_argument("--mapping", type=Path)
     command.set_defaults(run=cmd_render_real)
 
     command = commands.add_parser("regress", parents=[common])
-    command.add_argument("--patched", default="build/zh/component4.patched.bin")
-    command.add_argument("--mapping", default="build/zh/glyphs.json")
+    command.add_argument("--patched", type=Path)
+    command.add_argument("--mapping", type=Path)
     command.add_argument("--patched-dir", default="")
     command.set_defaults(run=cmd_regress)
 
     command = commands.add_parser("glyphsheet", parents=[common])
-    command.add_argument("--patched", default="build/zh/component4.patched.bin")
-    command.add_argument("--mapping", default="build/zh/glyphs.json")
+    command.add_argument("--patched", type=Path)
+    command.add_argument("--mapping", type=Path)
     command.add_argument("--chars", nargs="*", default=[])
     command.set_defaults(run=cmd_glyphsheet)
 
     command = commands.add_parser("splice", help="拼接英文、日文与汉化预览")
-    command.add_argument("--out", default="build/zh")
+    command.add_argument("--out", type=Path, default=argparse.SUPPRESS)
     command.set_defaults(run=cmd_splice)
 
     args = parser.parse_args(argv)
     if args.command is None:
-        return run_preview(show=not args.no_open)
+        return run_preview(show=not args.no_open, output=args.out)
     if args.command == "verify":
-        return run_preview(verify=True)
+        return run_preview(verify=True, output=args.out)
+    if args.command != "splice":
+        args.components = args.components or args.out / "components"
+    if args.command == "render-real":
+        args.patched_dir = args.patched_dir or args.out / "pack_input"
+    if args.command in {"patch", "regress", "glyphsheet", "render-real"} or getattr(args, "injected", False):
+        if args.command != "render-real":
+            args.patched = args.patched or args.out / "component4.patched.bin"
+        args.mapping = args.mapping or args.out / "glyphs.json"
     return args.run(args)

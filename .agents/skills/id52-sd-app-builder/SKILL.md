@@ -21,7 +21,7 @@ Create, package, and verify native RX71M `.APP` binaries (**frozen ABI v1**, mag
 - `LCD_BUF` (`0x00063D40..0x0006653F`, 320×16×2 B RGB565): May be borrowed **only during `on_render`** (e.g. for custom strip rendering or progress bars); never assume contents persist across frames and never write outside `on_render`.
 - Loader private buffers (`0x00066600..0x000669FF`): `HDR_BUF`, `PATH_BUF`, `LINE_BUF`, GRP_FS buffers. Strictly off-limits to apps.
 - Managed resource limits: Up to **4 open file handles** (`MAX_OPEN_FILES = 4`) and **2 open directory handles** (`MAX_OPEN_DIRS = 2`) per running app via managed `API_FN_FS_*` wrappers; exceeding returns `FS_ERR_HANDLE_FULL`, closing an unknown/already-closed handle returns `FS_ERR_BAD_HANDLE`.
-- Isolation: Keep all generated probe outputs under `build/probes/127/` or a temporary directory. Never overwrite `build/radio`, `build/<ver>`, `build/zh`, or root `52_eeprom.bin`.
+- Isolation: Keep all generated probe outputs under `build/probes/<fw>/` or a temporary directory. Never overwrite `build/radio`, `build/<ver>`, `build/zh`, or root `52_eeprom.bin`.
 
 ## Steps
 
@@ -80,9 +80,9 @@ python3 -m unittest tests.tools.apps.test_sd_loader tests.tools.apps.test_sd_fil
 3. Build all bundled `.APP`s and inspect the test `.dat`:
 
 ```bash
-python3 -m tools.apps.sd_loader.sd_app_tui --all --out-dir build/probes/127/sd_apps --plain
-python3 -m tools.apps.app_hub --with sd_loader --out build/probes/127/bundle/id52-sd-loader.dat --base 52E127.dat --plain
-python3 -m tools.apps.app_hub --inspect build/probes/127/bundle/id52-sd-loader.dat --plain
+python3 -m tools.apps.sd_loader.sd_app_tui --all --plain
+python3 -m tools.apps.app_hub --with sd_loader --out build/bundles/52E127-sd-loader.dat --base 52E127.dat --plain
+python3 -m tools.apps.app_hub --inspect build/bundles/52E127-sd-loader.dat --plain
 ```
 
 ### 5. Run Full-Firmware `EmuSession` End-to-End Verification
@@ -90,7 +90,7 @@ python3 -m tools.apps.app_hub --inspect build/probes/127/bundle/id52-sd-loader.d
 When verifying a new `.APP` end-to-end:
 
 1. Pack a FAT16 SD image via `make_fat16_image` containing `ID-52/Apps/<NAME>.APP`.
-2. Boot `build/probes/127/bundle/id52-sd-loader.dat` in `EmuSession` to standby.
+2. Boot `build/bundles/52E127-sd-loader.dat` in `EmuSession` to standby.
 3. Launch from Main MENU Page 2 (`SD Apps`) or `SET -> Others -> Information -> App Hub -> SD App Loader`, run the `.APP`, send test keys, verify `.bss` state and LCD framebuffer (`lcd_gen` / `frame_raw`) changes, and verify clean exit via `[V_MHZ]` or `[MENU]+[VFO]` with zero leaked handles.
 4. Resolve firmware profile symbols against stock `build/tests/fixtures/127/component1.bin` (not the already-patched `comp1`, because `app_info` relocates `menu_info_idx`).
 
