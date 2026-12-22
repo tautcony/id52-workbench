@@ -211,6 +211,8 @@ def install(
     lcd_cmp_next: int | None = None,
     lcd_draw_next: int | None = None,
     key_hook_next: int | None = None,
+    launch_sid: int | None = None,
+    menu_ent_next: int | None = None,
     on_activity_fns: list[int] | None = None,
 ) -> dict[str, int]:
     """Emit RX71M 2048 routines, dual-theme NOR renderer, Main MENU Page 2 & input hooks."""
@@ -218,9 +220,7 @@ def install(
     if lcd_cmp_next is None:
         lcd_cmp_next = p.ss_lcd_cmp_target
     key_scan_base = p.g2048_key_ram + (0x4BE1F - 0x4BD67)
-    key_scan_row1 = key_scan_base + 1
     key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
-    key_prev_row1 = key_prev_base + 1
     gstate = ram_base
     BOARD = gstate + 0
     SCORE = gstate + 16
@@ -811,8 +811,29 @@ def install(
     c.bra_a(p.fn_12e1b9)
 
     # =========================================================================
-    # 7. Hook keypad scan loop
+    # 7. Native menu [ENT] launch hook + active-only keypad hook
     # =========================================================================
+    menu_ent_pc = 0
+    if launch_sid is not None:
+        ent_next = menu_ent_next if menu_ent_next is not None else p.menu_ent_target
+        c.label("menu_ent_hook")
+        menu_ent_pc = c.pc
+        rx[p.menu_ent_hook : p.menu_ent_hook + 4] = branch(p.menu_ent_hook, menu_ent_pc, 5)
+        c.cmp(launch_sid, R1)
+        c.beq("meh_launch")
+        c.bra_a(ent_next)
+        c.label("meh_launch")
+        c.mov_l(ACTIVE, R14)
+        c.mov_b(1, ind(R14))
+        c.mov_l(key_scan_base, R15)
+        c.mov_l(ind(R15), R15)
+        c.mov_l(PREV_KEYS, R14)
+        c.mov_l(R15, ind(R14))
+        c.call(init_pc)
+        c.call(p.fn_89b03)
+        c.call(p.ss_backlight)
+        c.rts()
+
     c.label("key_hook")
     key_hook_pc = c.pc
     c.hook(p.g2048_key_hook)
@@ -820,38 +841,6 @@ def install(
     c.movu_b(ind(R6), R14)
     c.cmp(0, R14)
     c.bne("kh_playing", wide=True)
-
-    c.mov_l(p.ram_screen, R6)
-    c.movu_w(ind(R6), R14)
-    c.cmp(1, R14)
-    c.bne("kh_normal")
-    c.mov_l(p.ram_menu_idx, R6)
-    c.movu_w(ind(R6), R14)
-    c.cmp(menu_slot, R14)
-    c.bne("kh_normal")
-    c.mov_l(key_scan_row1, R6)
-    c.movu_b(ind(R6), R14)
-    c.btst(1, R14)
-    c.beq("kh_normal")
-    c.mov_l(key_prev_row1, R6)
-    c.movu_b(ind(R6), R14)
-    c.btst(1, R14)
-    c.bne("kh_normal")
-
-    # Launch 2048!
-    c.mov_l(ACTIVE, R6)
-    c.mov_b(1, ind(R6))
-    c.mov_l(key_scan_base, R6)
-    c.mov_l(PREV_KEYS, R7)
-    c.mov_l(ind(R6), R14)
-    c.mov_l(R14, ind(R7))
-    c.pushm(R1, R5)
-    c.call(init_pc)
-    c.call(p.fn_89b03)
-    c.call(p.ss_backlight)
-    c.popm(R1, R5)
-    c.bra("kh_swallow", wide=True)
-
     c.label("kh_normal")
     if key_hook_next is not None:
         c.bra_a(key_hook_next)
@@ -947,10 +936,19 @@ def install(
     c.popm(R1, R5)
 
     c.label("kh_swallow")
-    c.mov_l(key_scan_base, R6)
     c.mov_l(key_prev_base, R7)
+    c.mov_l(ACTIVE, R6)
+    c.movu_b(ind(R6), R14)
+    c.cmp(0, R14)
+    c.beq("ks_sync_exit")
+    c.mov_l(0, R14)
+    c.bra("ks_store")
+    c.label("ks_sync_exit")
+    c.mov_l(key_scan_base, R6)
     c.mov_l(ind(R6), R14)
+    c.label("ks_store")
     c.mov_l(R14, ind(R7))
+    c.mov_l(0, R1)
     c.popm(R6, R10)
     c.rts()
 
@@ -1052,6 +1050,7 @@ def install(
         "lcd_cmp_pc": lcd_cmp_pc,
         "lcd_draw_pc": lcd_draw_pc,
         "key_hook_pc": key_hook_pc,
+        "menu_ent_pc": menu_ent_pc,
         "menu_id_check_pc": menu_id_check_pc,
         "menu_ico_pc": menu_ico_pc,
     }
@@ -1083,8 +1082,9 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "game_2048")
     sprite_va = nor_va + hub.NOR_RES_HDR_SIZE
 
-    # Allocate composable Main MENU (menu[0]) Page 2 slot (right of sd_loader when both installed)
-    menu_slot, menu_icon_id = ctx.alloc_main_menu_slot("game_2048")
+    # Allocate dedicated screen ID + Main MENU (menu[0]) Page 2 slot (right of sd_loader when both installed)
+    launch_sid = ctx.alloc_app_screen_id()
+    menu_slot, menu_icon_id = ctx.alloc_main_menu_slot("game_2048", screen_id=launch_sid)
 
     # Direction table at DIR_TABLE_OFF (16 B)
     if ctx.comp1[DIR_TABLE_OFF : DIR_TABLE_OFF + 16].strip(b"\xff"):
@@ -1115,12 +1115,15 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         lcd_cmp_next=ctx.lcd_cmp_next,
         lcd_draw_next=ctx.lcd_draw_next,
         key_hook_next=ctx.key_hook_next,
+        launch_sid=launch_sid,
+        menu_ent_next=ctx.menu_ent_next,
         on_activity_fns=ctx.on_activity_fns,
     )
     ctx.startup_next = info["startup_pc"]
     ctx.lcd_cmp_next = info["lcd_cmp_pc"]
     ctx.lcd_draw_next = info["lcd_draw_pc"]
     ctx.key_hook_next = info["key_hook_pc"]
+    ctx.menu_ent_next = info["menu_ent_pc"]
     ctx.main_menu_id_next = info["menu_id_check_pc"]
     ctx.main_menu_ico_next = info["menu_ico_pc"]
     ctx.comp1[:] = dat.word_swap(rx)

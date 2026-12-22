@@ -55,43 +55,16 @@ export const DEVICE_TREE: DeviceGroup[] = [
     id: 'onchip',
     label: '片内外设',
     nodes: [
-      { id: 'interrupt', label: '中断定时', component: InterruptPanel },
       { id: 'gpio', label: 'GPIO', component: GpioPanel },
-      { id: 'usb', label: 'USB', component: UsbPanel, active: s => !!s?.devices.usb?.vbus },
+      { id: 'interrupt', label: '中断定时', component: InterruptPanel },
       { id: 'adc', label: 'ADC', component: AdcPanel },
+      { id: 'usb', label: 'USB', component: UsbPanel, active: s => !!s?.devices.usb?.vbus },
     ],
   },
   {
     id: 'board',
     label: '板级外设',
     nodes: [
-      {
-        id: 'power',
-        label: '电源',
-        component: PowerPanel,
-        active: s => Boolean(s?.external_connected),
-      },
-      { id: 'dsp', label: 'DSP / DV', component: DspPanel, active: s => !!s?.devices.dsp?.dv_rx_active?.some(Boolean) },
-      { id: 'lcd', label: '显示', component: DisplayPanel },
-      {
-        id: 'audio',
-        label: '音频',
-        component: AudioPanel,
-        active: (_, audioEnabled) => audioEnabled,
-      },
-      {
-        id: 'accessory',
-        label: '外接附件',
-        component: AccessoryPanel,
-        active: s => !!(s?.devices.accessory?.sp_plugged || s?.devices.accessory?.mic_plugged),
-      },
-      {
-        id: 'subcpu',
-        label: '副控',
-        component: SubCpuPanel,
-        active: s => (s?.devices.subcpu.pressed.length ?? 0) > 0,
-      },
-      { id: 'rtc', label: '时钟', component: ClockPanel },
       {
         id: 'storage',
         label: '存储',
@@ -105,6 +78,19 @@ export const DEVICE_TREE: DeviceGroup[] = [
         active: s => Boolean(s?.devices.rf?.signals.some(sig => sig.enabled)),
       },
       {
+        id: 'power',
+        label: '电源',
+        component: PowerPanel,
+        active: s => Boolean(s?.external_connected),
+      },
+      {
+        id: 'audio',
+        label: '音频',
+        component: AudioPanel,
+        active: (_, audioEnabled) => audioEnabled,
+      },
+      { id: 'dsp', label: 'DSP / DV', component: DspPanel, active: s => !!s?.devices.dsp?.dv_rx_active?.some(Boolean) },
+      {
         id: 'gps',
         label: 'GPS',
         component: GpsPanel,
@@ -116,6 +102,20 @@ export const DEVICE_TREE: DeviceGroup[] = [
         component: BluetoothPanel,
         active: s => Boolean(s?.devices.bluetooth?.powered && s?.devices.bluetooth?.reset_released),
       },
+      { id: 'lcd', label: '显示', component: DisplayPanel },
+      {
+        id: 'accessory',
+        label: '外接附件',
+        component: AccessoryPanel,
+        active: s => !!(s?.devices.accessory?.sp_plugged || s?.devices.accessory?.mic_plugged),
+      },
+      {
+        id: 'subcpu',
+        label: '副控',
+        component: SubCpuPanel,
+        active: s => (s?.devices.subcpu.pressed.length ?? 0) > 0,
+      },
+      { id: 'rtc', label: '时钟', component: ClockPanel },
     ],
   },
 ]

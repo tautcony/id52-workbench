@@ -116,6 +116,7 @@ const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   width: 100%;
   padding: 6px 10px;
   border: 1px solid transparent;
@@ -171,6 +172,7 @@ const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
     gap: 12px;
   }
   .device-tree {
+    position: static;
     padding-right: 0;
     padding-bottom: 12px;
     border-right: 0;
@@ -186,6 +188,7 @@ const activeEntry = computed<{ groupLabel: string; node: DeviceNode }>(() => {
   }
   .tree-node {
     width: auto;
+    white-space: nowrap;
   }
 }
 </style>

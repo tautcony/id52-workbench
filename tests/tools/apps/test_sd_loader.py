@@ -124,8 +124,10 @@ class SdLoaderHarness:
         data_va = hub.BASE + hub.DATA_POOL_START
         data_blob, self.sym = sd_loader._build_data_blob(data_va)
         self.ram_base = hub.RAM_STATE_START
+        self.launch_sid = self.ctx.profile.scr_count + hub.EXTRA_SCREEN_SLOTS - 1
         self.info = sd_loader.install(
             rx,
+            launch_sid=self.launch_sid,
             code_off=hub.CODE_POOL_START,
             data_va=data_va,
             sym=self.sym,
@@ -134,8 +136,6 @@ class SdLoaderHarness:
         )
         patched_c1 = bytearray(dat.word_swap(rx))
         patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + len(data_blob)] = data_blob
-        # Patch trigger_sid=274, trigger_idx=2 for key_hook testing
-        patched_c1[hub.DATA_POOL_START : hub.DATA_POOL_START + 4] = pack(">HH", 274, 2)
         # Populate frozen HostApiTable v1 (all 34 slots)
         p = self.ctx.profile
         api_off = hub.DATA_POOL_START + self.sym["host_api_rel"]
@@ -662,6 +662,10 @@ class SdLoaderTests(unittest.TestCase):
                     sid, idx = unpack_from(">HH", c1, ctx.sd_loader_sid_patch_off)
                     self.assertEqual(sid, ctx.profile.scr_count)
                     self.assertEqual(idx, expected_idx)
+                    menu_id = c1[ctx.scr_tbl_off + sid * 20 + 2]
+                    items = unpack_from(">I", c1, ctx.profile.menu_tbl + menu_id * 12 + 4)[0]
+                    link = unpack_from(">BH", c1, items - hub.BASE + idx * 3)
+                    self.assertEqual(link, (1, ctx.sd_loader_sid))
 
                     # Verify frozen HostApiTable v1 entries (34 slots)
                     api = unpack_from(f">{app_fmt.HOST_API_COUNT}I", c1, ctx.sd_loader_sid_patch_off + 4)
@@ -720,6 +724,85 @@ class SdLoaderTests(unittest.TestCase):
                     unknown.append((hex(pc), txt))
                 pc += length
             self.assertEqual(unknown, [], f"unknown opcodes in {slug}: {unknown}")
+
+    def test_native_menu_dispatch_and_idle_hooks(self):
+        root = FIXTURES / "127"
+        ctx = hub.BundleContext(*(bytearray((root / f"component{i}.bin").read_bytes()) for i in (1, 4)))
+        for install in hub.resolve_modules(["sd_loader", "game_2048", "app_info"]):
+            install(ctx)
+        p = ctx.profile
+        mem = MemoryBus(bytes(ctx.comp1), b"")
+        states = {d.slug: d.ram_state_addr for d in ctx.descriptors}
+        loader, game = states["sd_loader"], states["game_2048"]
+        menu = mem.read_u32(hub.BASE + p.menu_tbl + 4)
+        scan = p.g2048_key_ram + 0xB8
+        mem.write_u8(scan + 1, 1 << 1)  # ENT
+        mem.write_u16(p.ram_screen, 1)
+        mem.write_u16(p.ram_menu_idx, ctx.main_menu_slots["sd_loader"])
+
+        def run(start, end, *, sid=0, delta=0, preserved=range(6, 14)):
+            cpu = RxCpu(mem)
+            for i in range(16):
+                cpu.r[i] = 0x12340000 + i
+            cpu.r[0], cpu.r[1] = 0x70000, sid
+            before = list(cpu.r)
+            cpu.pc = hub.BASE + start
+            calls = []
+            for _ in range(10000):
+                if cpu.pc == hub.BASE + end:
+                    self.assertEqual(cpu.r[0], before[0] + delta)
+                    for i in preserved:
+                        self.assertEqual(cpu.r[i], before[i], f"R{i} at {cpu.pc:#x}")
+                    return calls
+                if cpu.pc in (hub.BASE + p.fn_89b03, hub.BASE + p.ss_backlight):
+                    calls.append(cpu.pc - hub.BASE)
+                cpu.step()
+            self.fail(f"Hook at {start:#x} did not reach {end:#x}, PC={cpu.pc:#x}")
+
+        # Start at the patched BSR, so a tail jump still has the return address on stack.
+        run(p.menu_ent_hook, p.menu_ent_target, sid=30, delta=-4, preserved=range(1, 16))
+        run(p.g2048_key_hook, p.g2048_key_hook + 6, preserved=range(7, 14))
+        run(ctx.lcd_cmp_next, p.ss_lcd_cmp_target)
+        run(ctx.lcd_draw_next, p.ss_lcd_draw + 6)
+        self.assertEqual(mem.read_u8(loader), sd_loader.ST_IDLE)
+        self.assertEqual(mem.read_u8(game + 20), 0)
+
+        for slug in ("sd_loader", "game_2048"):
+            with self.subTest(slug=slug):
+                item = menu + ctx.main_menu_slots[slug] * 3
+                self.assertEqual(mem.read_u8(item), 1)
+                sid = mem.read_u16(item + 1)
+                mem.write_u8(loader + sd_loader.OFF_S_SEQ, 5)
+                calls = run(p.menu_ent_hook, p.menu_ent_hook + 4, sid=sid)
+                self.assertEqual(calls, [p.fn_89b03, p.ss_backlight])
+                if slug == "sd_loader":
+                    self.assertEqual(sid, ctx.sd_loader_sid)
+                    self.assertEqual(mem.read_u8(loader), sd_loader.ST_LOAD_DIR)
+                    self.assertEqual(mem.read_u8(loader + sd_loader.OFF_S_SEQ), 6)
+                    self.assertEqual(mem.read_u32(loader + sd_loader.OFF_S_PKEYS), mem.read_u32(scan))
+                    self.assertEqual(mem.read_u8(game + 20), 0)
+                    mem.write_u8(loader, sd_loader.ST_IDLE)
+                else:
+                    self.assertEqual(mem.read_u8(loader), sd_loader.ST_IDLE)
+                    self.assertEqual(mem.read_u8(game + 20), 1)
+                    self.assertEqual(mem.read_u32(game + 28), mem.read_u32(scan))
+                    self.assertEqual(sum(bool(mem.read_u8(game + i)) for i in range(16)), 2)
+
+    def test_native_menu_exit_and_reentry(self):
+        h = SdLoaderHarness()
+        prev = h.p.g2048_key_ram + 12
+        h.press(row1=2)
+        h.call("menu_ent_pc", r1=h.launch_sid)
+        h.call("load_dir_pc")
+        h.press()
+        self.assertEqual(h.press(row2=4), "swallowed")
+        self.assertEqual(h.mem.read_u8(h.ram_base), sd_loader.ST_IDLE)
+        self.assertEqual(h.mem.read_u32(prev), h.mem.read_u32(h.p.g2048_key_ram + 0xB8))
+        self.assertEqual(h.press(row2=4), "chained")
+        self.assertEqual(h.press(), "chained")
+        self.assertEqual(h.press(row1=2), "chained")
+        h.call("menu_ent_pc", r1=h.launch_sid)
+        self.assertEqual(h.mem.read_u8(h.ram_base), sd_loader.ST_LOAD_DIR)
 
     def test_crc32_update_matches_zlib(self):
         h = SdLoaderHarness()
@@ -1202,17 +1285,21 @@ class SdLoaderTests(unittest.TestCase):
 
         key_prev_base = h.p.g2048_key_ram + (0x4BD73 - 0x4BD67)
         h.mem.write_u16(h.p.ram_screen, 274)
-        h.mem.write_u16(h.p.ram_menu_idx, 2)
+        h.mem.write_u16(h.p.ram_menu_idx, 0)
         h.mem.write_u32(key_prev_base, 0)
 
-        # 1. Enter SD App Loader from App Hub
-        self.assertEqual(h.press(row1=1 << 1), "swallowed")  # [ENT]
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_loader.ST_LOAD_DIR)
-        h.press()
+        self.assertEqual(h.press(row1=2), "chained")
+        self.assertEqual(h.mem.read_u8(h.ram_base), sd_loader.ST_IDLE)
+        h.call("menu_ent_pc", r1=h.launch_sid)
+        self.assertEqual(h.mem.read_u8(h.ram_base), sd_loader.ST_LOAD_DIR)
 
-        # 2. Scan directory & render browser
+        h.mem.write_u8(key_prev_base + 1, 2)
+        # Keep ENT held until the directory is ready. It must not open the first file.
         h.call("load_dir_pc")
-        self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_loader.ST_BROWSE)
+        self.assertEqual(h.press(row1=2), "swallowed")
+        self.assertEqual(h.mem.read_u8(h.ram_base), sd_loader.ST_BROWSE)
+        self.assertEqual(h.mem.read_u32(key_prev_base), 0)
+        h.press()
         h.drawn.clear()
         h.call("render_pc")
         self.assertEqual(h.drawn[0][0], "SD APP LOADER  C:\\ID-52\\Apps")

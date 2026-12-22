@@ -189,6 +189,8 @@ class FirmwareProfile:
     g2048_menu_ico_hook: int
     g2048_key_hook: int
     g2048_key_ram: int
+    menu_ent_hook: int
+    menu_ent_target: int
 
     # Storage & GRP_FS synchronous file APIs (for storage_dump / sd_files / sd_loader)
     fn_fs_wait: int
@@ -640,6 +642,15 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         offset=8,
     )
     g2048_key_ram = unpack_from("<I", rx, g2048_key_hook + 2)[0]
+    menu_ent_hook = find_unique(
+        rx,
+        "63 3e 4b e5 62 15 5c 51 05 ?? ?? ?? 2e ?? 63 3e fb f2",
+        name="menu_ent_hook",
+        lo=0x70000,
+        hi=0x90000,
+        offset=8,
+    )
+    menu_ent_target = _read_branch24_target(rx, menu_ent_hook)
 
     # 8. Shared RX callee functions
     fn_98693 = find_unique(rx, "fb e2 ?? ?? 03 00 4b 1e 72 ef 68 1b", name="fn_98693", lo=0x90000, hi=0xA0000)
@@ -1000,6 +1011,8 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         g2048_menu_ico_hook=g2048_menu_ico_hook,
         g2048_key_hook=g2048_key_hook,
         g2048_key_ram=g2048_key_ram,
+        menu_ent_hook=menu_ent_hook,
+        menu_ent_target=menu_ent_target,
         fn_fs_wait=fn_fs_wait,
         fn_fs_open=fn_fs_open,
         fn_fs_open_submit=fn_fs_open_submit,

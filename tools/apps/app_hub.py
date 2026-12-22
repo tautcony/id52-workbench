@@ -419,6 +419,7 @@ class BundleContext:
         self.node_tbl_off = self.profile.node_tbl
         self.scr_tbl_off = self.profile.scr_tbl
         self.next_screen_id = self.profile.scr_count
+        self.next_app_screen_id = self.profile.scr_count + EXTRA_SCREEN_SLOTS - 1
         self.next_menu_id = 173
         self.next_app_id = 0
 
@@ -427,7 +428,9 @@ class BundleContext:
         self.lcd_cmp_next: int = self.profile.ss_lcd_cmp_target
         self.lcd_draw_next: int | None = None
         self.key_hook_next: int | None = None
+        self.menu_ent_next: int = self.profile.menu_ent_target
         self.on_activity_fns: list[int] = []
+        self.sd_loader_sid: int | None = None
         self.sd_loader_sid_patch_off: int | None = None
 
         # Composable Main MENU (menu[0]) Page 2 slot & hook-chaining state
@@ -532,7 +535,16 @@ class BundleContext:
         self.ram_cursor = end
         return start
 
-    def alloc_main_menu_slot(self, slug: str) -> tuple[int, int]:
+    def alloc_app_screen_id(self) -> int:
+        """Relocate NODE_TBL/SCR_TBL if needed and reserve a unique top-down screen ID for an app."""
+        ensure_screen_tables_relocated(self)
+        sid = self.next_app_screen_id
+        if sid < self.next_screen_id:
+            raise ValueError("No free App Hub screen ID slot")
+        self.next_app_screen_id -= 1
+        return sid
+
+    def alloc_main_menu_slot(self, slug: str, *, screen_id: int = 30) -> tuple[int, int]:
         """Append an app to Main MENU (menu[0]) Page 2; return ``(slot_idx, icon_id)``."""
         if self.main_menu_count >= 15:
             raise ValueError(f"Main MENU slot table full (max 15 items) when adding {slug}")
@@ -547,7 +559,7 @@ class BundleContext:
         entry_off = menu0_off + slot_idx * 3
         if self.comp1[entry_off : entry_off + 3].strip(b"\xff"):
             raise ValueError(f"Hub Main MENU entry slot {slot_idx} occupied")
-        self.comp1[entry_off : entry_off + 3] = pack(">BH", 1, 30)
+        self.comp1[entry_off : entry_off + 3] = pack(">BH", 1, screen_id)
         self.main_menu_count += 1
         pack_into(">B3xI", self.comp1, p.menu_tbl, self.main_menu_count, BASE + menu0_off)
         self.main_menu_slots[slug] = slot_idx

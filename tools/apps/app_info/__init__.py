@@ -93,7 +93,7 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     def screen(name, items, *, suffix="", status=None):
         sid = ctx.next_screen_id
         menu = ctx.next_menu_id
-        if sid >= p.scr_count + hub.EXTRA_SCREEN_SLOTS or menu > 185:
+        if sid > ctx.next_app_screen_id or menu > 185:
             raise ValueError("No free App Hub screen or menu slot")
         if any(ctx.comp1[p.menu_tbl + menu * 12 : p.menu_tbl + (menu + 1) * 12]):
             raise ValueError(f"Menu slot {menu} is occupied")
@@ -112,9 +112,14 @@ def install_bundle(ctx: hub.BundleContext) -> None:
 
     root = []
     entry = screen("App Hub", root)
+    sd_loader_leaf = None
     if "sd_loader" in versions:
         sd_loader_idx = len(root)
-        root.append(setting("SD App Loader"))
+        if ctx.sd_loader_sid is not None:
+            sd_loader_leaf = (ctx.sd_loader_sid, *pair("SD App Loader"))
+            root.append((1, ctx.sd_loader_sid))
+        else:
+            root.append(setting("SD App Loader"))
         if ctx.sd_loader_sid_patch_off is not None:
             pack_into(">HH", ctx.comp1, ctx.sd_loader_sid_patch_off, entry[1], sd_loader_idx)
     modules_menu = []
@@ -144,7 +149,8 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ) + len(about_items)
     row_count = len(labels) + deferred_rows
     menu_bytes = 3 * (len(original) + 1 + len(root) + len(modules_menu) + deferred_rows)
-    size = 12 + 2 * LABEL_SIZE * (len(screens) + row_count) + menu_bytes
+    extra_labels = 1 if sd_loader_leaf is not None else 0
+    size = 12 + 2 * LABEL_SIZE * (len(screens) + row_count + extra_labels) + menu_bytes
     data_off = ctx.alloc_data(size, "app_info", align=16)
     data_va = BASE + data_off
     usage.extend(setting(*row) for row in pool_rows(ctx))
@@ -189,6 +195,14 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         pack_into(">8I", ctx.comp1, ctx.node_tbl_off + (sid - 1) * 32,
                   p.list_render_fn, 0x02010000, 0x02000000, en_va, en_va, 0x02000000, zh_va, zh_va)
         write_menu(menu, items)
+
+    if sd_loader_leaf is not None:
+        sid, en, zh = sd_loader_leaf
+        en_va, zh_va = strings(en, zh)
+        pack_into(">BBBBIIII", ctx.comp1, ctx.scr_tbl_off + sid * 20,
+                  1, 1, 0, 0, p.list_init_fn, 0, 0, p.list_scr_flags)
+        pack_into(">8I", ctx.comp1, ctx.node_tbl_off + (sid - 1) * 32,
+                  p.list_render_fn, 0x02010000, 0x02000000, en_va, en_va, 0x02000000, zh_va, zh_va)
 
     write_menu(p.menu_info_idx, [*original, entry])
     if len(blob) != size:

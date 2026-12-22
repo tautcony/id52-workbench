@@ -48,6 +48,13 @@ class AppInfoTests(unittest.TestCase):
             addr = unpack_from(">I", self.rom, screensaver.TABLE + idx * 68 + 44)[0] - hub.BASE
         return self.rom[addr:self.rom.index(0, addr)].decode("ascii")
 
+    def test_app_info_respects_reserved_launch_sids(self):
+        self.build(127, None, direct_installers=[])
+        for _ in range(hub.EXTRA_SCREEN_SLOTS):
+            self.ctx.alloc_app_screen_id()
+        with self.assertRaisesRegex(ValueError, "No free App Hub screen"):
+            app_info.install_bundle(self.ctx)
+
     def test_only_app_info_includes_its_own_menu_and_relocated_tables(self):
         root = self.build(123, None, direct_installers=[app_info.install_bundle])
         # Root: Modules: 1/6 (1), Pool Usage (1), Bank1 (2), About (1)
