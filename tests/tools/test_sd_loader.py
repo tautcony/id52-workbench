@@ -342,8 +342,162 @@ class SdLoaderTests(unittest.TestCase):
                         self.assertGreaterEqual(api[slot_idx], hub.BASE)
 
                     desc = next(d for d in ctx.descriptors if d.slug == "sd_loader")
-                    self.assertEqual(desc.nor_res_size, 0)
+                    self.assertGreater(desc.nor_res_size, 0)
+                    self.assertTrue(desc.flags & hub.FLAG_MAIN_MENU)
+                    self.assertEqual(ctx.main_menu_slots, {"sd_loader": 10})
+                    self.assertEqual(ctx.main_menu_count, 11)
                     self.assertEqual(desc.ram_state_size, sd_loader.SL_STATE_SIZE)
+
+    def test_main_menu_slot_left_of_2048_and_hook_chaining(self):
+        root = FIXTURES / "127"
+        stock_c1 = (root / "component1.bin").read_bytes()
+        stock_c4 = (root / "component4.bin").read_bytes()
+
+        # 1. game_2048 alone stays at slot 10 (Page 2, 2nd icon)
+        ctx_2048 = hub.BundleContext(bytearray(stock_c1), bytearray(stock_c4))
+        for fn in hub.resolve_modules(["game_2048"]):
+            fn(ctx_2048)
+        self.assertEqual(ctx_2048.main_menu_slots, {"game_2048": 10})
+        self.assertEqual(ctx_2048.main_menu_count, 11)
+
+        # 2. sd_loader + game_2048 (+ zh_cn): sd_loader at slot 10 (left), game_2048 at slot 11 (right)
+        c1 = bytearray(stock_c1)
+        c4 = bytearray(stock_c4)
+        ctx = hub.BundleContext(c1, c4)
+        for fn in hub.resolve_modules(["zh_cn", "sd_loader", "game_2048"]):
+            fn(ctx)
+        ctx.write_app_table()
+        p = ctx.profile
+
+        self.assertEqual(ctx.main_menu_slots, {"sd_loader": 10, "game_2048": 11})
+        self.assertEqual(ctx.main_menu_count, 12)
+        menu0_count = c1[p.menu_tbl]
+        self.assertEqual(menu0_count, 12)
+
+        # Verify 0 unknown opcodes in both sd_loader and game_2048 code slots
+        mem = MemoryBus(bytes(c1), bytes(c4))
+        dis = RxDisassembler(mem)
+        for slug in ("sd_loader", "game_2048"):
+            desc = next(d for d in ctx.descriptors if d.slug == slug)
+            pc = desc.code_start
+            end = pc + desc.code_size
+            unknown = []
+            while pc < end:
+                txt, length = dis.disasm(pc)
+                if "???" in txt or txt.startswith(".byte"):
+                    unknown.append((hex(pc), txt))
+                pc += length
+            self.assertEqual(unknown, [], f"unknown opcodes in {slug}: {unknown}")
+
+        # 3. RxCpu verification of chained menu_id_hook
+        id_hook_va = hub.BASE + p.g2048_menu_id_hook
+        id_done_va = id_hook_va + 8
+        for start_r14, stock_byte, expected_r8 in (
+            (0, 0x05, 0x05),   # stock slot -> preserved
+            (10, 0x01, 11),    # slot 10 -> sd_loader icon ID 11
+            (11, 0x01, 12),    # slot 11 -> game_2048 icon ID 12
+        ):
+            with self.subTest(hook="menu_id_hook", start_r14=start_r14):
+                cpu = RxCpu(mem)
+                cpu.r[0] = 0x7F000
+                mem.write_u32(0x7E000, 0x7E010)
+                mem.write_u8(0x7E010, stock_byte)
+                cpu.r[7] = 0x7E000
+                cpu.r[14] = start_r14
+                cpu.r[5] = 0
+                cpu.pc = id_hook_va
+                for _ in range(100):
+                    if cpu.pc == id_done_va:
+                        break
+                    cpu.step()
+                self.assertEqual(cpu.pc, id_done_va)
+                self.assertEqual(cpu.r[14], start_r14 + 1)
+                self.assertEqual(cpu.r[8], expected_r8)
+
+        # 4. RxCpu verification of chained menu_icon_hook (Light/Dark + EN/ZH + stock passthrough)
+        ico_hook_va = hub.BASE + p.g2048_menu_ico_hook
+        ico_stock_va = ico_hook_va + 6
+        ico_done_va = hub.BASE + p.fn_12e1b9
+        blit_va = hub.BASE + p.fn_11023d
+        # Set up rect table at 0x7E100 (entry 0: x=10,y=20; entry 1: x=10,y=75) and slot_rects at 0x7E200
+        mem.write_u16(0x7E100, 10)
+        mem.write_u16(0x7E102, 20)
+        mem.write_u16(0x7E108, 10)
+        mem.write_u16(0x7E10A, 75)
+        mem.write_u32(0x7E200, 0)
+        mem.write_u32(0x7E204, 1)
+
+        for icon_id, theme, lang, expect_blits in (
+            (11, 0, 0, [(55, 106), (24, 106)]),  # sd_loader Light EN
+            (11, 1, 1, [(55, 106), (24, 106)]),  # sd_loader Dark ZH
+            (12, 0, 0, [(55, 106), (24, 106)]),  # game_2048 Light
+            (5, 0, 0, []),                       # stock icon -> passthrough
+        ):
+            with self.subTest(hook="menu_icon_hook", icon_id=icon_id, theme=theme, lang=lang):
+                mem.write_u8(p.theme_ram, theme)
+                mem.write_u8(p.settings_base + 0x1AAF, lang)
+                cpu = RxCpu(mem)
+                cpu.r[0] = 0x7F000
+                mem.write_u32(cpu.r[0], 10)  # selected slot = 10
+                cpu.r[6] = 0x7E200
+                cpu.r[10] = icon_id - 1
+                cpu.r[13] = 0x7E100
+                cpu.r[14] = icon_id
+                cpu.pc = ico_hook_va
+                blits: list[tuple[int, int]] = []
+                for _ in range(200_000):
+                    if cpu.pc == blit_va:
+                        blits.append((cpu.r[1], cpu.r[2]))
+                        cpu.pc = mem.read_u32(cpu.r[0])
+                        cpu.r[0] += 4
+                        continue
+                    if cpu.pc in (ico_done_va, ico_stock_va):
+                        break
+                    cpu.step()
+                if expect_blits:
+                    self.assertEqual(cpu.pc, ico_done_va)
+                    self.assertEqual(blits, expect_blits)
+                else:
+                    self.assertEqual(cpu.pc, ico_stock_va)
+
+        # 5. RxCpu verification of Main MENU [ENT] launch for slot 10 (sd_loader) vs slot 11 (2048)
+        sd_desc = next(d for d in ctx.descriptors if d.slug == "sd_loader")
+        g2_desc = next(d for d in ctx.descriptors if d.slug == "game_2048")
+        key_scan_base = p.g2048_key_ram + (0x4BE1F - 0x4BD67)
+        key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
+        key_hook_va = hub.BASE + p.g2048_key_hook
+        wake_va = hub.BASE + p.fn_89b03
+        bl_va = hub.BASE + p.ss_backlight
+
+        for slot, check_slug in ((10, "sd_loader"), (11, "game_2048")):
+            with self.subTest(launch_slot=slot, app=check_slug):
+                m = MemoryBus(bytes(c1), bytes(c4))
+                m.write_u16(p.ram_screen, 1)
+                m.write_u16(p.ram_menu_idx, slot)
+                m.write_u32(key_prev_base, 0)
+                m.write_u8(key_scan_base + 1, 1 << 1)  # [ENT] rising
+                cpu = RxCpu(m)
+                ret_addr = 0xFFE00004
+                cpu.r[0] = 0x7F000
+                cpu.r[0] -= 4
+                m.write_u32(cpu.r[0], ret_addr)
+                cpu.r[0] -= 20
+                cpu.pc = key_hook_va
+                for _ in range(50_000):
+                    if cpu.pc in (wake_va, bl_va):
+                        cpu.pc = m.read_u32(cpu.r[0])
+                        cpu.r[0] += 4
+                        continue
+                    if cpu.pc == ret_addr:
+                        break
+                    cpu.step()
+                self.assertEqual(cpu.pc, ret_addr)
+                if check_slug == "sd_loader":
+                    self.assertEqual(m.read_u8(sd_desc.ram_state_addr), sd_loader.ST_LOAD_DIR)
+                    self.assertEqual(m.read_u8(g2_desc.ram_state_addr + 20), 0)
+                else:
+                    self.assertEqual(m.read_u8(g2_desc.ram_state_addr + 20), 1)
+                    self.assertEqual(m.read_u8(sd_desc.ram_state_addr), sd_loader.ST_IDLE)
 
     def test_crc32_update_matches_zlib(self):
         h = SdLoaderHarness()

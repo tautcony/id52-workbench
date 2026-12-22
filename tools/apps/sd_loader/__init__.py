@@ -49,6 +49,7 @@ from tools.apps.rx_asm import (
     ind,
     postinc,
 )
+from tools.apps.sd_loader import menu_assets
 from tools.apps.sd_loader.format import (
     APP_ABI_VERSION,
     APP_ARENA_SIZE,
@@ -61,6 +62,7 @@ from tools.apps.sd_loader.format import (
 from tools.apps.storage_dump.font8x8 import build_font_blob
 
 APP_VER = 0x00010000  # v1.0.0
+RES_VER = 1
 CODE_RESERVE = 0x1800  # 6 KiB slot in component1 Code Pool
 
 # Zone 3 Scratchpad Split (32 KiB: 0x5FD40..0x67D3F)
@@ -167,6 +169,13 @@ def install(
     sym: dict[str, int],
     ram_base: int,
     profile: fw_resolve.FirmwareProfile,
+    sprite_va: int | None = None,
+    menu_slot: int | None = None,
+    menu_icon_id: int | None = None,
+    main_menu_count: int | None = None,
+    menu_id_next: int | None = None,
+    menu_ico_next: int | None = None,
+    localized: bool = False,
     startup_next: int | None = None,
     lcd_cmp_next: int | None = None,
     lcd_draw_next: int | None = None,
@@ -1074,7 +1083,17 @@ def install(
     c.cmp(ST_IDLE, R14)
     c.bne("kh_active", wide=True)
 
-    # Trigger: ram_screen == trigger_sid && ram_menu_idx == trigger_idx && ENT rising
+    # Trigger: Main MENU (screen 1, menu_slot) OR App Hub (trigger_sid, trigger_idx), with ENT rising
+    if menu_slot is not None:
+        c.mov_l(p.ram_screen, R6)
+        c.movu_w(ind(R6), R15)
+        c.cmp(1, R15)
+        c.bne("kh_chk_hub")
+        c.mov_l(p.ram_menu_idx, R6)
+        c.movu_w(ind(R6), R15)
+        c.cmp(menu_slot, R15)
+        c.beq("kh_chk_ent")
+    c.label("kh_chk_hub")
     c.mov_l(sym["trigger_sid"], R6)
     c.movu_w(ind(R6), R14)
     c.mov_l(p.ram_screen, R6)
@@ -1087,6 +1106,7 @@ def install(
     c.movu_w(ind(R6), R15)
     c.cmp(R14, R15)
     c.bne("kh_chain", wide=True)
+    c.label("kh_chk_ent")
     c.mov_l(key_scan_row1, R6)
     c.movu_b(ind(R6), R14)
     c.btst(1, R14)
@@ -1420,7 +1440,214 @@ def install(
     c.bra_a(p.fn_12b91b)
 
     # =========================================================================
-    # 9. Startup state clear (64 bytes at ram_base)
+    # 9. Main MENU Page 2 hooks (Light/Dark icon + label + 2px blue border)
+    # =========================================================================
+    menu_id_check_pc = 0
+    menu_ico_pc = 0
+    if sprite_va is not None and menu_slot is not None and menu_icon_id is not None:
+        cnt = main_menu_count if main_menu_count is not None else (menu_slot + 1)
+        rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes([0x66, (cnt << 4) | 0x0F])
+        rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes([0x61, ((cnt - 1) << 4) | 0x03])
+        rx[p.g2048_menu_lwrap : p.g2048_menu_lwrap + 2] = bytes([0x66, ((cnt - 1) << 4) | 0x04])
+
+        c.label("sl_decode_pb16")
+        c.pushm(R4, R5)
+        c.label("spb_loop")
+        c.cmp(0, R3)
+        c.beq("spb_done", wide=True)
+        c.movu_b(postinc(R1), R4)
+        c.btst(7, R4)
+        c.bne("spb_rep", wide=True)
+        c.add(1, R4)
+        c.sub(R4, R3)
+        c.label("spb_lit")
+        c.movu_b(postinc(R1), R5)
+        c.shll(8, R5)
+        c.movu_b(postinc(R1), R14)
+        c.or_(R14, R5)
+        c.mov_w(R5, postinc(R2))
+        c.sub(1, R4)
+        c.bne("spb_lit")
+        c.bra("spb_loop")
+        c.label("spb_rep")
+        c.and_(0x7F, R4)
+        c.add(1, R4)
+        c.sub(R4, R3)
+        c.movu_b(postinc(R1), R5)
+        c.shll(8, R5)
+        c.movu_b(postinc(R1), R14)
+        c.or_(R14, R5)
+        c.label("spb_repl")
+        c.mov_w(R5, postinc(R2))
+        c.sub(1, R4)
+        c.bne("spb_repl")
+        c.bra("spb_loop")
+        c.label("spb_done")
+        c.popm(R4, R5)
+        c.rts()
+
+        c.label("sl_decode_idx")
+        sl_decode_idx_pc = c.pc
+        c.mul(R1, R2)
+        c.mov_l(R2, R3)
+        c.mov_l(sprite_va, R14)
+        c.mov_l(R4, R1)
+        c.shll(2, R1)
+        c.add(R14, R1)
+        c.mov_l(ind(R1), R1)
+        c.add(R14, R1)
+        c.mov_l(hub.SCRATCHPAD_ADDR, R2)
+        c.bra("sl_decode_pb16", wide=True)
+
+        c.label("sl_draw_border")
+        sl_border_pc = c.pc
+        c.pushm(R1, R3)
+        c.cmp(0, R1)
+        c.bne("sdmb_lbl", wide=True)
+        c.mov_l(hub.SCRATCHPAD_ADDR + 212 + 2, R1)
+        c.mov_l(104, R3)
+        c.sstr_w()
+        c.mov_l(hub.SCRATCHPAD_ADDR + 424 + 2, R1)
+        c.mov_l(104, R3)
+        c.sstr_w()
+        c.mov_l(hub.SCRATCHPAD_ADDR + 212, R4)
+        c.mov_l(54, R5)
+        c.bra("sdmb_sides", wide=True)
+        c.label("sdmb_lbl")
+        c.mov_l(hub.SCRATCHPAD_ADDR + 21 * 212 + 2, R1)
+        c.mov_l(104, R3)
+        c.sstr_w()
+        c.mov_l(hub.SCRATCHPAD_ADDR + 22 * 212 + 2, R1)
+        c.mov_l(104, R3)
+        c.sstr_w()
+        c.mov_l(hub.SCRATCHPAD_ADDR, R4)
+        c.mov_l(23, R5)
+        c.label("sdmb_sides")
+        c.mov_w(R2, disp(R4, 2))
+        c.mov_w(R2, disp(R4, 4))
+        c.mov_w(R2, disp(R4, 206))
+        c.mov_w(R2, disp(R4, 208))
+        c.add(212, R4)
+        c.sub(1, R5)
+        c.bne("sdmb_sides")
+        c.popm(R1, R3)
+        c.rts()
+
+        c.label("menu_id_hook")
+        rx[p.g2048_menu_id_hook : p.g2048_menu_id_hook + 8] = (
+            branch(p.g2048_menu_id_hook, c.pc) + b"\x03\x03\x03\x03"
+        )
+        c.mov_l(ind(R7), R8)
+        c.add(1, R14)
+        c.add(1, R5)
+        c.movu_b(ind(R8), R8)
+        c.label("menu_id_check")
+        menu_id_check_pc = c.pc
+        c.cmp(menu_icon_id, R14)
+        c.bne("smih_next")
+        c.mov_l(menu_icon_id, R8)
+        c.bra_a(p.g2048_menu_id_hook + 8)
+        c.label("smih_next")
+        if menu_id_next is not None:
+            c.bra_a(menu_id_next)
+        else:
+            c.bra_a(p.g2048_menu_id_hook + 8)
+
+        c.label("menu_icon_hook")
+        menu_ico_pc = c.pc
+        c.hook(p.g2048_menu_ico_hook)
+        c.cmp(menu_icon_id, R14)
+        c.beq("smico_draw")
+        if menu_ico_next is not None:
+            c.bra_a(menu_ico_next)
+        else:
+            c.mov_l(ind(R6), R15)
+            c.mov_b(R14, R7)
+            c.mov_l(ind(R0), R2)
+            c.bra_a(p.g2048_menu_ico_hook + 6)
+
+        c.label("smico_draw")
+        c.mov_l(ind(R0), R2)
+        c.cmp(R2, R10)
+        c.sceq_l(R9)
+        c.mov_l(p.theme_ram, R1)
+        c.movu_b(ind(R1), R7)
+
+        # 1) 106x55 icon at [R6] rect
+        c.mov_l(ind(R6), R15)
+        c.shll(3, R15)
+        c.add(R13, R15)
+        c.mov_w(ind(R15), R1)
+        c.mov_w(R1, disp(R0, 16))
+        c.mov_w(disp(R15, 2), disp(R0, 18))
+        c.mov_l(menu_assets.MENU_ICO_H, R1)
+        c.mov_l(menu_assets.MENU_ICO_W, R2)
+        c.mov_l(menu_assets.IDX_ICO_LIGHT, R4)
+        c.cmp(0, R7)
+        c.beq("smico_ico_th")
+        c.mov_l(menu_assets.IDX_ICO_DARK, R4)
+        c.label("smico_ico_th")
+        c.call(sl_decode_idx_pc)
+        c.cmp(0, R9)
+        c.beq("smico_ico_blit")
+        c.mov_l(0, R1)
+        c.mov_l(menu_assets.MENU_SEL_BLUE_LIGHT, R2)
+        c.cmp(0, R7)
+        c.beq("smico_ico_bc")
+        c.mov_l(menu_assets.MENU_SEL_BLUE_DARK, R2)
+        c.label("smico_ico_bc")
+        c.call(sl_border_pc)
+        c.label("smico_ico_blit")
+        c.mov_l(menu_assets.MENU_ICO_H, R1)
+        c.mov_l(menu_assets.MENU_ICO_W, R2)
+        c.add(16, R0, R3)
+        c.mov_l(hub.SCRATCHPAD_ADDR, R4)
+        c.call(p.fn_11023d)
+
+        # 2) 106x24 label at 4[R6] rect (switches to ZH when localized & lang != 0)
+        c.mov_l(disp(R6, 4), R15)
+        c.shll(3, R15)
+        c.add(R13, R15)
+        c.mov_w(ind(R15), R1)
+        c.mov_w(R1, disp(R0, 16))
+        c.mov_w(disp(R15, 2), disp(R0, 18))
+        c.mov_l(menu_assets.MENU_LBL_H, R1)
+        c.mov_l(menu_assets.MENU_LBL_W, R2)
+        c.mov_l(menu_assets.IDX_LBL_LIGHT, R4)
+        c.cmp(0, R7)
+        c.beq("smico_lbl_th")
+        c.mov_l(menu_assets.IDX_LBL_DARK, R4)
+        c.label("smico_lbl_th")
+        if localized:
+            c.mov_l(p.settings_base + 0x1AAF, R15)
+            c.movu_b(ind(R15), R15)
+            c.cmp(0, R15)
+            c.beq("smico_lbl_dec")
+            c.mov_l(menu_assets.IDX_LBL_LIGHT_ZH, R4)
+            c.cmp(0, R7)
+            c.beq("smico_lbl_dec")
+            c.mov_l(menu_assets.IDX_LBL_DARK_ZH, R4)
+            c.label("smico_lbl_dec")
+        c.call(sl_decode_idx_pc)
+        c.cmp(0, R9)
+        c.beq("smico_lbl_blit")
+        c.mov_l(1, R1)
+        c.mov_l(menu_assets.MENU_SEL_BLUE_LIGHT, R2)
+        c.cmp(0, R7)
+        c.beq("smico_lbl_bc")
+        c.mov_l(menu_assets.MENU_SEL_BLUE_DARK, R2)
+        c.label("smico_lbl_bc")
+        c.call(sl_border_pc)
+        c.label("smico_lbl_blit")
+        c.mov_l(menu_assets.MENU_LBL_H, R1)
+        c.mov_l(menu_assets.MENU_LBL_W, R2)
+        c.add(16, R0, R3)
+        c.mov_l(hub.SCRATCHPAD_ADDR, R4)
+        c.call(p.fn_11023d)
+        c.bra_a(p.fn_12e1b9)
+
+    # =========================================================================
+    # 10. Startup state clear (64 bytes at ram_base)
     # =========================================================================
     c.label("startup_clr")
     startup_pc = c.pc
@@ -1451,6 +1678,8 @@ def install(
         "lcd_cmp_pc": lcd_cmp_pc,
         "lcd_draw_pc": lcd_draw_pc,
         "startup_pc": startup_pc,
+        "menu_id_check_pc": menu_id_check_pc,
+        "menu_ico_pc": menu_ico_pc,
     }
 
 
@@ -1505,11 +1734,27 @@ def populate_host_api_table(
 
 
 def install_bundle(ctx: hub.BundleContext) -> None:
-    """Install SD App Loader via App Hub: code in comp1 Code Pool, HostApiTable+font in Data Pool, 0 B NOR."""
+    """Install SD App Loader via App Hub + Main MENU Page 2 slot (left of 2048)."""
     p = ctx.profile
     app_id = ctx.alloc_app_id()
     code_off = ctx.alloc_code(CODE_RESERVE, "sd_loader")
     ram_addr = ctx.alloc_ram_state(SL_STATE_SIZE, "sd_loader")
+
+    # Pack PackBits16 Main MENU sprites (Light/Dark icon + EN/optional ZH label) into comp4 NOR
+    localized = bool(ctx.zh_mapping)
+    sprites = menu_assets.build_menu_sprites(localized=localized)
+    nor_blob = hub.pack_nor_resource(
+        app_id,
+        RES_VER,
+        sprites,
+        theme_stride=0,
+        flags=hub.NOR_FLAG_PACKBITS16,
+    )
+    nor_va, nor_size = ctx.alloc_nor(nor_blob, "sd_loader")
+    sprite_va = nor_va + hub.NOR_RES_HDR_SIZE
+
+    # Allocate composable Main MENU (menu[0]) Page 2 slot (slot 10 = Page 2, 2nd icon)
+    menu_slot, menu_icon_id = ctx.alloc_main_menu_slot("sd_loader")
 
     probe_blob, _ = _build_data_blob(0)
     data_off = ctx.alloc_data(len(probe_blob), "sd_loader", align=16)
@@ -1527,6 +1772,13 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         sym=sym,
         ram_base=ram_addr,
         profile=p,
+        sprite_va=sprite_va,
+        menu_slot=menu_slot,
+        menu_icon_id=menu_icon_id,
+        main_menu_count=ctx.main_menu_count,
+        menu_id_next=ctx.main_menu_id_next,
+        menu_ico_next=ctx.main_menu_ico_next,
+        localized=localized,
         startup_next=ctx.startup_next,
         lcd_cmp_next=ctx.lcd_cmp_next,
         lcd_draw_next=ctx.lcd_draw_next,
@@ -1537,6 +1789,8 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.lcd_cmp_next = info["lcd_cmp_pc"]
     ctx.lcd_draw_next = info["lcd_draw_pc"]
     ctx.key_hook_next = info["key_hook_pc"]
+    ctx.main_menu_id_next = info["menu_id_check_pc"]
+    ctx.main_menu_ico_next = info["menu_ico_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
     # Populate HostApiTable v1 (36 big-endian u32s) in comp1 Data Pool
@@ -1546,11 +1800,13 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.register_app(
         hub.AppDescriptor(
             app_id=app_id,
-            flags=hub.FLAG_USES_SCRATCHPAD,
+            flags=hub.FLAG_MAIN_MENU | hub.FLAG_DUAL_THEME | hub.FLAG_USES_SCRATCHPAD,
             app_ver=APP_VER,
             slug="sd_loader",
             code_start=BASE + code_off,
             code_size=info["code_bytes"],
+            nor_res_addr=nor_va,
+            nor_res_size=nor_size,
             ram_state_addr=ram_addr,
             ram_state_size=SL_STATE_SIZE,
             fn_on_key=BASE + info["key_hook_pc"],
@@ -1559,5 +1815,6 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     )
     print(
         f"SD App Loader (App Hub): comp1 code={info['code_bytes']} B @ {BASE + code_off:#010x}, "
-        f"data={len(data_blob)} B @ {data_va:#010x}, RAM state={SL_STATE_SIZE} B @ {ram_addr:#x}"
+        f"data={len(data_blob)} B @ {data_va:#010x}, comp4 NOR={nor_size} B @ {nor_va:#010x}, "
+        f"Main MENU slot={menu_slot} (icon_id={menu_icon_id}), RAM state={SL_STATE_SIZE} B @ {ram_addr:#x}"
     )
