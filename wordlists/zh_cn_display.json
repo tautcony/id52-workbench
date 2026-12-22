@@ -59,7 +59,7 @@
       "jp_file_offset": "0x57b07",
       "firmware_file_offset": "0x57af6",
       "en": "Brightness (Dim)",
-      "zh": "暗屏亮度"
+      "zh": "亮度 (暗屏)"
     }
   ],
   "retained_noncontiguous": [
