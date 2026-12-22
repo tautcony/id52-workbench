@@ -87,7 +87,7 @@
 
 ### 3.2 `HostApiTable` v1 结构体偏移表
 
-`sd_loader` 将 64 字节（16 个 Big-Endian `u32`）的 `HostApiTable` 置于 ROM Data Pool，通过 `R1` 传给 `on_enter` 与 `on_render`：
+`sd_loader` 将 144 字节（36 个 Big-Endian `u32`，向后兼容前 16 项 `0x00..0x3C`）的 `HostApiTable` 置于 ROM Data Pool，通过 `R1` 传给 `on_enter` 与 `on_render`：
 
 | 偏移 | 常量名（`format.py`） | 内容 / 函数签名 |
 | :--- | :--- | :--- |
@@ -107,6 +107,26 @@
 | `0x34` | `API_FN_FS_WRITE` | 原生同步 `fs_write` |
 | `0x38` | `API_FN_FS_LSEEK` | 原生同步 `fs_lseek` |
 | `0x3C` | `API_FN_FS_CLOSE` | 原生同步 `fs_close` |
+| `0x40` | `API_FN_FS_WAIT` | GRP_FS 异步等待 `fs_wait(R1=req_id) -> R1=rc` |
+| `0x44` | `API_FN_FS_OPEN_SUBMIT` | GRP_FS 异步 `fs_open_submit(R1=path, R2=mode, R3=&fd)` |
+| `0x48` | `API_FN_FS_READ_SUBMIT` | GRP_FS 异步 `fs_read_submit(R1=fd, R2=buf, R3=len, R4=&out)` |
+| `0x4C` | `API_FN_FS_WRITE_SUBMIT` | GRP_FS 异步 `fs_write_submit(R1=fd, R2=buf, R3=len, R4=&out)` |
+| `0x50` | `API_FN_FS_LSEEK_SUBMIT` | GRP_FS 异步 `fs_lseek_submit(R1=fd, R2=off, R3=whence, R4=&pos)` |
+| `0x54` | `API_FN_FS_MKDIR_SUBMIT` | GRP_FS 异步 `fs_mkdir_submit(R1=path)` |
+| `0x58` | `API_FN_FS_RMDIR_SUBMIT` | GRP_FS 异步 `fs_rmdir_submit(R1=path)` |
+| `0x5C` | `API_FN_FS_OPENDIR_SUBMIT` | GRP_FS 异步 `fs_opendir_submit(R1=path, R2=&dir_fd)` |
+| `0x60` | `API_FN_FS_CLOSEDIR_SUBMIT` | GRP_FS 异步 `fs_closedir_submit(R1=dir_fd)` |
+| `0x64` | `API_FN_FS_READDIR_SUBMIT` | GRP_FS 异步 `fs_readdir_submit(R1=dir_fd, R2=&dirent)` |
+| `0x68` | `API_FN_FS_UNLINK_SUBMIT` | GRP_FS 异步 `fs_unlink_submit(R1=path)` |
+| `0x6C` | `API_SD_STATE_ADDR` | `u32` 指向 `u8` SD 挂载状态字节地址（`ram_sd_state`，已挂载通常为 `4`） |
+| `0x70` | `API_FN_EEPROM_READ` | 原生 `eeprom_read(R1=dst, R2=addr, R3=len)` |
+| `0x74` | `API_FN_SPI_INIT` | 原生外置 SPI Flash（SCIFA10）初始化 |
+| `0x78` | `API_FN_SPI_RESET` | 原生外置 SPI Flash 复位 |
+| `0x7C` | `API_FN_SPI_READ` | 原生外置 SPI Flash 读取 |
+| `0x80` | `API_FN_SPI_PIN_A` | 原生 SPI 片选/引脚控制 A |
+| `0x84` | `API_FN_SPI_PIN_B` | 原生 SPI 片选/引脚控制 B |
+| `0x88` | `API_LCD_BUF_ADDR` | `u32` 条带缓冲区 `LCD_BUF` 基址（`0x00063D40`，供进度条/自绘条带使用） |
+| `0x8C` | `API_FN_REQUEST_TICK` | Loader 提供：`request_tick()`，请求在下一 LCD 帧自动再次回调 `on_render`（用于 `SD_DUMP.APP` 等多帧协作式任务，退出应用时 Loader 自动清零） |
 
 ## 4. 开发、打包与验证全流程（5 步法）
 

@@ -178,6 +178,8 @@ class ModuleSpec:
     installer: Callable[[BundleContext], None]
     required: bool = False
     default_selected: bool = True
+    tag: str = "可选"
+    migrating_to_sd: bool = False
 
 
 @dataclass
@@ -317,8 +319,6 @@ class BundleContext:
         self.lcd_draw_next: int | None = None
         self.key_hook_next: int | None = None
         self.on_activity_fns: list[int] = []
-        self.storage_dump_sid_patch_off: int | None = None
-        self.sd_files_sid_patch_off: int | None = None
         self.sd_loader_sid_patch_off: int | None = None
 
         # Push stock firmware heap start past the 3-zone Hub RAM layout
@@ -596,10 +596,10 @@ def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None
 
 def get_module_registry() -> dict[str, ModuleSpec]:
     """Return all registered optional modules keyed by slug."""
-    from tools.apps import app_info, game_2048, memory_scope, screensaver, sd_files, sd_loader, storage_dump
+    from tools.apps import app_info, game_2048, memory_scope, screensaver, sd_loader
 
     specs = [
-        ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn),
+        ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn, tag="系统"),
         ModuleSpec(
             "app_info",
             4,
@@ -608,11 +608,18 @@ def get_module_registry() -> dict[str, ModuleSpec]:
             "应用安装状态页（SET->Others->Information->App Hub）",
             app_info.install_bundle,
             required=True,
+            tag="必装",
         ),
-        ModuleSpec("sd_dump", 5, 40, (), "全存储空间转储至 TF 卡", storage_dump.install_bundle),
-        ModuleSpec("sd_files", 6, 45, (), "SD 卡文件管理器", sd_files.install_bundle),
-        ModuleSpec("sd_loader", 7, 48, (), "SD 卡动态应用加载器", sd_loader.install_bundle),
-        ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
+        ModuleSpec(
+            "sd_loader",
+            7,
+            48,
+            (),
+            "SD 卡动态应用加载器（运行 C:\\ID-52\\Apps\\*.APP）",
+            sd_loader.install_bundle,
+            tag="推荐",
+        ),
+        ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle, tag="内置"),
         ModuleSpec(
             "screensaver",
             1,
@@ -621,6 +628,7 @@ def get_module_registry() -> dict[str, ModuleSpec]:
             "PLUS 屏幕保护",
             screensaver.install_bundle,
             default_selected=False,
+            tag="可选",
         ),
         ModuleSpec(
             "mem_scope",
@@ -630,6 +638,7 @@ def get_module_registry() -> dict[str, ModuleSpec]:
             "PLUS 存储频道频谱",
             memory_scope.install_bundle,
             default_selected=False,
+            tag="可选",
         ),
     ]
     return {s.name: s for s in specs}
@@ -955,7 +964,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="id52 bundle",
         description="ID-52E 模块打包与安装工具",
     )
-    ap.add_argument("-i", "--tui", action="store_true", help="启动交互式 TUI 勾选模块与配置路径")
+    ap.add_argument("-i", "-I", "--tui", action="store_true", help="启动交互式 TUI 勾选模块与配置路径")
     ap.add_argument("--list", "--list-modules", dest="list_modules", action="store_true", help="列出全部可选模块及依赖关系")
     ap.add_argument("--with", "--modules", dest="with_modules", action="append", help="仅安装指定模块（逗号分隔，可重复；默认全选）")
     ap.add_argument("--skip", "--without", dest="skip_modules", action="append", help="跳过指定模块（逗号分隔，可重复）")
@@ -978,6 +987,7 @@ def main(argv: list[str] | None = None) -> int:
     skip_list = _parse_csv_arg(args.skip_modules)
     no_explicit_action = not (args.all or with_list or skip_list or args.list_modules or args.inspect)
     use_tui = args.tui or (no_explicit_action and sys.stdin.isatty() and sys.stdout.isatty())
+    export_sd_apps_dir: Path | None = None
 
     if use_tui:
         registry = get_module_registry()
@@ -1004,6 +1014,7 @@ def main(argv: list[str] | None = None) -> int:
         out_path = choice.out_path
         base_dat = choice.base_dat
         bank1_version = choice.bank1_version
+        export_sd_apps_dir = choice.export_sd_apps_dir
     else:
         names = ["all"] if (args.all or not with_list) else with_list
         out_path = args.out
@@ -1020,6 +1031,20 @@ def main(argv: list[str] | None = None) -> int:
         capture_logs=True,
     )
     print_inspect(out_path, build_stats=stats, plain=args.plain)
+    if export_sd_apps_dir is not None and "sd_loader" in names:
+        from tools.apps.sd_loader import sd_app_tui
+
+        ready_slugs = [k for k, s in sd_app_tui.get_sd_app_registry().items() if s.ready]
+        if ready_slugs:
+            reports = sd_app_tui.build_sd_apps(ready_slugs, out_dir=export_sd_apps_dir)
+            print()
+            print(
+                sd_app_tui.render_sd_app_report(
+                    reports,
+                    out_dir=export_sd_apps_dir,
+                    color=bundle_tui.supports_color(plain=args.plain),
+                )
+            )
     return 0
 
 

@@ -7,6 +7,8 @@ import {
   NButton,
   NEmpty,
   NIcon,
+  NInput,
+  NModal,
   NPopconfirm,
   NTabPane,
   NTable,
@@ -14,8 +16,10 @@ import {
   NTag,
 } from 'naive-ui'
 import {
+  AddOutline,
   ArrowUpOutline,
   CloudUploadOutline,
+  CreateOutline,
   DocumentOutline,
   DownloadOutline,
   FolderOutline,
@@ -40,6 +44,11 @@ const sdEntries = ref<SdEntry[]>([])
 const sdError = ref('')
 const sdLoading = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
+const mkdirVisible = ref(false)
+const mkdirName = ref('')
+const renameVisible = ref(false)
+const renameTarget = ref<SdEntry | null>(null)
+const renameName = ref('')
 
 const breadcrumbs = computed(() => {
   const parts = sdPath.value.split('/').filter(Boolean)
@@ -96,9 +105,12 @@ function downloadSdFile(entry: SdEntry) {
   link.click()
 }
 
-async function deleteSdFile(entry: SdEntry) {
+async function deleteSdEntry(entry: SdEntry) {
   try {
-    const response = await fetch(`/api/sd/file?path=${encodeURIComponent(entry.path)}`, { method: 'DELETE' })
+    const endpoint = entry.is_dir
+      ? `/api/sd/dir?path=${encodeURIComponent(entry.path)}&recursive=1`
+      : `/api/sd/file?path=${encodeURIComponent(entry.path)}`
+    const response = await fetch(endpoint, { method: 'DELETE' })
     const data = await response.json()
     if (!response.ok) throw new Error(data.error || response.statusText)
     if (Array.isArray(data.entries)) {
@@ -107,6 +119,61 @@ async function deleteSdFile(entry: SdEntry) {
       await refreshSdFiles()
     }
     notify(`已删除 ${entry.name}`, 'info')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+function openMkdirModal() {
+  mkdirName.value = ''
+  mkdirVisible.value = true
+}
+
+async function submitMkdir() {
+  const name = mkdirName.value.trim()
+  if (!name) return
+  const targetPath = sdPath.value === '/' ? `/${name}` : `${sdPath.value}/${name}`
+  try {
+    const response = await fetch(`/api/sd/dir?path=${encodeURIComponent(targetPath)}`, { method: 'POST' })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || response.statusText)
+    if (Array.isArray(data.entries)) {
+      sdEntries.value = data.entries
+    } else {
+      await refreshSdFiles()
+    }
+    mkdirVisible.value = false
+    notify(`已创建文件夹 ${name}`, 'info')
+  } catch (e) {
+    notify(e instanceof Error ? e.message : String(e), 'error')
+  }
+}
+
+function openRenameModal(entry: SdEntry) {
+  renameTarget.value = entry
+  renameName.value = entry.name
+  renameVisible.value = true
+}
+
+async function submitRename() {
+  const target = renameTarget.value
+  const name = renameName.value.trim()
+  if (!target || !name) return
+  try {
+    const response = await fetch('/api/sd/rename', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: target.path, name }),
+    })
+    const data = await response.json()
+    if (!response.ok) throw new Error(data.error || response.statusText)
+    if (Array.isArray(data.entries)) {
+      sdEntries.value = data.entries
+    } else {
+      await refreshSdFiles()
+    }
+    renameVisible.value = false
+    notify(`已重命名为 ${name}`, 'info')
   } catch (e) {
     notify(e instanceof Error ? e.message : String(e), 'error')
   }
@@ -187,6 +254,10 @@ onActivated(() => {
               <template #icon><n-icon :component="RefreshOutline" /></template>
               刷新
             </n-button>
+            <n-button size="small" secondary :disabled="running" @click="openMkdirModal">
+              <template #icon><n-icon :component="AddOutline" /></template>
+              新建文件夹
+            </n-button>
             <n-button size="small" type="primary" secondary :disabled="running" @click="fileInput?.click()">
               <template #icon><n-icon :component="CloudUploadOutline" /></template>
               上传
@@ -196,7 +267,7 @@ onActivated(() => {
         </div>
 
         <n-alert v-if="running" type="info" style="margin-bottom: 8px">
-          模拟器运行中，请先暂停后再上传或删除 SD 卡文件
+          模拟器运行中，请先暂停后再修改 SD 卡文件或文件夹
         </n-alert>
         <n-alert v-if="sdError" type="warning" style="margin-top: 8px">{{ sdError }}</n-alert>
         <n-empty v-else-if="!sdEntries.length && !sdLoading" description="此目录为空" style="margin: 24px 0" />
@@ -206,7 +277,7 @@ onActivated(() => {
               <tr>
                 <th>名称</th>
                 <th style="width: 96px; text-align: right">大小</th>
-                <th style="width: 112px; text-align: right">操作</th>
+                <th style="width: 128px; text-align: right">操作</th>
               </tr>
             </thead>
             <tbody>
@@ -226,25 +297,35 @@ onActivated(() => {
                   {{ entry.is_dir ? '—' : formatSize(entry.size) }}
                 </td>
                 <td style="text-align: right" @click.stop>
-                  <div v-if="!entry.is_dir" class="sd-row-ops">
-                    <n-button size="tiny" quaternary title="下载" @click="downloadSdFile(entry)">
+                  <div class="sd-row-ops">
+                    <n-button v-if="!entry.is_dir" size="tiny" quaternary title="下载" @click="downloadSdFile(entry)">
                       <template #icon><n-icon :component="DownloadOutline" /></template>
                     </n-button>
-                    <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="deleteSdFile(entry)">
+                    <n-button size="tiny" quaternary title="重命名" :disabled="running" @click="openRenameModal(entry)">
+                      <template #icon><n-icon :component="CreateOutline" /></template>
+                    </n-button>
+                    <n-popconfirm positive-text="删除" negative-text="取消" @positive-click="deleteSdEntry(entry)">
                       <template #trigger>
                         <n-button size="tiny" quaternary type="error" title="删除" :disabled="running">
                           <template #icon><n-icon :component="TrashOutline" /></template>
                         </n-button>
                       </template>
-                      确认删除 {{ entry.name }}？
+                      {{ entry.is_dir ? `确认删除文件夹 ${entry.name} 及其中的所有内容？` : `确认删除 ${entry.name}？` }}
                     </n-popconfirm>
                   </div>
-                  <span v-else class="legend">目录</span>
                 </td>
               </tr>
             </tbody>
           </n-table>
         </div>
+
+        <n-modal v-model:show="mkdirVisible" preset="dialog" title="新建文件夹" positive-text="创建" negative-text="取消" @positive-click="submitMkdir">
+          <n-input v-model:value="mkdirName" placeholder="请输入文件夹名（ASCII 8.3 短名）" autofocus @keyup.enter="submitMkdir" />
+        </n-modal>
+
+        <n-modal v-model:show="renameVisible" preset="dialog" title="重命名" positive-text="确定" negative-text="取消" @positive-click="submitRename">
+          <n-input v-model:value="renameName" placeholder="请输入新名称（ASCII 8.3 短名）" autofocus @keyup.enter="submitRename" />
+        </n-modal>
       </template>
     </n-tab-pane>
   </n-tabs>

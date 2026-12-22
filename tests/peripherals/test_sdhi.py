@@ -185,6 +185,23 @@ class SdhiTests(unittest.TestCase):
             with self.assertRaises(FatError):
                 vol.read_file("/TEST.BIN")
 
+            # mkdir, nested file/dir, rename, delete_dir (non-recursive & recursive)
+            vol.mkdir("/APPS")
+            vol.write_file("/APPS/DEMO.TXT", b"nested")
+            self.assertEqual(vol.read_file("/APPS/DEMO.TXT"), b"nested")
+            vol.rename("/APPS/DEMO.TXT", "REN.TXT")
+            self.assertEqual(vol.read_file("/APPS/REN.TXT"), b"nested")
+            vol.rename("/APPS", "TOOLS")
+            self.assertEqual(vol.read_file("/TOOLS/REN.TXT"), b"nested")
+            with self.assertRaises(FatError):
+                vol.delete_dir("/TOOLS")
+            vol.delete_dir("/TOOLS", recursive=True)
+            self.assertNotIn("TOOLS", [e["name"] for e in vol.list_dir("/")])
+
+            vol.mkdir("/EMPTY")
+            vol.delete_dir("/EMPTY")
+            self.assertNotIn("EMPTY", [e["name"] for e in vol.list_dir("/")])
+
         # HTTP /api/sd/files and /api/sd/file (with disk persistence)
         rom = bytearray(b"\xff" * 0x200000)
         rom[0x1FFFFC:0x200000] = (0xFFE00000).to_bytes(4, "big")
@@ -216,6 +233,28 @@ class SdhiTests(unittest.TestCase):
                 del_req = urllib.request.Request(f"{base}/api/sd/file?path=/NEW.TXT", method="DELETE")
                 self.assertTrue(json.loads(urllib.request.urlopen(del_req).read())["ok"])
                 self.assertNotIn("NEW.TXT", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
+
+                mkdir_req = urllib.request.Request(f"{base}/api/sd/dir?path=/SUBDIR", data=b"", method="POST")
+                self.assertTrue(json.loads(urllib.request.urlopen(mkdir_req).read())["ok"])
+                self.assertIn("SUBDIR", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
+
+                sub_file = urllib.request.Request(f"{base}/api/sd/file?path=/SUBDIR/A.TXT", data=b"hi", method="POST")
+                self.assertTrue(json.loads(urllib.request.urlopen(sub_file).read())["ok"])
+
+                ren_req = urllib.request.Request(
+                    f"{base}/api/sd/rename",
+                    data=json.dumps({"path": "/SUBDIR", "name": "DIR2"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                ren_resp = json.loads(urllib.request.urlopen(ren_req).read())
+                self.assertTrue(ren_resp["ok"])
+                self.assertEqual(ren_resp["path"], "/DIR2")
+                self.assertEqual(FatVolume(bytearray(sd_file.read_bytes())).read_file("/DIR2/A.TXT"), b"hi")
+
+                rmdir_req = urllib.request.Request(f"{base}/api/sd/dir?path=/DIR2&recursive=1", method="DELETE")
+                self.assertTrue(json.loads(urllib.request.urlopen(rmdir_req).read())["ok"])
+                self.assertNotIn("DIR2", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
             finally:
                 server.shutdown()
                 server.server_close()

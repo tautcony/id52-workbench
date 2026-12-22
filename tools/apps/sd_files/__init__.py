@@ -1,11 +1,15 @@
-"""ID-52E SD Card File Manager App Hub module (supports v1.22 / v1.23 / v1.25 / v1.26 / v1.27).
+"""ID-52E SD Card File Manager — dynamically loaded microSD ``.APP`` (ABI v1).
 
 Interactive microSD card file browser, HEX/TEXT file viewer, and file/empty-directory
-deleter using native GRP_FS synchronous file APIs, requiring zero component4 NOR storage
-and zero external assets.
+deleter built as a standalone ``SD_FILES.APP`` binary for ``sd_loader``. Runs inside
+the 16 KiB Zone 3 SRAM App Arena (``0x0005FD40..0x00063D3F``) using ``HostApiTable``
+(zero Flash code or component4 NOR footprint).
+
+Deploy to microSD:
+    ``C:\\ID-52\\Apps\\SD_FILES.APP``
 
 Launch path on the radio:
-    SET -> Others -> Information -> App Hub -> SD File Manager -> [ENT]
+    SET -> Others -> Information -> App Hub -> SD App Loader -> SD_FILES.APP -> [ENT]
 
 Controls:
     Browser:
@@ -13,7 +17,7 @@ Controls:
       [ENT/RIGHT]  Open directory or view file
       [LEFT]       Go to parent directory
       [MENU]       Delete selected file or empty directory (with confirmation)
-      [VFO]        Exit to App Hub menu
+      [VFO]        Exit to SD App Loader
 
     File Viewer:
       [UP/DOWN]    Previous / next page (88 B in HEX mode, screenful in TEXT mode)
@@ -24,11 +28,10 @@ Controls:
 
 from __future__ import annotations
 
-from tools._id52 import dat
-from tools.apps import app_hub as hub
-from tools.apps import fw_resolve
+import argparse
+from pathlib import Path
+
 from tools.apps.rx_asm import (
-    BASE,
     R0,
     R1,
     R2,
@@ -44,32 +47,36 @@ from tools.apps.rx_asm import (
     R12,
     R13,
     R14,
-    R15,
     RxAsm,
-    branch,
     disp,
     idx,
     ind,
     postinc,
 )
-from tools.apps.storage_dump.font8x8 import build_font_blob
+from tools.apps.sd_loader.format import (
+    API_FN_BACKLIGHT,
+    API_FN_BLIT_STRIP,
+    API_FN_DRAW_TEXT,
+    API_FN_FILL_STRIP,
+    API_FN_FS_CLOSE,
+    API_FN_FS_CLOSEDIR_SUBMIT,
+    API_FN_FS_LSEEK_SUBMIT,
+    API_FN_FS_OPEN_SUBMIT,
+    API_FN_FS_OPENDIR_SUBMIT,
+    API_FN_FS_READ_SUBMIT,
+    API_FN_FS_READDIR_SUBMIT,
+    API_FN_FS_RMDIR_SUBMIT,
+    API_FN_FS_UNLINK_SUBMIT,
+    API_FN_FS_WAIT,
+    API_SD_STATE_ADDR,
+    APP_LOAD_BASE,
+    pack_sd_app,
+)
 
-APP_VER = 0x00010000  # v1.0.0
-CODE_RESERVE = 0x1800  # 6 KiB slot in component1 Code Pool
+APP_TITLE = "SD_FILES"
+APP_VER = 0x00020000  # v2.0.0 (SD .APP)
 
-# Scratchpad layout (Zone 3: 0x5FD40..0x67D3F, 32 KiB)
-CUR_PATH = hub.SCRATCHPAD_ADDR + 0x0000       # 256 B: current directory path ("C:\\...")
-TMP_PATH = hub.SCRATCHPAD_ADDR + 0x0100       # 256 B: full path to selected item
-FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x0200    # 64 B: zeroed 60 B grp_fs_attr_t
-FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x0240  # 64 B: 52 B grp_fs_dirent_t
-FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x0280    # 128 B: readdir name buffer (70 B)
-LFN_BUF = hub.SCRATCHPAD_ADDR + 0x0300        # 128 B: pending LFN (dirent type == 3)
-LINE_BUF = hub.SCRATCHPAD_ADDR + 0x0380       # 128 B: formatted ASCII line / swap temp
-VIEW_BUF = hub.SCRATCHPAD_ADDR + 0x0400       # 256 B: file viewer read chunk
-ENTRY_TABLE = hub.SCRATCHPAD_ADDR + 0x0500    # 192 * 76 B = 14,592 B (0x3900, ends 0x63B40)
-LCD_BUF = hub.SCRATCHPAD_ADDR + 0x4000        # 0x63D40..0x67D3F (16 KiB; 320x16 RGB565 = 10,240 B)
-
-MAX_ENTRIES = 192
+MAX_ENTRIES = 128
 ENTRY_STRIDE = 76        # +0: is_dir (u8), +1: name_len (u8), +2: pad (u16), +4: size (u32), +8: name (68 B)
 ENTRY_NAME_MAX = 67      # max chars stored per entry name (excl. NUL)
 DIRENT_NAME_CAP = 70     # 0x46: native GRP_FS dirent name buffer size
@@ -81,7 +88,6 @@ VIEW_PAGE_HEX = 88       # 11 lines * 8 bytes/line
 VIEW_PAGE_TXT = 256      # max bytes read per TEXT screen
 
 # State machine values
-ST_IDLE = 0
 ST_LOAD_DIR = 1
 ST_BROWSE = 2
 ST_LOAD_VIEW = 3
@@ -101,9 +107,6 @@ ERR_OPENDIR = 2
 ERR_OPENFILE = 3
 ERR_DELETE = 4
 
-# Zone 2 RAM state layout (48 bytes)
-SF_STATE_SIZE = 48
-
 # Colors (RGB565)
 COL_BG = 0x1082       # dark slate
 COL_HDR_BG = 0x1928   # navy header
@@ -111,26 +114,51 @@ COL_SUB_BG = 0x2104   # dark charcoal sub-header
 COL_SEL_BG = 0x296B   # steel blue selection bar
 COL_WHITE = 0xFFFF
 COL_CYAN = 0x5EBF
-COL_GREEN = 0x07E0
 COL_YELLOW = 0xFFE0
 COL_RED = 0xF800
 COL_MUTED = 0xAD55
 
+# BSS layout relative to bss_base (total 11,072 B = 0x2B40)
+OFF_S_API = 0x0000
+OFF_S_STATE = 0x0004
+OFF_S_VMODE = 0x0005
+OFF_S_ERR_KIND = 0x0006
+OFF_S_COUNT = 0x0008
+OFF_S_SEL = 0x000A
+OFF_S_TOP = 0x000C
+OFF_S_VLEN = 0x000E
+OFF_S_VOFF = 0x0010
+OFF_S_VSIZE = 0x0014
+OFF_S_FD = 0x0018
+OFF_S_OUT = 0x001C
+OFF_S_RC = 0x0020
+OFF_S_DIR_CNT = 0x0024
+OFF_S_VNEXT = 0x0026
 
-def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
-    """Build DATA_POOL blob: trigger_sid (u16) + trigger_idx (u16) + strings + 8x8 font."""
-    blob = bytearray(4)
-    blob[0:4] = b"\xff\xff\xff\xff"
-    sym: dict[str, int] = {
-        "trigger_sid": data_va,
-        "trigger_idx": data_va + 2,
-    }
+OFF_CUR_PATH = 0x0040       # 256 B
+OFF_TMP_PATH = 0x0140       # 256 B
+OFF_FS_ATTR_BUF = 0x0240    # 64 B
+OFF_FS_DIRENT_BUF = 0x0280  # 64 B
+OFF_FS_NAME_BUF = 0x02C0    # 128 B
+OFF_LFN_BUF = 0x0340        # 128 B
+OFF_LINE_BUF = 0x03C0       # 128 B
+OFF_VIEW_BUF = 0x0440       # 256 B
+OFF_ENTRY_TABLE = 0x0540    # 128 * 76 B = 9,728 B (0x2600)
+BSS_SIZE = OFF_ENTRY_TABLE + MAX_ENTRIES * ENTRY_STRIDE  # 0x2B40 (11,072 B)
 
-    def add_cstr(key: str, text: str) -> int:
-        va = data_va + len(blob)
+
+def _pad4(n: int) -> int:
+    return (n + 3) & ~3
+
+
+def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
+    """Build unswapped rodata ASCII string table."""
+    blob = bytearray()
+    sym: dict[str, int] = {}
+
+    def add_cstr(key: str, text: str) -> None:
+        sym[key] = rodata_base + len(blob)
         blob.extend(text.encode("ascii") + b"\x00")
-        sym[key] = va
-        return va
 
     add_cstr("empty_dir", "(EMPTY DIRECTORY)")
     add_cstr("empty_file", "(EMPTY FILE)")
@@ -148,145 +176,69 @@ def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
 
     while len(blob) & 3:
         blob.append(0)
-    sym["font"] = data_va + len(blob)
-    blob.extend(build_font_blob())
-
     return bytes(blob), sym
 
 
-def install(
-    rx: bytearray,
-    *,
-    code_off: int,
-    data_va: int,
-    sym: dict[str, int],
-    ram_base: int,
-    profile: fw_resolve.FirmwareProfile,
-    startup_next: int | None = None,
-    lcd_cmp_next: int | None = None,
-    lcd_draw_next: int | None = None,
-    key_hook_next: int | None = None,
-    on_activity_fns: list[int] | None = None,
-) -> dict[str, int]:
-    """Emit RX71M SD Card File Manager state machine, 8x16 terminal UI, and hooks."""
-    p = profile
-    if lcd_cmp_next is None:
-        lcd_cmp_next = p.ss_lcd_cmp_target
+def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, int]]:
+    """Assemble SD_FILES.APP RX71M fetch-order machine code for fixed ``rodata_base`` & ``bss_base``."""
+    rodata, sym = _build_rodata(rodata_base)
 
-    key_scan_base = p.g2048_key_ram + (0x4BE1F - 0x4BD67)
-    key_scan_row1 = key_scan_base + 1
-    key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
-    key_prev_row1 = key_prev_base + 1
+    # Resolved BSS absolute addresses
+    S_API = bss_base + OFF_S_API
+    S_STATE = bss_base + OFF_S_STATE
+    S_VMODE = bss_base + OFF_S_VMODE
+    S_ERR_KIND = bss_base + OFF_S_ERR_KIND
+    S_COUNT = bss_base + OFF_S_COUNT
+    S_SEL = bss_base + OFF_S_SEL
+    S_TOP = bss_base + OFF_S_TOP
+    S_VLEN = bss_base + OFF_S_VLEN
+    S_VOFF = bss_base + OFF_S_VOFF
+    S_VSIZE = bss_base + OFF_S_VSIZE
+    S_FD = bss_base + OFF_S_FD
+    S_OUT = bss_base + OFF_S_OUT
+    S_RC = bss_base + OFF_S_RC
+    S_DIR_CNT = bss_base + OFF_S_DIR_CNT
+    S_VNEXT = bss_base + OFF_S_VNEXT
 
-    # RAM state addresses (48 bytes)
-    S_STATE = ram_base + 0
-    S_LAST = ram_base + 1
-    S_SEQ = ram_base + 2
-    S_DSEQ = ram_base + 3
-    S_VMODE = ram_base + 4
-    S_ERR_KIND = ram_base + 5
-    S_COUNT = ram_base + 8
-    S_SEL = ram_base + 10
-    S_TOP = ram_base + 12
-    S_VLEN = ram_base + 14
-    S_VOFF = ram_base + 16
-    S_VSIZE = ram_base + 20
-    S_FD = ram_base + 24
-    S_OUT = ram_base + 28
-    S_RC = ram_base + 32
-    S_PKEYS = ram_base + 36
-    S_DIR_CNT = ram_base + 40
-    S_VNEXT = ram_base + 42
+    CUR_PATH = bss_base + OFF_CUR_PATH
+    TMP_PATH = bss_base + OFF_TMP_PATH
+    FS_ATTR_BUF = bss_base + OFF_FS_ATTR_BUF
+    FS_DIRENT_BUF = bss_base + OFF_FS_DIRENT_BUF
+    FS_NAME_BUF = bss_base + OFF_FS_NAME_BUF
+    LFN_BUF = bss_base + OFF_LFN_BUF
+    LINE_BUF = bss_base + OFF_LINE_BUF
+    VIEW_BUF = bss_base + OFF_VIEW_BUF
+    ENTRY_TABLE = bss_base + OFF_ENTRY_TABLE
 
-    c = RxAsm(rx, code_off)
+    buf = bytearray(0x2000)
+    c = RxAsm(buf, 0)
+
+    def call_api(api_off: int) -> None:
+        """Indirect call through HostApiTable[api_off], clobbering only R14."""
+        c.mov_l(S_API, R14)
+        c.mov_l(ind(R14), R14)
+        c.mov_l(disp(R14, api_off), R14)
+        c.jsr(R14)
 
     # =========================================================================
-    # 1. Low-level LCD strip helpers (320x16 RGB565)
+    # 1. ABI v1 Entry Point: on_enter(R1 = &HostApiTable) -> R1 = 0
     # =========================================================================
-    c.label("blit_strip")
-    blit_pc = c.pc
-    c.sub(4, R0)
-    c.mov_l(0, R2)
-    c.mov_w(R2, ind(R0))
-    c.mov_w(R1, disp(R0, 2))
-    c.mov_l(16, R1)
-    c.mov_l(320, R2)
-    c.mov_l(R0, R3)
-    c.mov_l(LCD_BUF, R4)
-    c.call(p.fn_11023d)
-    c.add(4, R0)
-    c.rts()
-
-    c.label("fill_strip")
-    fill_pc = c.pc
-    c.mov_l(R1, R2)
-    c.mov_l(LCD_BUF, R1)
-    c.mov_l(320 * 16, R3)
-    c.sstr_w()
-    c.rts()
-
-    # draw_text(R1 = cstr, R2 = y, R3 = fg_rgb565, R4 = bg_rgb565)
-    c.label("draw_text")
-    text_pc = c.pc
-    c.pushm(R6, R13)
-    c.mov_l(R1, R6)
-    c.mov_l(R2, R7)
-    c.mov_l(R3, R8)
-    c.mov_l(R4, R1)
-    c.call(fill_pc)
-    c.mov_l(8, R9)                           # x = 8
-    c.label("dt_ch")
-    c.movu_b(postinc(R6), R10)
-    c.cmp(0, R10)
-    c.beq("dt_blit", wide=True)
-    c.mov_l(312, R1)
-    c.cmp(R1, R9)
-    c.beq("dt_blit", wide=True)
-    c.cmp(0x20, R10)
-    c.bltu("dt_sp")
-    c.cmp(0x80, R10)
-    c.bltu("dt_ok")
-    c.label("dt_sp")
-    c.mov_l(0x20, R10)
-    c.label("dt_ok")
-    c.sub(0x20, R10)
-    c.shll(3, R10)
-    c.mov_l(sym["font"], R1)
-    c.add(R1, R10)
-    c.mov_l(0, R11)
-    c.label("dt_row")
-    c.movu_b(idx(R11, R10), R5)
-    c.mov_l(R11, R1)
-    c.mul(1280, R1)
-    c.mov_l(LCD_BUF, R2)
-    c.add(R2, R1)
-    c.mov_l(R9, R2)
-    c.shll(1, R2)
-    c.add(R2, R1)
-    c.mov_l(0, R12)
-    c.label("dt_col")
-    c.mov_l(R5, R2)
-    c.shlr(R12, R2)
-    c.and_(1, R2)
-    c.cmp(0, R2)
-    c.beq("dt_nopix")
-    c.mov_w(R8, ind(R1))
-    c.add(640, R1, R2)
-    c.mov_w(R8, ind(R2))
-    c.label("dt_nopix")
-    c.add(2, R1)
-    c.add(1, R12)
-    c.cmp(8, R12)
-    c.bltu("dt_col")
-    c.add(1, R11)
-    c.cmp(8, R11)
-    c.bltu("dt_row")
-    c.add(8, R9)
-    c.bra("dt_ch", wide=True)
-    c.label("dt_blit")
-    c.mov_l(R7, R1)
-    c.call(blit_pc)
-    c.popm(R6, R13)
+    c.label("on_enter")
+    off_on_enter = c.pc
+    c.mov_l(S_API, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(CUR_PATH, R14)
+    c.mov_b(ord("C"), ind(R14))
+    c.mov_b(ord(":"), disp(R14, 1))
+    c.mov_b(ord("\\"), disp(R14, 2))
+    c.mov_b(0, disp(R14, 3))
+    c.mov_l(S_VMODE, R14)
+    c.mov_b(VMODE_HEX, ind(R14))
+    c.mov_l(S_ERR_KIND, R14)
+    c.mov_b(ERR_NONE, ind(R14))
+    c.mov_l(S_STATE, R14)
+    c.mov_b(ST_LOAD_DIR, ind(R14))
+    c.mov_l(0, R1)
     c.rts()
 
     # =========================================================================
@@ -321,12 +273,11 @@ def install(
     c.bne("fh_loop")
     c.rts()
 
-    # fmt_u32_dec(R1 = dst, R2 = val) -> R1 = advanced dst (no NUL)
     c.label("fmt_u32_dec")
     dec_pc = c.pc
     c.pushm(R6, R8)
-    c.sub(16, R0)                            # temp digit buffer on stack
-    c.mov_l(0, R6)                           # digit count
+    c.sub(16, R0)
+    c.mov_l(0, R6)
     c.cmp(0, R2)
     c.bne("fd_loop")
     c.mov_l(ord("0"), R3)
@@ -335,10 +286,10 @@ def install(
     c.label("fd_loop")
     c.mov_l(R2, R7)
     c.mov_l(10, R8)
-    c.divu(R8, R2)                           # R2 = q = val / 10
+    c.divu(R8, R2)
     c.mov_l(R2, R3)
     c.mul(10, R3)
-    c.sub(R3, R7)                            # R7 = rem = val - q * 10
+    c.sub(R3, R7)
     c.add(ord("0"), R7)
     c.mov_b(R7, idx(R6, R0))
     c.add(1, R6)
@@ -355,12 +306,11 @@ def install(
     c.popm(R6, R8)
     c.rts()
 
-    # fmt_size_r8(R1 = dst_8B, R2 = size_u32) -> writes 8 right-aligned chars ("   512 B" / "   16 KB" / "   16 MB")
     c.label("fmt_size_r8")
     size_r8_pc = c.pc
     c.pushm(R6, R9)
-    c.mov_l(R1, R6)                          # dst
-    c.sub(16, R0)                            # temp string on stack
+    c.mov_l(R1, R6)
+    c.sub(16, R0)
     c.mov_l(R0, R1)
     c.mov_l(1024, R7)
     c.cmp(R7, R2)
@@ -381,9 +331,9 @@ def install(
     c.call(dec_pc)
     c.store_ascii(R1, R4, " M")
     c.label("fsz_pad")
-    c.sub(R0, R1, R7)                        # R7 = len (1..8)
+    c.sub(R0, R1, R7)
     c.mov_l(8, R8)
-    c.sub(R7, R8)                            # R8 = leading spaces
+    c.sub(R7, R8)
     c.mov_l(0, R9)
     c.cmp(R9, R8)
     c.ble("fsz_copy")
@@ -409,9 +359,6 @@ def install(
 
     # =========================================================================
     # 3. Path helpers
-    #    entry_ptr(R1 = index) -> R1 = ENTRY_TABLE + index * ENTRY_STRIDE
-    #    build_selected_path() -> populates TMP_PATH with CUR_PATH + "\" + ENTRY[S_SEL].name
-    #    go_parent_dir()       -> truncates CUR_PATH to parent; returns R1=1 if changed else 0
     # =========================================================================
     c.label("entry_ptr")
     entry_ptr_pc = c.pc
@@ -425,7 +372,7 @@ def install(
     c.pushm(R6, R8)
     c.mov_l(CUR_PATH, R6)
     c.mov_l(TMP_PATH, R7)
-    c.mov_l(0, R8)                           # last char copied
+    c.mov_l(0, R8)
     c.label("bp_cur")
     c.movu_b(postinc(R6), R1)
     c.cmp(0, R1)
@@ -442,7 +389,7 @@ def install(
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
     c.call(entry_ptr_pc)
-    c.add(8, R1, R6)                         # R6 = &entry.name[0]
+    c.add(8, R1, R6)
     c.label("bp_nm_loop")
     c.movu_b(postinc(R6), R1)
     c.mov_b(R1, postinc(R7))
@@ -455,7 +402,7 @@ def install(
     parent_pc = c.pc
     c.pushm(R6, R7)
     c.mov_l(CUR_PATH, R6)
-    c.mov_l(0, R7)                           # len
+    c.mov_l(0, R7)
     c.label("gp_len")
     c.movu_b(idx(R7, R6), R1)
     c.cmp(0, R1)
@@ -464,8 +411,8 @@ def install(
     c.bra("gp_len")
     c.label("gp_chk")
     c.cmp(3, R7)
-    c.bleu("gp_root")                        # already "C:\"
-    c.sub(1, R7)                             # last char index
+    c.bleu("gp_root")
+    c.sub(1, R7)
     c.label("gp_scan")
     c.movu_b(idx(R7, R6), R1)
     c.cmp(ord("\\"), R1)
@@ -476,7 +423,7 @@ def install(
     c.label("gp_found")
     c.cmp(2, R7)
     c.bne("gp_cut")
-    c.add(1, R7)                             # keep trailing '\' for "C:\"
+    c.add(1, R7)
     c.label("gp_cut")
     c.mov_l(0, R1)
     c.mov_b(R1, idx(R7, R6))
@@ -489,15 +436,13 @@ def install(
     c.rts()
 
     # =========================================================================
-    # 4. load_dir() -- enumerates CUR_PATH via GRP_FS opendir/readdir/closedir
-    #    Handles LFN (type == 3), skips "." and "..", partitions dirs before files.
+    # 4. load_dir() -- enumerates CUR_PATH via HostApiTable GRP_FS calls
     # =========================================================================
     c.label("load_dir")
     load_dir_pc = c.pc
     c.pushm(R6, R12)
-    c.call(p.ss_backlight)
+    call_api(API_FN_BACKLIGHT)
 
-    # Zero FS_ATTR_BUF (64 B) and LFN_BUF[0]
     c.mov_l(FS_ATTR_BUF, R1)
     c.mov_l(0, R2)
     c.mov_l(64, R3)
@@ -509,22 +454,24 @@ def install(
     c.mov_l(CUR_PATH, R1)
     c.mov_l(S_FD, R2)
     c.mov_l(FS_ATTR_BUF, R3)
-    c.call(p.fn_fs_opendir_submit)
+    call_api(API_FN_FS_OPENDIR_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
     c.beq("ld_open_ok")
 
-    # Determine ERR_NO_SD vs ERR_OPENDIR
-    c.mov_l(p.ram_sd_state, R14)
+    # Determine ERR_NO_SD vs ERR_OPENDIR via *HostApiTable[API_SD_STATE_ADDR]
+    c.mov_l(S_API, R14)
+    c.mov_l(ind(R14), R14)
+    c.mov_l(disp(R14, API_SD_STATE_ADDR), R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)
     c.bne("ld_err_dir")
     c.mov_l(S_ERR_KIND, R14)
     c.mov_b(ERR_NO_SD, ind(R14))
-    c.bra("ld_err_set", wide=True)
+    c.bra("ld_err_set")
     c.label("ld_err_dir")
     c.mov_l(S_ERR_KIND, R14)
     c.mov_b(ERR_OPENDIR, ind(R14))
@@ -538,11 +485,10 @@ def install(
 
     c.label("ld_open_ok")
     c.mov_l(0, R6)                           # R6 = entry count
-    c.mov_l(0, R7)                           # R7 = dir count (partition boundary)
+    c.mov_l(0, R7)                           # R7 = dir count
     c.mov_l(0, R8)                           # R8 = dirent in_offset
 
     c.label("ld_read_loop")
-    # Zero FS_DIRENT_BUF (64 B) and set name_ptr, name_len, in_offset
     c.mov_l(FS_DIRENT_BUF, R1)
     c.mov_l(0, R2)
     c.mov_l(64, R3)
@@ -552,25 +498,23 @@ def install(
     c.mov_l(R1, disp(R9, 0x08))
     c.mov_l(DIRENT_NAME_CAP, R1)
     c.mov_w(R1, disp(R9, 0x0C))
-    c.mov_l(R8, disp(R9, 0x2C))              # in_offset
+    c.mov_l(R8, disp(R9, 0x2C))
     c.mov_l(FS_NAME_BUF, R14)
     c.mov_b(0, ind(R14))
 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     c.mov_l(FS_DIRENT_BUF, R2)
-    c.call(p.fn_fs_readdir_submit)
+    call_api(API_FN_FS_READDIR_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
-    c.btst(31, R1)                           # negative => end of directory / error
+    call_api(API_FN_FS_WAIT)
+    c.btst(31, R1)
     c.bne("ld_close", wide=True)
 
-    # Advance offset for next iteration
     c.mov_l(FS_DIRENT_BUF, R9)
-    c.mov_l(disp(R9, 0x30), R8)              # R8 = next_offset
+    c.mov_l(disp(R9, 0x30), R8)              # next_offset
 
-    # NUL-terminate FS_NAME_BUF at min(name_len, DIRENT_NAME_CAP - 1)
-    c.movu_w(disp(R9, 0x0C), R10)            # R10 = name_len
+    c.movu_w(disp(R9, 0x0C), R10)            # name_len
     c.cmp(DIRENT_NAME_CAP - 1, R10)
     c.bleu("ld_nlen_ok")
     c.mov_l(DIRENT_NAME_CAP - 1, R10)
@@ -579,11 +523,10 @@ def install(
     c.mov_l(0, R2)
     c.mov_b(R2, idx(R10, R1))
 
-    # Check dirent type (+0x0E): 3 = LFN, 2 = DIR, 1 = FILE
+    # Dirent type (+0x0E): 3 = LFN, 2 = DIR, 1 = FILE
     c.movu_b(disp(R9, 0x0E), R11)
     c.cmp(3, R11)
     c.bne("ld_not_lfn")
-    # Save LFN into LFN_BUF and continue
     c.mov_l(LFN_BUF, R1)
     c.mov_l(FS_NAME_BUF, R2)
     c.mov_l(R10, R3)
@@ -596,13 +539,11 @@ def install(
     c.beq("ld_valid_type")
     c.cmp(2, R11)
     c.beq("ld_valid_type")
-    # Unknown type: clear any pending LFN and skip
     c.mov_l(LFN_BUF, R14)
     c.mov_b(0, ind(R14))
     c.bra("ld_read_loop", wide=True)
 
     c.label("ld_valid_type")
-    # Skip "." and ".." (check FS_NAME_BUF)
     c.mov_l(FS_NAME_BUF, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(ord("."), R1)
@@ -627,7 +568,6 @@ def install(
     c.bra("ld_close", wide=True)
     c.label("ld_cap_ok")
 
-    # Choose source name: LFN_BUF if non-empty, else FS_NAME_BUF
     c.mov_l(LFN_BUF, R12)
     c.movu_b(ind(R12), R1)
     c.cmp(0, R1)
@@ -635,25 +575,23 @@ def install(
     c.mov_l(FS_NAME_BUF, R12)
     c.label("ld_use_lfn")
 
-    # Populate ENTRY_TABLE[R6]
     c.mov_l(R6, R1)
     c.call(entry_ptr_pc)
-    c.mov_l(R1, R10)                         # R10 = &ENTRY_TABLE[R6]
+    c.mov_l(R1, R10)
     c.mov_l(0, R2)
     c.cmp(2, R11)
     c.bne("ld_is_file")
     c.mov_l(1, R2)
     c.label("ld_is_file")
-    c.mov_b(R2, ind(R10))                    # +0: is_dir
+    c.mov_b(R2, ind(R10))
     c.mov_l(0, R1)
-    c.mov_w(R1, disp(R10, 2))                # +2: pad
+    c.mov_w(R1, disp(R10, 2))
     c.mov_l(FS_DIRENT_BUF, R9)
-    c.mov_l(disp(R9, 0x14), R1)              # +4: file_size
+    c.mov_l(disp(R9, 0x14), R1)
     c.mov_l(R1, disp(R10, 4))
 
-    # Copy name (up to ENTRY_NAME_MAX chars) into entry + 8
-    c.add(8, R10, R1)                        # dst
-    c.mov_l(0, R3)                           # copied len
+    c.add(8, R10, R1)
+    c.mov_l(0, R3)
     c.label("ld_cp_name")
     c.movu_b(postinc(R12), R4)
     c.cmp(0, R4)
@@ -665,31 +603,27 @@ def install(
     c.label("ld_cp_end")
     c.mov_l(0, R4)
     c.mov_b(R4, ind(R1))
-    c.mov_b(R3, disp(R10, 1))                # +1: name_len
+    c.mov_b(R3, disp(R10, 1))
 
-    # Clear pending LFN
     c.mov_l(LFN_BUF, R14)
     c.mov_b(0, ind(R14))
 
-    # Partition dirs before files: if is_dir && R6 != R7, swap ENTRY[R6] <-> ENTRY[R7]
+    # Partition dirs before files
     c.cmp(2, R11)
     c.bne("ld_inc_cnt")
     c.cmp(R7, R6)
     c.beq("ld_inc_dir")
     c.mov_l(R7, R1)
     c.call(entry_ptr_pc)
-    c.mov_l(R1, R11)                         # R11 = &ENTRY[R7]
-    # LINE_BUF <- ENTRY[R7]
+    c.mov_l(R1, R11)
     c.mov_l(LINE_BUF, R1)
     c.mov_l(R11, R2)
     c.mov_l(ENTRY_STRIDE, R3)
     c.smovf()
-    # ENTRY[R7] <- ENTRY[R6]
     c.mov_l(R11, R1)
     c.mov_l(R10, R2)
     c.mov_l(ENTRY_STRIDE, R3)
     c.smovf()
-    # ENTRY[R6] <- LINE_BUF
     c.mov_l(R10, R1)
     c.mov_l(LINE_BUF, R2)
     c.mov_l(ENTRY_STRIDE, R3)
@@ -703,11 +637,10 @@ def install(
     c.label("ld_close")
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
-    c.call(p.fn_fs_closedir_submit)
+    call_api(API_FN_FS_CLOSEDIR_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
 
-    # Save counts & clamp S_SEL / S_TOP
     c.mov_l(S_COUNT, R14)
     c.mov_w(R6, ind(R14))
     c.mov_l(S_DIR_CNT, R14)
@@ -745,14 +678,14 @@ def install(
     c.label("load_view")
     load_view_pc = c.pc
     c.pushm(R6, R8)
-    c.call(p.ss_backlight)
+    call_api(API_FN_BACKLIGHT)
     c.mov_l(TMP_PATH, R1)
-    c.mov_l(0, R2)                           # O_RDONLY
+    c.mov_l(0, R2)
     c.mov_l(S_FD, R3)
     c.mov_l(0, R4)
-    c.call(p.fn_fs_open_submit)
+    call_api(API_FN_FS_OPEN_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -771,11 +704,11 @@ def install(
     c.beq("lv_do_read")
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
-    c.mov_l(0, R3)                           # SEEK_SET
+    c.mov_l(0, R3)
     c.mov_l(S_OUT, R4)
-    c.call(p.fn_fs_lseek_submit)
+    call_api(API_FN_FS_LSEEK_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
 
     c.label("lv_do_read")
     c.mov_l(S_OUT, R14)
@@ -794,9 +727,9 @@ def install(
     c.mov_l(ind(R14), R1)
     c.mov_l(VIEW_BUF, R2)
     c.mov_l(S_OUT, R4)
-    c.call(p.fn_fs_read_submit)
+    call_api(API_FN_FS_READ_SUBMIT)
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
     c.mov_l(S_OUT, R14)
     c.mov_l(ind(R14), R6)
     c.mov_l(VIEW_PAGE_TXT, R2)
@@ -809,7 +742,7 @@ def install(
 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
-    c.call(p.fn_fs_close)
+    call_api(API_FN_FS_CLOSE)
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_VIEW, ind(R14))
     c.popm(R6, R8)
@@ -821,7 +754,7 @@ def install(
     c.label("do_delete")
     del_pc = c.pc
     c.pushm(R6, R7)
-    c.call(p.ss_backlight)
+    call_api(API_FN_BACKLIGHT)
     c.call(build_path_pc)
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
@@ -831,13 +764,13 @@ def install(
     c.mov_l(0, R2)
     c.cmp(0, R6)
     c.bne("dd_rmdir")
-    c.call(p.fn_fs_unlink_submit)
+    call_api(API_FN_FS_UNLINK_SUBMIT)
     c.bra("dd_wait")
     c.label("dd_rmdir")
-    c.call(p.fn_fs_rmdir_submit)
+    call_api(API_FN_FS_RMDIR_SUBMIT)
     c.label("dd_wait")
     c.mov_l(0x46, R2)
-    c.call(p.fn_fs_wait)
+    call_api(API_FN_FS_WAIT)
     c.mov_l(S_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
@@ -855,25 +788,46 @@ def install(
     c.rts()
 
     # =========================================================================
-    # 7. render_ui() -- draws full 320x280 screen for current S_STATE
+    # 7. ABI v1 Entry Point: on_render(R1 = &HostApiTable)
     # =========================================================================
-    c.label("render_ui")
-    render_pc = c.pc
+    c.label("on_render")
+    off_on_render = c.pc
     c.pushm(R6, R13)
+    c.mov_l(S_API, R14)
+    c.mov_l(R1, ind(R14))
 
+    # Execute pending synchronous GRP_FS work
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R6)
+    c.cmp(ST_DO_DELETE, R6)
+    c.bne("or_chk_dir")
+    c.call(del_pc)
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R6)
+    c.label("or_chk_dir")
+    c.cmp(ST_LOAD_DIR, R6)
+    c.bne("or_chk_view")
+    c.call(load_dir_pc)
+    c.bra("or_draw")
+    c.label("or_chk_view")
+    c.cmp(ST_LOAD_VIEW, R6)
+    c.bne("or_draw")
+    c.call(load_view_pc)
+
+    c.label("or_draw")
     # Clear entire 320x280 screen with COL_BG
     c.mov_l(COL_BG, R1)
-    c.call(fill_pc)
+    call_api(API_FN_FILL_STRIP)
     c.mov_l(0, R6)
     c.label("ru_clr")
     c.mov_l(R6, R1)
-    c.call(blit_pc)
+    call_api(API_FN_BLIT_STRIP)
     c.add(16, R6)
     c.mov_l(272, R1)
     c.cmp(R1, R6)
     c.bltu("ru_clr")
     c.mov_l(264, R1)
-    c.call(blit_pc)
+    call_api(API_FN_BLIT_STRIP)
 
     c.mov_l(S_STATE, R14)
     c.movu_b(ind(R14), R6)
@@ -884,10 +838,7 @@ def install(
     c.cmp(ST_ERR, R6)
     c.beq("ru_err", wide=True)
 
-    # -------------------------------------------------------------------------
-    # 7a. Browser UI (ST_BROWSE)
-    # -------------------------------------------------------------------------
-    # Header (y=0): "SD:" + CUR_PATH (tail-truncated if > 34 chars)
+    # --- 7a. Browser UI (ST_BROWSE) ---
     c.mov_l(CUR_PATH, R7)
     c.mov_l(0, R8)
     c.label("rb_plen")
@@ -915,12 +866,12 @@ def install(
     c.mov_l(0, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
-    # Sub-header (y=18): "<N> ITEMS   SEL <S>/<N>"
+    # Sub-header (y=18)
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_COUNT, R14)
-    c.movu_w(ind(R14), R7)                   # R7 = S_COUNT
+    c.movu_w(ind(R14), R7)
     c.mov_l(R7, R2)
     c.call(dec_pc)
     c.store_ascii(R1, R4, " ITEMS")
@@ -941,25 +892,23 @@ def install(
     c.mov_l(18, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_SUB_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
-    # Empty directory check
     c.cmp(0, R7)
     c.bne("rb_list")
     c.mov_l(sym["empty_dir"], R1)
     c.mov_l(LIST_Y0 + 38, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.bra("rb_footer", wide=True)
 
-    # Render up to VISIBLE_ROWS entries starting at S_TOP
     c.label("rb_list")
-    c.mov_l(0, R8)                           # row = 0..10
+    c.mov_l(0, R8)
     c.label("rb_row_loop")
     c.mov_l(S_TOP, R14)
     c.movu_w(ind(R14), R9)
-    c.add(R8, R9)                            # R9 = entry idx = S_TOP + row
+    c.add(R8, R9)
     c.cmp(R7, R9)
     c.bltu("rb_row_has")
     c.bra("rb_footer", wide=True)
@@ -967,15 +916,11 @@ def install(
 
     c.mov_l(R9, R1)
     c.call(entry_ptr_pc)
-    c.mov_l(R1, R10)                         # R10 = &ENTRY[R9]
+    c.mov_l(R1, R10)
 
-    # Build 38-char line in LINE_BUF:
-    #   [0..1]  "> " if R9 == S_SEL else "  "
-    #   [2..29] name (max 27 chars) padded with spaces to col 30
-    #   [30..37] "   <DIR>" or right-aligned size (8 chars)
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_SEL, R14)
-    c.movu_w(ind(R14), R11)                  # R11 = S_SEL
+    c.movu_w(ind(R14), R11)
     c.cmp(R11, R9)
     c.bne("rb_unsel_pfx")
     c.store_ascii(R1, R4, "> ")
@@ -984,8 +929,8 @@ def install(
     c.store_ascii(R1, R4, "  ")
 
     c.label("rb_name_cp")
-    c.add(8, R10, R12)                       # src = &entry.name[0]
-    c.mov_l(0, R13)                          # col count (0..27)
+    c.add(8, R10, R12)
+    c.mov_l(0, R13)
     c.label("rb_nm_ch")
     c.cmp(27, R13)
     c.beq("rb_nm_pad")
@@ -996,7 +941,7 @@ def install(
     c.add(1, R13)
     c.bra("rb_nm_ch")
     c.label("rb_nm_pad")
-    c.mov_l(28, R2)                          # pad to col 30 (2 + 28)
+    c.mov_l(28, R2)
     c.mov_l(ord(" "), R4)
     c.label("rb_pad_loop")
     c.cmp(R2, R13)
@@ -1006,19 +951,18 @@ def install(
     c.bra("rb_pad_loop")
 
     c.label("rb_size_col")
-    c.movu_b(ind(R10), R12)                  # R12 = is_dir
+    c.movu_b(ind(R10), R12)
     c.cmp(0, R12)
     c.beq("rb_file_sz")
     c.store_ascii(R1, R4, "   <DIR>")
     c.bra("rb_row_nul")
     c.label("rb_file_sz")
-    c.mov_l(disp(R10, 4), R2)                # file_size
+    c.mov_l(disp(R10, 4), R2)
     c.call(size_r8_pc)
     c.label("rb_row_nul")
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
 
-    # Choose fg / bg colors
     c.cmp(0, R12)
     c.bne("rb_fg_dir")
     c.mov_l(COL_WHITE, R3)
@@ -1037,7 +981,7 @@ def install(
     c.mul(LIST_ROW_H, R2)
     c.add(LIST_Y0, R2)
     c.mov_l(LINE_BUF, R1)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.add(1, R8)
     c.cmp(VISIBLE_ROWS, R8)
@@ -1049,17 +993,14 @@ def install(
     c.mov_l(260, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
-    # -------------------------------------------------------------------------
-    # 7b. File Viewer UI (ST_VIEW: HEX or TEXT)
-    # -------------------------------------------------------------------------
+    # --- 7b. File Viewer UI (ST_VIEW: HEX or TEXT) ---
     c.label("ru_view")
-    # Header (y=0): "[HEX] " or "[TXT] " + filename
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_VMODE, R14)
-    c.movu_b(ind(R14), R7)                   # R7 = S_VMODE
+    c.movu_b(ind(R14), R7)
     c.cmp(VMODE_HEX, R7)
     c.bne("rv_hdr_txt")
     c.store_ascii(R1, R4, "[HEX] ")
@@ -1071,7 +1012,7 @@ def install(
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
     c.call(entry_ptr_pc)
-    c.add(8, R1, R8)                         # R8 = &entry.name[0]
+    c.add(8, R1, R8)
     c.pop(R1)
     c.mov_l(32, R9)
     c.label("rv_nm_cp")
@@ -1088,9 +1029,8 @@ def install(
     c.mov_l(0, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
-    # Sub-header (y=18): "OFF XXXXXXXX  SIZE <dec> B"
     c.mov_l(LINE_BUF, R1)
     c.store_ascii(R1, R4, "OFF ")
     c.mov_l(S_VOFF, R14)
@@ -1107,18 +1047,17 @@ def install(
     c.mov_l(18, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_SUB_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
-    # Empty file check
     c.mov_l(S_VLEN, R14)
-    c.movu_w(ind(R14), R8)                   # R8 = S_VLEN
+    c.movu_w(ind(R14), R8)
     c.cmp(0, R8)
     c.bne("rv_has_data")
     c.mov_l(sym["empty_file"], R1)
     c.mov_l(LIST_Y0 + 38, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.mov_l(S_VNEXT, R14)
     c.mov_w(0, ind(R14))
     c.bra("rv_footer", wide=True)
@@ -1127,11 +1066,11 @@ def install(
     c.cmp(VMODE_HEX, R7)
     c.bne("rv_text_mode", wide=True)
 
-    # --- HEX mode: 11 rows x 8 bytes ---
-    c.mov_l(0, R9)                           # row = 0..10
+    # HEX mode
+    c.mov_l(0, R9)
     c.label("rvh_row")
     c.mov_l(R9, R10)
-    c.shll(3, R10)                           # R10 = row * 8
+    c.shll(3, R10)
     c.cmp(R8, R10)
     c.bltu("rvh_row_has")
     c.bra("rv_footer", wide=True)
@@ -1144,8 +1083,7 @@ def install(
     c.call(hex16_pc)
     c.store_ascii(R1, R4, ": ")
 
-    # 8 hex bytes
-    c.mov_l(0, R11)                          # col = 0..7
+    c.mov_l(0, R11)
     c.label("rvh_hex")
     c.add(R10, R11, R12)
     c.cmp(R8, R12)
@@ -1162,7 +1100,6 @@ def install(
     c.cmp(8, R11)
     c.bltu("rvh_hex")
 
-    # 8 ASCII chars
     c.mov_l(0, R11)
     c.label("rvh_asc")
     c.add(R10, R11, R12)
@@ -1191,7 +1128,7 @@ def install(
     c.mov_l(LINE_BUF, R1)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.add(1, R9)
     c.cmp(VISIBLE_ROWS, R9)
@@ -1200,26 +1137,26 @@ def install(
     c.label("rvh_end")
     c.bra("rv_footer", wide=True)
 
-    # --- TEXT mode: up to 11 rows x 38 chars ---
+    # TEXT mode
     c.label("rv_text_mode")
-    c.mov_l(0, R9)                           # row = 0..10
-    c.mov_l(0, R10)                          # byte cursor in VIEW_BUF (0..R8)
+    c.mov_l(0, R9)
+    c.mov_l(0, R10)
     c.label("rvt_row")
     c.cmp(R8, R10)
     c.bltu("rvt_row_has")
     c.bra("rvt_done", wide=True)
     c.label("rvt_row_has")
     c.mov_l(LINE_BUF, R1)
-    c.mov_l(0, R11)                          # col = 0..37
+    c.mov_l(0, R11)
     c.label("rvt_ch")
     c.cmp(R8, R10)
     c.bgeu("rvt_eol")
     c.mov_l(VIEW_BUF, R14)
     c.movu_b(idx(R10, R14), R4)
     c.add(1, R10)
-    c.cmp(0x0D, R4)                          # skip '\r'
+    c.cmp(0x0D, R4)
     c.beq("rvt_ch")
-    c.cmp(0x0A, R4)                          # '\n' ends line
+    c.cmp(0x0A, R4)
     c.beq("rvt_eol")
     c.cmp(0x20, R4)
     c.bltu("rvt_dot")
@@ -1241,7 +1178,7 @@ def install(
     c.mov_l(LINE_BUF, R1)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.add(1, R9)
     c.cmp(VISIBLE_ROWS, R9)
     c.bgeu("rvt_done")
@@ -1255,18 +1192,16 @@ def install(
     c.mov_l(260, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
-    # -------------------------------------------------------------------------
-    # 7c. Delete Confirmation UI (ST_DEL_CONFIRM)
-    # -------------------------------------------------------------------------
+    # --- 7c. Delete Confirmation UI (ST_DEL_CONFIRM) ---
     c.label("ru_del_confirm")
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
     c.call(entry_ptr_pc)
-    c.mov_l(R1, R7)                          # R7 = &ENTRY[S_SEL]
-    c.movu_b(ind(R7), R8)                    # R8 = is_dir
+    c.mov_l(R1, R7)
+    c.movu_b(ind(R7), R8)
     c.cmp(0, R8)
     c.bne("rdc_dir")
     c.mov_l(sym["del_title_file"], R1)
@@ -1277,19 +1212,19 @@ def install(
     c.mov_l(0, R2)
     c.mov_l(COL_YELLOW, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.add(8, R7, R1)
     c.mov_l(64, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.mov_l(CUR_PATH, R1)
     c.mov_l(92, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.cmp(0, R8)
     c.beq("rdc_foot")
@@ -1297,25 +1232,23 @@ def install(
     c.mov_l(124, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.label("rdc_foot")
     c.mov_l(sym["hint_del"], R1)
     c.mov_l(260, R2)
     c.mov_l(COL_RED, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
-    # -------------------------------------------------------------------------
-    # 7d. Error UI (ST_ERR)
-    # -------------------------------------------------------------------------
+    # --- 7d. Error UI (ST_ERR) ---
     c.label("ru_err")
     c.mov_l(CUR_PATH, R1)
     c.mov_l(0, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.mov_l(S_ERR_KIND, R14)
     c.movu_b(ind(R14), R7)
@@ -1339,16 +1272,17 @@ def install(
     c.mov_l(72, R2)
     c.mov_l(COL_RED, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
-    # Show raw GRP_FS return code + SD state
     c.mov_l(LINE_BUF, R1)
     c.store_ascii(R1, R4, "RC=")
     c.mov_l(S_RC, R14)
     c.mov_l(ind(R14), R2)
     c.call(hex32_pc)
     c.store_ascii(R1, R4, "  SD=")
-    c.mov_l(p.ram_sd_state, R14)
+    c.mov_l(S_API, R14)
+    c.mov_l(ind(R14), R14)
+    c.mov_l(disp(R14, API_SD_STATE_ADDR), R14)
     c.movu_b(ind(R14), R2)
     c.call(hex8_pc)
     c.mov_l(0, R4)
@@ -1357,122 +1291,26 @@ def install(
     c.mov_l(104, R2)
     c.mov_l(COL_YELLOW, R3)
     c.mov_l(COL_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.mov_l(sym["hint_err"], R1)
     c.mov_l(260, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
-    c.call(text_pc)
+    call_api(API_FN_DRAW_TEXT)
 
     c.label("ru_ret")
     c.popm(R6, R13)
     c.rts()
 
     # =========================================================================
-    # 8. Keypad hook (chained via key_hook_next)
+    # 8. ABI v1 Entry Point: on_key(R1=row0, R2=row1, R3=row2) -> R1 (0/1/2)
     # =========================================================================
-    c.label("key_hook")
-    key_hook_pc = c.pc
-    c.hook(p.g2048_key_hook)
-    c.mov_l(S_STATE, R6)
-    c.movu_b(ind(R6), R14)
-    c.cmp(ST_IDLE, R14)
-    c.bne("kh_active", wide=True)
-
-    # Check trigger: ram_screen == trigger_sid && ram_menu_idx == trigger_idx && ENT rising
-    c.mov_l(sym["trigger_sid"], R6)
-    c.movu_w(ind(R6), R14)
-    c.mov_l(p.ram_screen, R6)
-    c.movu_w(ind(R6), R15)
-    c.cmp(R14, R15)
-    c.bne("kh_chain", wide=True)
-    c.mov_l(sym["trigger_idx"], R6)
-    c.movu_w(ind(R6), R14)
-    c.mov_l(p.ram_menu_idx, R6)
-    c.movu_w(ind(R6), R15)
-    c.cmp(R14, R15)
-    c.bne("kh_chain", wide=True)
-    c.mov_l(key_scan_row1, R6)
-    c.movu_b(ind(R6), R14)
-    c.btst(1, R14)                           # ENT pressed?
-    c.beq("kh_chain", wide=True)
-    c.mov_l(key_prev_row1, R6)
-    c.movu_b(ind(R6), R14)
-    c.btst(1, R14)                           # rising edge?
-    c.bne("kh_chain", wide=True)
-
-    # Initialize CUR_PATH = "C:\" and enter ST_LOAD_DIR
-    c.mov_l(CUR_PATH, R6)
-    c.mov_b(ord("C"), ind(R6))
-    c.mov_b(ord(":"), disp(R6, 1))
-    c.mov_b(ord("\\"), disp(R6, 2))
-    c.mov_b(0, disp(R6, 3))
-    c.mov_l(S_SEL, R6)
-    c.mov_w(0, ind(R6))
-    c.mov_l(S_TOP, R6)
-    c.mov_w(0, ind(R6))
-    c.mov_l(S_VMODE, R6)
-    c.mov_b(VMODE_HEX, ind(R6))
-    c.mov_l(S_ERR_KIND, R6)
-    c.mov_b(ERR_NONE, ind(R6))
-    c.mov_l(S_STATE, R6)
-    c.mov_b(ST_LOAD_DIR, ind(R6))
-    c.mov_l(S_SEQ, R6)
-    c.movu_b(ind(R6), R14)
-    c.add(1, R14)
-    c.mov_b(R14, ind(R6))
-    c.mov_l(key_scan_base, R6)
-    c.mov_l(S_PKEYS, R7)
-    c.mov_l(ind(R6), R14)
-    c.mov_l(R14, ind(R7))
-    c.pushm(R1, R5)
-    c.call(p.fn_89b03)
-    c.call(p.ss_backlight)
-    c.popm(R1, R5)
-    c.bra("kh_swallow", wide=True)
-
-    c.label("kh_chain")
-    if key_hook_next is not None:
-        c.bra_a(key_hook_next)
-    else:
-        c.mov_l(p.g2048_key_ram, R6)
-        c.bra_a(p.g2048_key_hook + 6)
-
-    c.label("kh_active")
-    c.pushm(R1, R5)
-    c.mov_l(key_scan_base, R6)
-    c.mov_l(S_PKEYS, R7)
-    c.mov_l(ind(R6), R1)
-    c.mov_l(ind(R7), R2)
-    c.not_(R2)
-    c.and_(R2, R1)
-    c.cmp(0, R1)
-    c.beq("kh_no_bl")
-    c.call(p.ss_backlight)
-    c.label("kh_no_bl")
-
-    # Compute rising edges:
-    #   R4 = row0 rising (LEFT=bit 1, MENU=bit 2)
-    #   R1 = row1 rising (DOWN=bit 0, ENT=bit 1, UP=bit 2)
-    #   R3 = row2 rising (RIGHT=bit 1, VFO=bit 2)
-    c.movu_b(ind(R6), R4)
-    c.movu_b(ind(R7), R2)
-    c.mov_b(R4, ind(R7))
-    c.not_(R2)
-    c.and_(R2, R4)
-    c.movu_b(disp(R6, 1), R1)
-    c.movu_b(disp(R7, 1), R2)
-    c.mov_b(R1, disp(R7, 1))
-    c.not_(R2)
-    c.and_(R2, R1)
-    c.movu_b(disp(R6, 2), R3)
-    c.movu_b(disp(R7, 2), R2)
-    c.mov_b(R3, disp(R7, 2))
-    c.not_(R2)
-    c.and_(R2, R3)
-    c.movu_b(disp(R6, 3), R2)
-    c.mov_b(R2, disp(R7, 3))
+    c.label("on_key")
+    off_on_key = c.pc
+    # Remap to match internal register layout: R4=row0, R1=row1, R3=row2
+    c.mov_l(R1, R4)
+    c.mov_l(R2, R1)
 
     c.mov_l(S_STATE, R5)
     c.movu_b(ind(R5), R5)
@@ -1484,46 +1322,40 @@ def install(
     c.beq("kh_del_confirm", wide=True)
     c.cmp(ST_ERR, R5)
     c.beq("kh_err", wide=True)
-    c.bra("kh_done", wide=True)
+    c.bra("ok_noop", wide=True)
 
-    # --- ST_BROWSE key handling ---
+    # --- ST_BROWSE ---
     c.label("kh_browse")
-    # [VFO] (row2 bit 2) -> exit to App Hub
-    c.btst(2, R3)
+    c.btst(2, R3)                            # [VFO] -> exit to sd_loader
     c.beq("kb_chk_left")
-    c.mov_l(S_STATE, R5)
-    c.mov_b(ST_IDLE, ind(R5))
-    c.call(p.fn_89b03)
-    c.bra("kh_done", wide=True)
+    c.bra("ok_exit", wide=True)
 
     c.label("kb_chk_left")
-    # [LEFT] (row0 bit 1) -> go to parent dir
-    c.btst(1, R4)
+    c.btst(1, R4)                            # [LEFT] -> parent dir
     c.beq("kb_chk_up")
     c.call(parent_pc)
     c.cmp(0, R1)
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_SEL, R5)
     c.mov_w(0, ind(R5))
     c.mov_l(S_TOP, R5)
     c.mov_w(0, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kb_chk_up")
     c.mov_l(S_COUNT, R5)
     c.movu_w(ind(R5), R2)
     c.cmp(0, R2)
-    c.beq("kh_done", wide=True)              # empty dir: ignore UP/DOWN/ENT/RIGHT/MENU
+    c.beq("ok_noop", wide=True)
 
-    # [UP] (row1 bit 2)
-    c.btst(2, R1)
+    c.btst(2, R1)                            # [UP]
     c.beq("kb_chk_down")
     c.mov_l(S_SEL, R5)
     c.movu_w(ind(R5), R2)
     c.cmp(0, R2)
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.sub(1, R2)
     c.mov_w(R2, ind(R5))
     c.mov_l(S_TOP, R5)
@@ -1532,18 +1364,17 @@ def install(
     c.bgeu("kb_up_done")
     c.mov_w(R2, ind(R5))
     c.label("kb_up_done")
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kb_chk_down")
-    # [DOWN] (row1 bit 0)
-    c.btst(0, R1)
+    c.btst(0, R1)                            # [DOWN]
     c.beq("kb_chk_open")
     c.mov_l(S_SEL, R5)
     c.movu_w(ind(R5), R3)
     c.add(1, R3)
-    c.cmp(R2, R3)                            # R2 = S_COUNT
+    c.cmp(R2, R3)
     c.bltu("kb_dn_ok")
-    c.bra("kh_done", wide=True)
+    c.bra("ok_noop", wide=True)
     c.label("kb_dn_ok")
     c.mov_w(R3, ind(R5))
     c.mov_l(S_TOP, R5)
@@ -1555,13 +1386,12 @@ def install(
     c.sub(VISIBLE_ROWS - 1, R2)
     c.mov_w(R2, ind(R5))
     c.label("kb_dn_done")
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kb_chk_open")
-    # [ENT] (row1 bit 1) or [RIGHT] (row2 bit 1)
-    c.btst(1, R1)
+    c.btst(1, R1)                            # [ENT]
     c.bne("kb_do_open")
-    c.btst(1, R3)
+    c.btst(1, R3)                            # [RIGHT]
     c.beq("kb_chk_menu")
     c.label("kb_do_open")
     c.call(build_path_pc)
@@ -1571,7 +1401,6 @@ def install(
     c.movu_b(ind(R1), R2)                    # is_dir
     c.cmp(0, R2)
     c.beq("kb_open_file")
-    # Open directory: copy TMP_PATH -> CUR_PATH
     c.mov_l(CUR_PATH, R1)
     c.mov_l(TMP_PATH, R2)
     c.mov_l(256, R3)
@@ -1582,10 +1411,10 @@ def install(
     c.mov_w(0, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kb_open_file")
-    c.mov_l(disp(R1, 4), R2)                 # file_size
+    c.mov_l(disp(R1, 4), R2)
     c.mov_l(S_VSIZE, R5)
     c.mov_l(R2, ind(R5))
     c.mov_l(S_VOFF, R5)
@@ -1593,28 +1422,25 @@ def install(
     c.mov_l(R2, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_VIEW, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kb_chk_menu")
-    # [MENU] (row0 bit 2) -> delete confirmation
-    c.btst(2, R4)
-    c.beq("kh_done", wide=True)
+    c.btst(2, R4)                            # [MENU] -> delete confirmation
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_DEL_CONFIRM, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
-    # --- ST_VIEW key handling ---
+    # --- ST_VIEW ---
     c.label("kh_view")
-    # [VFO] -> back to browser
-    c.btst(2, R3)
+    c.btst(2, R3)                            # [VFO] -> back to browser
     c.beq("kv_chk_menu")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_BROWSE, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kv_chk_menu")
-    # [MENU] -> toggle HEX / TEXT mode
-    c.btst(2, R4)
+    c.btst(2, R4)                            # [MENU] -> toggle HEX / TEXT
     c.beq("kv_chk_up")
     c.mov_l(S_VMODE, R5)
     c.movu_b(ind(R5), R2)
@@ -1623,11 +1449,10 @@ def install(
     c.mov_b(R3, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_VIEW, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
     c.label("kv_chk_up")
-    # [UP] (row1 bit 2) -> back 1 page
-    c.btst(2, R1)
+    c.btst(2, R1)                            # [UP]
     c.beq("kv_chk_down")
     c.mov_l(S_VMODE, R5)
     c.movu_b(ind(R5), R2)
@@ -1640,8 +1465,7 @@ def install(
     c.bra("kv_sub_off")
 
     c.label("kv_chk_down")
-    # [DOWN] (row1 bit 0) -> forward 1 page
-    c.btst(0, R1)
+    c.btst(0, R1)                            # [DOWN]
     c.beq("kv_chk_left")
     c.mov_l(S_VMODE, R5)
     c.movu_b(ind(R5), R2)
@@ -1653,12 +1477,11 @@ def install(
     c.mov_l(S_VNEXT, R5)
     c.movu_w(ind(R5), R2)
     c.cmp(0, R2)
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.bra("kv_add_off")
 
     c.label("kv_chk_left")
-    # [LEFT] (row0 bit 1) -> fast back (4 pages HEX = 352 B, or 256 B TXT)
-    c.btst(1, R4)
+    c.btst(1, R4)                            # [LEFT]
     c.beq("kv_chk_right")
     c.mov_l(S_VMODE, R5)
     c.movu_b(ind(R5), R2)
@@ -1673,7 +1496,7 @@ def install(
     c.mov_l(S_VOFF, R5)
     c.mov_l(ind(R5), R3)
     c.cmp(0, R3)
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.cmp(R2, R3)
     c.bleu("kv_zero_off")
     c.sub(R2, R3)
@@ -1685,9 +1508,8 @@ def install(
     c.bra("kv_reload")
 
     c.label("kv_chk_right")
-    # [RIGHT] (row2 bit 1) -> fast forward
-    c.btst(1, R3)
-    c.beq("kh_done", wide=True)
+    c.btst(1, R3)                            # [RIGHT]
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_VMODE, R5)
     c.movu_b(ind(R5), R2)
     c.cmp(VMODE_HEX, R2)
@@ -1705,181 +1527,72 @@ def install(
     c.mov_l(ind(R4), R4)
     c.cmp(R4, R3)
     c.bltu("kv_add_ok")
-    c.bra("kh_done", wide=True)
+    c.bra("ok_noop", wide=True)
     c.label("kv_add_ok")
     c.mov_l(R3, ind(R5))
 
     c.label("kv_reload")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_VIEW, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
-    # --- ST_DEL_CONFIRM key handling ---
+    # --- ST_DEL_CONFIRM ---
     c.label("kh_del_confirm")
     c.btst(1, R1)                            # [ENT] -> execute delete
     c.beq("kdc_chk_vfo")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_DO_DELETE, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
     c.label("kdc_chk_vfo")
     c.btst(2, R3)                            # [VFO] -> cancel
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_BROWSE, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
 
-    # --- ST_ERR key handling ---
+    # --- ST_ERR ---
     c.label("kh_err")
     c.btst(1, R1)                            # [ENT] -> retry load_dir
     c.beq("ke_chk_vfo")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
-    c.bra("kh_bump", wide=True)
+    c.bra("ok_redraw", wide=True)
     c.label("ke_chk_vfo")
     c.btst(2, R3)                            # [VFO] -> back to browse if file/del error, else exit
-    c.beq("kh_done", wide=True)
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_ERR_KIND, R5)
     c.movu_b(ind(R5), R2)
     c.cmp(ERR_OPENFILE, R2)
     c.bgeu("ke_back_browse")
-    c.mov_l(S_STATE, R5)
-    c.mov_b(ST_IDLE, ind(R5))
-    c.call(p.fn_89b03)
-    c.bra("kh_done", wide=True)
+    c.bra("ok_exit")
     c.label("ke_back_browse")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_BROWSE, ind(R5))
 
-    c.label("kh_bump")
-    c.mov_l(S_SEQ, R5)
-    c.movu_b(ind(R5), R2)
-    c.add(1, R2)
-    c.mov_b(R2, ind(R5))
-    c.call(p.fn_89b03)
-
-    c.label("kh_done")
-    for fn_pc in on_activity_fns or ():
-        c.call(fn_pc)
-    c.popm(R1, R5)
-
-    c.label("kh_swallow")
-    c.mov_l(key_scan_base, R6)
-    c.mov_l(key_prev_base, R7)
-    c.mov_l(ind(R6), R14)
-    c.mov_l(R14, ind(R7))
-    c.popm(R6, R10)
-    c.rts()
-
-    # =========================================================================
-    # 9. LCD compare & draw hooks (chained cleanly)
-    # =========================================================================
-    c.label("lcd_cmp_hook")
-    lcd_cmp_pc = c.pc
-    rx[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, lcd_cmp_pc, 5)
-    c.mov_l(S_STATE, R14)
-    c.movu_b(ind(R14), R15)
-    c.cmp(ST_IDLE, R15)
-    c.bne("lc_active")
-    c.movu_b(disp(R14, 1), R5)               # S_LAST
-    c.cmp(0, R5)
-    c.bne("lc_dirty")
-    c.bra_a(lcd_cmp_next)
-
-    c.label("lc_active")
-    c.cmp(ST_LOAD_DIR, R15)
-    c.beq("lc_dirty")
-    c.cmp(ST_LOAD_VIEW, R15)
-    c.beq("lc_dirty")
-    c.cmp(ST_DO_DELETE, R15)
-    c.beq("lc_dirty")
-    c.movu_b(disp(R14, 1), R5)               # S_LAST
-    c.cmp(0, R5)
-    c.beq("lc_dirty")
-    c.movu_b(disp(R14, 2), R15)              # S_SEQ
-    c.movu_b(disp(R14, 3), R5)               # S_DSEQ
-    c.cmp(R5, R15)
-    c.bne("lc_dirty")
-    c.bra_a(lcd_cmp_next)
-    c.label("lc_dirty")
+    c.label("ok_redraw")
     c.mov_l(1, R1)
     c.rts()
 
-    c.label("lcd_draw_hook")
-    lcd_draw_pc = c.pc
-    c.hook(p.ss_lcd_draw)
-    c.mov_l(S_STATE, R15)
-    c.movu_b(ind(R15), R15)
-    c.cmp(ST_IDLE, R15)
-    c.bne("ld_active")
-    c.mov_l(S_LAST, R1)
-    c.movu_b(ind(R1), R2)
-    c.cmp(0, R2)
-    c.beq("ld_chain_next")
-    c.mov_b(0, ind(R1))
-    c.mov_l(0xFFFF, R8)
-    c.mov_l(R8, R1)
-    c.call(p.fn_12d808)
-    c.movu_b(R7, R14)
-    c.label("ld_chain_next")
-    if lcd_draw_next is not None:
-        c.bra_a(lcd_draw_next)
-    else:
-        c.mov_l(p.ss_lcd_draw_imm, R15)
-        c.bra_a(p.ss_lcd_draw + 6)
+    c.label("ok_exit")
+    c.mov_l(2, R1)
+    c.rts()
 
-    c.label("ld_active")
-    c.mov_l(S_LAST, R1)
-    c.mov_b(1, ind(R1))
-    c.mov_l(0xFFFF, R1)
-    c.call(p.fn_12d808)
-
-    # Execute pending synchronous GRP_FS work in LCD task context
-    c.mov_l(S_STATE, R15)
-    c.movu_b(ind(R15), R15)
-    c.cmp(ST_DO_DELETE, R15)
-    c.bne("ld_chk_dir")
-    c.call(del_pc)
-    c.mov_l(S_STATE, R15)
-    c.movu_b(ind(R15), R15)
-    c.label("ld_chk_dir")
-    c.cmp(ST_LOAD_DIR, R15)
-    c.bne("ld_chk_view")
-    c.call(load_dir_pc)
-    c.bra("ld_render")
-    c.label("ld_chk_view")
-    c.cmp(ST_LOAD_VIEW, R15)
-    c.bne("ld_render")
-    c.call(load_view_pc)
-
-    c.label("ld_render")
-    c.call(render_pc)
-    c.mov_l(S_SEQ, R2)
-    c.movu_b(ind(R2), R2)
-    c.mov_l(S_DSEQ, R1)
-    c.mov_b(R2, ind(R1))
-    c.bra_a(p.fn_12b91b)
-
-    # =========================================================================
-    # 10. Startup state clear (48 bytes = 12 words at ram_base)
-    # =========================================================================
-    c.label("startup_clr")
-    startup_pc = c.pc
-
-    def _clear_state() -> None:
-        c.mov_l(ram_base, R14)
-        c.mov_l(0, R15)
-        for off in range(0, SF_STATE_SIZE, 4):
-            c.mov_l(R15, disp(R14, off))
-
-    c.startup(p, startup_next, _clear_state)
+    c.label("ok_noop")
+    c.mov_l(0, R1)
+    c.rts()
 
     c.finish()
-    code_size = c.pc - code_off
-    if code_size > CODE_RESERVE:
-        raise ValueError(f"sd_files code overflowed reserved slot: {code_size} B > {CODE_RESERVE} B")
-    return {
-        "code_bytes": code_size,
-        "text_pc": text_pc,
+    rx_code = bytes(buf[: c.pc])
+    info = {
+        "code_bytes": len(rx_code),
+        "code_len": len(rx_code),
+        "rodata_bytes": len(rodata),
+        "bss_bytes": BSS_SIZE,
+        "rodata_base": rodata_base,
+        "bss_base": bss_base,
+        "off_on_enter": off_on_enter,
+        "off_on_key": off_on_key,
+        "off_on_render": off_on_render,
         "dec_pc": dec_pc,
         "size_r8_pc": size_r8_pc,
         "entry_ptr_pc": entry_ptr_pc,
@@ -1888,64 +1601,62 @@ def install(
         "load_dir_pc": load_dir_pc,
         "load_view_pc": load_view_pc,
         "del_pc": del_pc,
-        "render_pc": render_pc,
-        "key_hook_pc": key_hook_pc,
-        "lcd_cmp_pc": lcd_cmp_pc,
-        "lcd_draw_pc": lcd_draw_pc,
-        "startup_pc": startup_pc,
     }
+    return rx_code, rodata, info
 
 
-def install_bundle(ctx: hub.BundleContext) -> None:
-    """Install SD Card File Manager via App Hub: code in comp1 Code Pool, strings+font in Data Pool, 0 B NOR."""
-    p = ctx.profile
-    app_id = ctx.alloc_app_id()
-    code_off = ctx.alloc_code(CODE_RESERVE, "sd_files")
-    ram_addr = ctx.alloc_ram_state(SF_STATE_SIZE, "sd_files")
+def build_sd_files_app_with_info() -> tuple[bytes, dict[str, int]]:
+    """Build ``SD_FILES.APP`` binary using two-pass linking, returning ``(blob, info)``."""
+    # Pass 1: measure exact code + rodata sizes using same-width APP_LOAD_BASE placeholders
+    p1_code, p1_ro, _ = _assemble(APP_LOAD_BASE + 0x1000, APP_LOAD_BASE + 0x1400)
+    rodata_base = APP_LOAD_BASE + _pad4(len(p1_code))
+    bss_base = rodata_base + _pad4(len(p1_ro))
 
-    probe_blob, _ = _build_data_blob(0)
-    data_off = ctx.alloc_data(len(probe_blob), "sd_files", align=16)
-    data_va = BASE + data_off
-    data_blob, sym = _build_data_blob(data_va)
-    assert len(data_blob) == len(probe_blob)
-    ctx.comp1[data_off : data_off + len(data_blob)] = data_blob
-    ctx.sd_files_sid_patch_off = data_off
-
-    rx = bytearray(dat.word_swap(ctx.comp1))
-    info = install(
-        rx,
-        code_off=code_off,
-        data_va=data_va,
-        sym=sym,
-        ram_base=ram_addr,
-        profile=p,
-        startup_next=ctx.startup_next,
-        lcd_cmp_next=ctx.lcd_cmp_next,
-        lcd_draw_next=ctx.lcd_draw_next,
-        key_hook_next=ctx.key_hook_next,
-        on_activity_fns=ctx.on_activity_fns,
+    # Pass 2: assemble with final linked addresses and verify stability
+    rx_code, rodata, info = _assemble(rodata_base, bss_base)
+    assert _pad4(len(rx_code)) == _pad4(len(p1_code)), (
+        f"Two-pass code size drift: {len(p1_code)} -> {len(rx_code)}"
     )
-    ctx.startup_next = info["startup_pc"]
-    ctx.lcd_cmp_next = info["lcd_cmp_pc"]
-    ctx.lcd_draw_next = info["lcd_draw_pc"]
-    ctx.key_hook_next = info["key_hook_pc"]
-    ctx.comp1[:] = dat.word_swap(rx)
+    assert _pad4(len(rodata)) == _pad4(len(p1_ro))
 
-    ctx.register_app(
-        hub.AppDescriptor(
-            app_id=app_id,
-            flags=hub.FLAG_USES_SCRATCHPAD,
-            app_ver=APP_VER,
-            slug="sd_files",
-            code_start=BASE + code_off,
-            code_size=info["code_bytes"],
-            ram_state_addr=ram_addr,
-            ram_state_size=SF_STATE_SIZE,
-            fn_on_key=BASE + info["key_hook_pc"],
-            fn_on_render=BASE + info["render_pc"],
-        )
+    blob = pack_sd_app(
+        title=APP_TITLE,
+        rx_code=rx_code,
+        rodata=rodata,
+        bss_size=BSS_SIZE,
+        off_on_enter=info["off_on_enter"],
+        off_on_key=info["off_on_key"],
+        off_on_render=info["off_on_render"],
     )
+    return blob, info
+
+
+def build_sd_files_app() -> bytes:
+    """Build and return the complete ``SD_FILES.APP`` binary (ABI v1)."""
+    blob, _ = build_sd_files_app_with_info()
+    return blob
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build SD_FILES.APP for ID-52E sd_loader")
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=Path("SD_FILES.APP"),
+        help="Output .APP file path (default: SD_FILES.APP)",
+    )
+    args = parser.parse_args()
+    blob, info = build_sd_files_app_with_info()
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_bytes(blob)
+    total_ram = _pad4(info["code_bytes"]) + _pad4(info["rodata_bytes"]) + info["bss_bytes"]
     print(
-        f"SD File Manager (App Hub): comp1 code={info['code_bytes']} B @ {BASE + code_off:#010x}, "
-        f"data={len(data_blob)} B @ {data_va:#010x}, RAM state={SF_STATE_SIZE} B @ {ram_addr:#x}"
+        f"Built {args.output}: {len(blob)} B "
+        f"(code={info['code_bytes']} B, rodata={info['rodata_bytes']} B, "
+        f"bss={info['bss_bytes']} B, total RAM={total_ram} B / 16384 B)"
     )
+
+
+if __name__ == "__main__":
+    main()

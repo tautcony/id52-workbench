@@ -55,6 +55,7 @@ from tools.apps.sd_loader.format import (
     APP_FLAG_PRESWAPPED,
     APP_HEADER_SIZE,
     APP_LOAD_BASE,
+    HOST_API_COUNT,
     HOST_API_SIZE,
 )
 from tools.apps.storage_dump.font8x8 import build_font_blob
@@ -120,7 +121,7 @@ COL_MUTED = 0xAD55
 
 
 def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
-    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (64 B) + strings + 8x8 font."""
+    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (144 B) + strings + 8x8 font."""
     blob = bytearray(4 + HOST_API_SIZE)
     blob[0:4] = b"\xff\xff\xff\xff"
     sym: dict[str, int] = {
@@ -201,12 +202,19 @@ def install(
     S_APP_CODE_SZ = ram_base + 40
     S_APP_BSS_SZ = ram_base + 44
     S_APP_CRC = ram_base + 48
+    S_TICK_REQ = ram_base + 52
 
     c = RxAsm(rx, code_off)
 
     # =========================================================================
-    # 1. Low-level LCD strip helpers (320x16 RGB565, exported via HostApiTable)
+    # 1. Low-level LCD strip & tick helpers (exported via HostApiTable)
     # =========================================================================
+    c.label("request_tick")
+    req_tick_pc = c.pc
+    c.mov_l(S_TICK_REQ, R14)
+    c.mov_b(1, ind(R14))
+    c.rts()
+
     c.label("blit_strip")
     blit_pc = c.pc
     c.sub(4, R0)
@@ -1232,6 +1240,8 @@ def install(
     c.movu_b(disp(R6, 2), R2)
     c.btst(2, R2)
     c.beq("kr_dispatch")
+    c.mov_l(S_TICK_REQ, R5)
+    c.mov_b(0, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
     c.bra("kh_bump", wide=True)
@@ -1255,6 +1265,8 @@ def install(
     c.beq("kh_bump")
     c.bra("kh_done", wide=True)
     c.label("kr_exit")
+    c.mov_l(S_TICK_REQ, R5)
+    c.mov_b(0, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
     c.bra("kh_bump", wide=True)
@@ -1324,6 +1336,9 @@ def install(
     c.movu_b(disp(R14, 1), R5)
     c.cmp(0, R5)
     c.beq("lc_dirty")
+    c.movu_b(disp(R14, 52), R5)              # S_TICK_REQ (cooperative multi-frame tick)
+    c.cmp(0, R5)
+    c.bne("lc_dirty")
     c.movu_b(disp(R14, 2), R15)              # S_SEQ
     c.movu_b(disp(R14, 3), R5)               # S_DSEQ
     c.cmp(R5, R15)
@@ -1378,6 +1393,9 @@ def install(
     c.movu_b(ind(R15), R15)
     c.cmp(ST_RUNNING, R15)
     c.bne("ld_loader_ui")
+    # Clear S_TICK_REQ before on_render; app calls API_FN_REQUEST_TICK if it wants another frame.
+    c.mov_l(S_TICK_REQ, R14)
+    c.mov_b(0, ind(R14))
     # Call RAM app's on_render(R1 = &HostApiTable)
     c.mov_l(sym["host_api"], R1)
     c.mov_l(S_APP_RENDER, R5)
@@ -1393,6 +1411,12 @@ def install(
     c.movu_b(ind(R2), R2)
     c.mov_l(S_DSEQ, R1)
     c.mov_b(R2, ind(R1))
+    c.mov_l(S_TICK_REQ, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("ld_no_tick")
+    c.call(p.fn_89b03)
+    c.label("ld_no_tick")
     c.bra_a(p.fn_12b91b)
 
     # =========================================================================
@@ -1415,6 +1439,7 @@ def install(
         raise ValueError(f"sd_loader code overflowed reserved slot: {code_size} B > {CODE_RESERVE} B")
     return {
         "code_bytes": code_size,
+        "req_tick_pc": req_tick_pc,
         "blit_pc": blit_pc,
         "fill_pc": fill_pc,
         "text_pc": text_pc,
@@ -1427,6 +1452,56 @@ def install(
         "lcd_draw_pc": lcd_draw_pc,
         "startup_pc": startup_pc,
     }
+
+
+def populate_host_api_table(
+    buf: bytearray,
+    api_off: int,
+    profile: fw_resolve.FirmwareProfile,
+    info: dict[str, int],
+) -> None:
+    """Write the 36-word big-endian HostApiTable v1 (0x00..0x8C) into ``buf`` at ``api_off``."""
+    p = profile
+    entries = (
+        APP_ABI_VERSION,                  # 0x00 API_ABI_VER
+        APP_LOAD_BASE,                    # 0x04 API_LOAD_BASE
+        APP_ARENA_SIZE,                   # 0x08 API_ARENA_SIZE
+        p.theme_ram,                      # 0x0C API_THEME_ADDR
+        BASE + p.fn_11023d,               # 0x10 API_FN_LCD_BLIT
+        BASE + p.fn_111cb9,               # 0x14 API_FN_LCD_FILL
+        BASE + p.fn_89b03,                # 0x18 API_FN_LCD_REFRESH
+        BASE + p.ss_backlight,            # 0x1C API_FN_BACKLIGHT
+        BASE + info["text_pc"],           # 0x20 API_FN_DRAW_TEXT
+        BASE + info["fill_pc"],           # 0x24 API_FN_FILL_STRIP
+        BASE + info["blit_pc"],           # 0x28 API_FN_BLIT_STRIP
+        BASE + p.fn_fs_open,              # 0x2C API_FN_FS_OPEN
+        BASE + p.fn_fs_read,              # 0x30 API_FN_FS_READ
+        BASE + p.fn_fs_write,             # 0x34 API_FN_FS_WRITE
+        BASE + p.fn_fs_lseek,             # 0x38 API_FN_FS_LSEEK
+        BASE + p.fn_fs_close,             # 0x3C API_FN_FS_CLOSE
+        BASE + p.fn_fs_wait,              # 0x40 API_FN_FS_WAIT
+        BASE + p.fn_fs_open_submit,       # 0x44 API_FN_FS_OPEN_SUBMIT
+        BASE + p.fn_fs_read_submit,       # 0x48 API_FN_FS_READ_SUBMIT
+        BASE + p.fn_fs_write_submit,      # 0x4C API_FN_FS_WRITE_SUBMIT
+        BASE + p.fn_fs_lseek_submit,      # 0x50 API_FN_FS_LSEEK_SUBMIT
+        BASE + p.fn_fs_mkdir_submit,      # 0x54 API_FN_FS_MKDIR_SUBMIT
+        BASE + p.fn_fs_rmdir_submit,      # 0x58 API_FN_FS_RMDIR_SUBMIT
+        BASE + p.fn_fs_opendir_submit,    # 0x5C API_FN_FS_OPENDIR_SUBMIT
+        BASE + p.fn_fs_closedir_submit,   # 0x60 API_FN_FS_CLOSEDIR_SUBMIT
+        BASE + p.fn_fs_readdir_submit,    # 0x64 API_FN_FS_READDIR_SUBMIT
+        BASE + p.fn_fs_unlink_submit,     # 0x68 API_FN_FS_UNLINK_SUBMIT
+        p.ram_sd_state,                   # 0x6C API_SD_STATE_ADDR
+        BASE + p.fn_eeprom_read,          # 0x70 API_FN_EEPROM_READ
+        BASE + p.fn_spi_init,             # 0x74 API_FN_SPI_INIT
+        BASE + p.fn_spi_reset,            # 0x78 API_FN_SPI_RESET
+        BASE + p.fn_spi_read,             # 0x7C API_FN_SPI_READ
+        BASE + p.fn_spi_pin_a,            # 0x80 API_FN_SPI_PIN_A
+        BASE + p.fn_spi_pin_b,            # 0x84 API_FN_SPI_PIN_B
+        LCD_BUF,                          # 0x88 API_LCD_BUF_ADDR
+        BASE + info["req_tick_pc"],       # 0x8C API_FN_REQUEST_TICK
+    )
+    assert len(entries) == HOST_API_COUNT
+    pack_into(f">{HOST_API_COUNT}I", buf, api_off, *entries)
 
 
 def install_bundle(ctx: hub.BundleContext) -> None:
@@ -1464,29 +1539,9 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.key_hook_next = info["key_hook_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
-    # Populate HostApiTable v1 (16 big-endian u32s) in comp1 Data Pool
+    # Populate HostApiTable v1 (36 big-endian u32s) in comp1 Data Pool
     api_off = data_off + sym["host_api_rel"]
-    pack_into(
-        ">16I",
-        ctx.comp1,
-        api_off,
-        APP_ABI_VERSION,
-        APP_LOAD_BASE,
-        APP_ARENA_SIZE,
-        p.theme_ram,
-        BASE + p.fn_11023d,
-        BASE + p.fn_111cb9,
-        BASE + p.fn_89b03,
-        BASE + p.ss_backlight,
-        BASE + info["text_pc"],
-        BASE + info["fill_pc"],
-        BASE + info["blit_pc"],
-        BASE + p.fn_fs_open,
-        BASE + p.fn_fs_read,
-        BASE + p.fn_fs_write,
-        BASE + p.fn_fs_lseek,
-        BASE + p.fn_fs_close,
-    )
+    populate_host_api_table(ctx.comp1, api_off, p, info)
 
     ctx.register_app(
         hub.AppDescriptor(
