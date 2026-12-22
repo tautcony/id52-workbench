@@ -56,4 +56,4 @@ uv run --locked --isolated --python pypy3.11 python -m unittest discover -s test
 - RAM 中的升级程序在 0x7D4FB 用 BTST 读 0x007FE082.bit7，即大端 FSTATR.bit15。只提供 32 位状态会导致字节轮询超时。0x7D500 是超时计数递减。0x7D342 和 0x7D37D 向 SWRR 写 0xA501，随后原地等待。会话在指令结束后处理复位，从现有 Flash 重新取复位向量。
 - 从 tick 44700 的检查阶段快照恢复，不改 PC、RAM 或 ROM。观察到 RX Code 擦写累计 3375104 字节、一次软件复位、复位后 tick 12623 回到主屏。快照 chips/rx-code.bin 上半区等于原厂 component1.bin，下半区前 0x1F8000 字节与上半区相同，最后 0x8000 字节为 FF。另从冷启动按菜单重放，复位后 tick 11097 返回主屏，完整 4 MiB Code Flash 与快照重放结果逐字节一致。同版本会跳过相同块，未验证跨版本改写上半区、断电恢复或实机时序。
 
-回归用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_chip_storage tests.test_emu_rx.TestRxDecodeFixes`。
+回归用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.core.test_chip_storage tests.emu.core.test_cpu_decode.TestRxDecodeFixes`。

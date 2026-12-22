@@ -16,4 +16,4 @@ rg -n '_dispatch|standby_idle_ticks|begin_hold|_advance_ticks|onmessage|onKeyDow
 - 待机时在批次中途安排输入，再让 RTC 跨秒。核对批次是否停在最早事件、等待线程能否被唤醒以及事件是否仅消费一次。断开连接、暂停和快速连按分别检查释放间隔。
 - 画面滞后时比较状态和画面两个刷新期限。原始帧正确时验证编码、上一帧基线、丢帧后重新同步及重连首帧。音频按样本数和时间戳对齐，区分音频块与重置标记，检查恢复后旧队列是否串入。
 
-参照 [控制台](../../../../docs/emu-console.md) 和 tests/test_emu_stream.py。在正常限速下再走真实浏览器路径，单元测试无法覆盖设备播放延迟。
+参照 [控制台](../../../../docs/emu-console.md) 和 tests/emu/server/test_stream.py。在正常限速下再走真实浏览器路径，单元测试无法覆盖设备播放延迟。

@@ -8,7 +8,7 @@
 
 ```sh
 uv run --locked python -m tools.analysis.screensaver
-uv run --locked python -m unittest tests.test_screensaver
+uv run --locked python -m unittest tests.tools.apps.test_screensaver
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_screensaver
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_screensaver --dark
 ```

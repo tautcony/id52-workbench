@@ -144,7 +144,7 @@ PC 统计每次 step 的入口，边记录该步执行前后的 PC。短距离�
 for py in 3.12 pypy3.11; do
   uv run --locked --isolated --python "$py" python -m tools.analysis.profile_emu --batches
 done
-uv run --locked python -m unittest tests.test_emu_rx.TestRxHotLoopFastPaths tests.test_emu_rx.ExecutionFastPathSwitchTests
+uv run --locked python -m unittest tests.emu.core.test_cpu_fastpaths.TestRxHotLoopFastPaths tests.emu.core.test_cpu_fastpaths.ExecutionFastPathSwitchTests
 ```
 
 微基准交替开关，预热一对后取五对进程 CPU 时间的中位数。LCD 每次一行 320 像素，

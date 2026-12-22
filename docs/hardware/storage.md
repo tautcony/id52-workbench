@@ -19,7 +19,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 
 ID-52E 1.22、1.23、1.25、1.26、1.27 的原厂 component1 都有多份 `DX3867 V3.31`。启动检查使用夹在 `1.00` 与 `1.80` 之间的 16 字节标记。其文件偏移在 1.22 为 `0x54377`，在 1.23 为 `0x543AB`，在 1.25、1.26 和 1.27 为 `0x5444F`。写包和检查都按上下文定位，并将这个值与 DAT 头和 component4 的 `0xEFFFF0` 比对。
 
-1.22 使用旧偏移写入 `3.31.01` 会覆盖 `PLAYER SET` 文本，启动标记仍是 `3.31`。同一份 ICF 转换的 EEPROM、对应版本的 DSP、冷启动 6500 ticks，原厂包停在主界面，错误包进入页面 182，提示重新更新固件。App 表和 NOR 资源 CRC 均可通过。修正后四模块包可正常启动。另一个独立问题是 1.22 的 `0xFFEA4402` 写 R1，随后 `MOV.B R6,[R14]` 仍需原始 R14。启动链必须保存它。用 `uv run --locked python -m unittest tests.tools.test_app_startup tests.tools.test_update_check` 对照原厂指令和标记。
+1.22 使用旧偏移写入 `3.31.01` 会覆盖 `PLAYER SET` 文本，启动标记仍是 `3.31`。同一份 ICF 转换的 EEPROM、对应版本的 DSP、冷启动 6500 ticks，原厂包停在主界面，错误包进入页面 182，提示重新更新固件。App 表和 NOR 资源 CRC 均可通过。修正后四模块包可正常启动。另一个独立问题是 1.22 的 `0xFFEA4402` 写 R1，随后 `MOV.B R6,[R14]` 仍需原始 R14。启动链必须保存它。用 `uv run --locked python -m unittest tests.tools.apps.test_app_startup tests.tools.id52.test_update_check` 对照原厂指令和标记。
 
 在仓库根目录运行以下命令复测 1.22，将两处版本号换为 123、125、126 或 127 可复测对应版本。第一条命令生成四模块 DAT（1.27 还包含 `zh_cn`） 并验证屏保、2048 和 App Hub。第二条从同一包冷启动，对比 VFO 与 MR，检查旋钮移动、单次与连续扫描。截图保存在 `build/probes/<版本>/bundle/`。模拟器直接加载组件，未覆盖实机升级和掉电恢复。
 

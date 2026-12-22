@@ -41,7 +41,7 @@
 - **`LcdController`（`emu/hardware/board/lcd.py`）**：挂载于 `MemoryBus.bind_display_io()`，强制校验 16-bit 写宽；内部维护命令状态机（`CASET` `0x2A`、`RASET` `0x2B`、`RAMWR` `0x2C`、`RAMWRC` `0x3C`、`SWRESET` 等）、当前写入坐标指针及 `320×280` 大端 RGB565 虚拟 GRAM（`179,200` 字节）。每次 GRAM 写入递增 `generation`，确保 `frame_bytes()`、`render_png()` 与 WebSocket 推流读取同一代快照。
 
 ```sh
-uv run --locked python -m unittest tests/peripherals/test_p2_lcd.py -v
+uv run --locked python -m unittest tests/emu/hardware/board/test_lcd.py -v
 ```
 
 ## 5. 待机背光与供电（1.27）
@@ -49,7 +49,7 @@ uv run --locked python -m unittest tests/peripherals/test_p2_lcd.py -v
 原厂 ROM、`52_JPN_250909.icf`，启动 6500 ticks。复现用例直接修改设置 RAM，保留固件同步、计时和 GPIO 输出路径，不修改 EEPROM 文件。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_build_127_auto_backlight_timeout_and_wake
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_peripherals.EndToEndHardwareDspTests.test_build_127_auto_backlight_timeout_and_wake
 ```
 
 | 设置 | RAM | 运行时副本 | 取值或用途 |
@@ -71,7 +71,7 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 
 使用根目录 `52_eeprom.bin` 启动 6500 ticks 后按住 PTT，`0xFFF0144F` 写 PF5，tick 6524 时 PF5 拉低。期间 PG7 保持高，DAC 为 3071，LCD 仍处于 DISPON 和 SLPOUT 状态。松键后 PF5 恢复高电平。PF5 的实际板级用途待确认，不能用它单独判断面板断电。
 
-使用 `52_JPN_250909.icf` 在 tick 6500 长按 POWER 1500 ticks 后释放，tick 8000 背光仍亮，tick 20000 已进入 WAIT，PG7 拉低且 DAC 为 0。模拟器用 PG7 判断背光，以 WAIT 且背光关闭推断关机。待机超时仅关闭背光。回归用例见 `tests.test_p4_peripherals.EndToEndHardwareDspTests` 的 `test_build_127_ptt_keeps_display_visible` 和 `test_build_127_power_off_and_wake`。
+使用 `52_JPN_250909.icf` 在 tick 6500 长按 POWER 1500 ticks 后释放，tick 8000 背光仍亮，tick 20000 已进入 WAIT，PG7 拉低且 DAC 为 0。模拟器用 PG7 判断背光，以 WAIT 且背光关闭推断关机。待机超时仅关闭背光。回归用例见 `tests.emu.hardware.board.test_peripherals.EndToEndHardwareDspTests` 的 `test_build_127_ptt_keeps_display_visible` 和 `test_build_127_power_off_and_wake`。
 
 ### TXLED 与 BLED（1.27，已确认）
 
@@ -111,4 +111,4 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 
 离线复现可运行 `uv run --locked id52 build --out build/probes/127/unicode-map/full --verify` 和 `uv run --locked id52 bundle --with zh_cn --out build/probes/127/unicode-map/ID52-BUN.dat`。模拟更新已装过汉化的设备时，应检查 Bank 1 版本是否与已安装版本相同。同版本会跳过资源写入，可用 `--bank1-version` 指定不同的版本。
 
-320×280 彩屏的升级弹窗左右边缘在 x=10 和 309，示例上下边缘在 y=61 和 217。观察器沿两侧查找连续双线并核对上下边框，只保留页头、页码和框内起笔的文字。不同宽度及样式的遮罩尚未验证。运行 `uv run --locked python -m unittest tests.runtime.test_screen_text` 验证码位交换、日文回退和文件列表遮挡。
+320×280 彩屏的升级弹窗左右边缘在 x=10 和 309，示例上下边缘在 y=61 和 217。观察器沿两侧查找连续双线并核对上下边框，只保留页头、页码和框内起笔的文字。不同宽度及样式的遮罩尚未验证。运行 `uv run --locked python -m unittest tests.emu.runtime.test_screen_text` 验证码位交换、日文回退和文件列表遮挡。

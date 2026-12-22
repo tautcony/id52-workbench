@@ -21,7 +21,7 @@
 1. **Master → Slave（TX）**：
    - `REQ` 下降沿且 `connected == True` 时，从机拉低 `ACK` 并激活接收状态 `_tx_active`；
    - `REQ == 0 && ACK == 0` 期间，每个 `CLK` 上升沿采样 `MOSI` 拼装字节；
-   - `REQ` 上升沿拉高 `ACK` 并结束帧；若首字节为 `0xFB`（SYNC）或符合 `0xFC ... 0xFE` 帧格式，则调用 `queue_status_frame()` 提交偏移为 0 的 53 字节完整状态帧。若队列中已有待发的完整状态帧，就在原位置替换成最新状态，避免主控切换键盘扫描行后仍读到上一行的列值。正在发送的帧和其他偏移的增量帧保持不变。见[矩阵列值回归测试](../../tests/test_p3_bitbang.py)。
+   - `REQ` 上升沿拉高 `ACK` 并结束帧；若首字节为 `0xFB`（SYNC）或符合 `0xFC ... 0xFE` 帧格式，则调用 `queue_status_frame()` 提交偏移为 0 的 53 字节完整状态帧。若队列中已有待发的完整状态帧，就在原位置替换成最新状态，避免主控切换键盘扫描行后仍读到上一行的列值。正在发送的帧和其他偏移的增量帧保持不变。见[矩阵列值回归测试](../../tests/emu/hardware/board/test_bitbang.py)。
 2. **Slave → Master（RX）**：
    - `_rx_queue` 非空且当前不在接收中时，从机主动拉低 `MISO` 向主机发出 RX-REQ；
    - 当 `REQ == 1` 且主机拉低 `MOSI`（下降沿）表示确认接收时，弹出队首帧进入 `_rx_active`；
@@ -72,7 +72,7 @@
 复现命令使用原厂组件和 `52_JPN_250909.icf`，启动 6500 ticks，缩短计时并关闭 Dim Screen 以隔离背光开关。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_power_action_drives_firmware_and_dc_backlight tests.test_snapshot.SnapshotTests.test_power_roundtrip_and_reset
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_peripherals.EndToEndHardwareDspTests.test_power_action_drives_firmware_and_dc_backlight tests.emu.runtime.test_snapshot.SnapshotTests.test_power_roundtrip_and_reset
 ```
 
 保持原始 `52_eeprom.bin` 设置（内存副本），tick 6500 从外部切到锂电池，tick 7300 时 `0x41BE7 = 0`，tick 78300 时 PG7 低、PF5 高。切回外部后 tick 79100 时状态恢复 6、PG7 高。
@@ -80,7 +80,7 @@ uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_pe
 单独验证电压刷新时使用原厂 1.27 和 ICF，启动 6500 ticks，每次改压再推进 3200 ticks 后读取固件采样值。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_voltage_samples_refresh_without_source_change
+uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_peripherals.EndToEndHardwareDspTests.test_voltage_samples_refresh_without_source_change
 ```
 
 ## 6. A/B 接收机与 Band Scope

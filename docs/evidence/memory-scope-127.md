@@ -30,7 +30,7 @@ run_scope_probe tools.analysis.probe_voice_recorder --qso-dat "$dir/id52-bundle.
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out build/probes/127/hub-usage-v2
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --plus --extended --out build/probes/plus113/scope-final
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 127 --dat build/probes/127/hub-usage-v2/id52-bundle.dat --extended --out build/probes/127/scope-final
-uv run --locked python -m unittest tests.core.test_memory_scope tests.peripherals.test_rf
+uv run --locked python -m unittest tests.tools.apps.test_memory_scope tests.emu.hardware.board.test_rf
 ```
 
 PLUS 读取原厂 `52PLUSE113.dat`、配套 Sub-CPU 和 `52P_USA_240527.icf`。1.27 使用 `52_JPN_250909.icf`，界面为英文。两边使用相同模拟 RF 输入，启动 6500 ticks 后从快照分组测试，短按 100 ticks。主频段接收入口分别为 `0xFFF19989` 和 `0xFFF009AB`。各输出目录的 `sweeps.json` 记录槽号与频率的去重集合、采样 tick、标志低三位和 LCD 局部哈希。集合相同不能证明扫描时序相同。
@@ -97,7 +97,7 @@ VFO 进入“频谱模式”可选居中、固定、滚动（固定）。按 PLU
 1. **固件补丁根因**：RX71M 启动段 `_INITSCT` 不会清零扩展 RAM 中的瀑布图缓冲区（`0x00FF9471`，`0x1338` 字节 = 40×123）。冷启动时 `0xFFEB5D03` 先写哨兵 `17[scope] = 0xFF`，若 EEPROM 已记录频谱开启（`7012[0x3BBD4+band].bit2 == 1`），`0xFFEB5ED6` 会直接跳过 `0xFFEB5CA5` 清屏，完全依赖 `0xFFEB5FF0` 在 `scope_step_init`（`0xFFEB6018..0xFFEB6020`）发现 `17[scope] == 0xFF` 时调用 `scope_clear_all`（`0xFFEB5C69` → `waterfall_clear` `0xFFEB5A6C`）完成首次清零。前一版 `sinit_pc` 在 MR/DR 模式下无条件跳过了该调用，导致冷启动时 `0x00FF9471` 从未清零，上电 SRAM 脏数据直接显示为花屏。
 2. **模拟器漏检原因**：`emu/core/memory.py` 将 `ram_high`（`0x00FF0000..0x00FFFFFF`）初始化为全 `0`，且原探针仅测“关闭 → 打开”，未测“EEPROM 已开启频谱 + 脏扩展 RAM”冷启动。
 
-修复方式：将 `sinit_pc` 挂钩前移 2 字节至 `scope_step_init - 2`（`0xFFEB601C`，五个支持版本 `122 / 123 / 125 / 126 / 127` 均为 `MOV.B R1, [R15]` `c3 f1`），先读取旧值 `MOVU.B [R15], R14` 再写入新步进；若旧值为 `0xFF`（冷启动未初始化哨兵），即使在 MR/DR 模式下也照常执行 `scope_clear_all` 清零瀑布图与峰值缓冲；仅在已初始化（`!= 0xFF`）后才屏蔽 MR/DR 步进变化清屏。同时在 `probe_memory_scope.py`（`--extended`）和 `tests/core/test_memory_scope.py` 中补充了预污染 `ram_high` 的 MR 冷启动清零回归校验，新包 `build/probes/127/hub-usage-v2/id52-bundle.dat` 在脏扩展 RAM 冷启动下于 tick 369 触发 `waterfall_clear`，瀑布图残留脏字节为 `0`，且随后 MR `DIAL +1` 清屏次数仍为 `0`。
+修复方式：将 `sinit_pc` 挂钩前移 2 字节至 `scope_step_init - 2`（`0xFFEB601C`，五个支持版本 `122 / 123 / 125 / 126 / 127` 均为 `MOV.B R1, [R15]` `c3 f1`），先读取旧值 `MOVU.B [R15], R14` 再写入新步进；若旧值为 `0xFF`（冷启动未初始化哨兵），即使在 MR/DR 模式下也照常执行 `scope_clear_all` 清零瀑布图与峰值缓冲；仅在已初始化（`!= 0xFF`）后才屏蔽 MR/DR 步进变化清屏。同时在 `probe_memory_scope.py`（`--extended`）和 `tests/tools/apps/test_memory_scope.py` 中补充了预污染 `ram_high` 的 MR 冷启动清零回归校验，新包 `build/probes/127/hub-usage-v2/id52-bundle.dat` 在脏扩展 RAM 冷启动下于 tick 369 触发 `waterfall_clear`，瀑布图残留脏字节为 `0`，且随后 MR `DIAL +1` 清屏次数仍为 `0`。
 
 ### 旧包 hub-usage-v2 的显示与静噪修正（后续修正见文末）
 
@@ -109,7 +109,7 @@ VFO 进入“频谱模式”可选居中、固定、滚动（固定）。按 PLU
    - `scope_tone_hw_bypass`（`0xFFF00B7D`）与 `scope_sq_tone_bypass`（`0xFFEFAF03`）：扫频接收通道跳过 TSQL/DTCS 音调静噪限制，避免前景信道开了音调静噪导致邻近 FM 信道柱高恒为 0；单频段双接收机互换（`ram_sb_swap != 0`）时通过 `is_rx_ms_sweeping` 区分前景听音接收机（`rx_band == main_band`，保持原有音调与模式逻辑）和后台扫频接收机（`rx_band != main_band`，启用绕过）。
    - `scope_sq_mode_chk`（`0xFFEFAF12`）：扫频接收通道的静噪模式判断改为读取当前调谐槽位调制 `9[ram_rx_base + rx_band*0x30]`，而非前景频段调制 `fn_fc84c`，避免前景信道为 DV 模式时误按 DV 静噪逻辑吞掉邻近 FM/AM 槽位柱高（对照 PLUS `0xFFF13BD2`）。
 
-重打五合一合包 `build/probes/127/hub-usage-v2/id52-bundle.dat`（SHA-256 `cad32aa83d9bf52a9ff0b100eddc7fc21675f32678938a276ddf3436a4ad31e8`），`tests/core/test_memory_scope.py`（15 项单测）、`probe_bundle` 全套烟雾测试及 `probe_memory_scope --bundle 127 --extended`（含 `fix_mr_green_marker_pixels == 0`、`mr_dial_clears == 0`、`cold_boot_wf_dirty_bytes == 0`）均通过。
+重打五合一合包 `build/probes/127/hub-usage-v2/id52-bundle.dat`（SHA-256 `cad32aa83d9bf52a9ff0b100eddc7fc21675f32678938a276ddf3436a4ad31e8`），`tests/tools/apps/test_memory_scope.py`（15 项单测）、`probe_bundle` 全套烟雾测试及 `probe_memory_scope --bundle 127 --extended`（含 `fix_mr_green_marker_pixels == 0`、`mr_dial_clears == 0`、`cold_boot_wf_dirty_bytes == 0`）均通过。
 
 ## 早期双模块实验记录
 
@@ -208,7 +208,7 @@ out=build/probes/127/scope-parity-v3
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out "$out"
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --plus --out "$out/plus113"
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 127 --dat "$out/id52-bundle.dat" --out "$out/rf" --extended
-uv run --locked python -m unittest tests.core.test_memory_scope tests.tools.test_app_startup tests.tools.test_app_info
+uv run --locked python -m unittest tests.tools.apps.test_memory_scope tests.tools.apps.test_app_startup tests.tools.apps.test_app_info
 ```
 
 在 PLUS `FFEC51F4/FFEC5213` 和 1.27 `FFEB69EF/FFEB69F3` 记录门控前后状态，见各探针输出的 `mr_samples.json`。三轮中槽 15（146.010 MHz）瀑布图输入字节为 125、柱高 4，槽 16（440 MHz）为 215、柱高 8。六次有效采样除 tick 外全部记录字段一致。PLUS 空槽跳过门控入口，1.27 另有 90 次空槽经过入口，输出均为零。扩展测试中 MR 旋钮清屏次数、FIX 绿色像素、冷启动瀑布图残留均为零。
@@ -271,7 +271,7 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_voic
 ```sh
 uv run --locked python - <<'PY'
 from pathlib import Path
-from tests.core.test_memory_scope import MemoryScopeTests
+from tests.tools.apps.test_memory_scope import MemoryScopeTests
 from tools.apps import memory_scope as ms
 for f in ('52E127.dat','build/probes/127/scope-parity-v3/id52-bundle.dat','build/probes/127/rx-recovery/guard/id52-bundle.dat'):
  t=MemoryScopeTests();t.rom=ms.dat.unpack(Path(f).read_bytes())[0][0][1]

@@ -165,11 +165,11 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - **提示音合成**：绑定 `CMT1`、`DMAC0`（`0x00082000`）与 `DAC`（`0x00088040`/`0x00088044`），当 `CMSTR0.STR1 == 1 && DMRSR0 == 29 && DMAC0.DMCNT.DTE == 1 && DMAC0.DMDAR == 0x00088040 && (DMAC0.DMTMD & 0xC000) == 0x4000` 时按定时器频率合成方波提示音；固件切为单次排空（`0x1101`）后由 CPU ISR 停表。
 
 ## 3. 关联测试
-- `tests/peripherals/test_p3_bitbang.py`、`tests/peripherals/test_p4_peripherals.py`、`tests/peripherals/test_emu_audio.py`、`tests/peripherals/test_dsp.py`、`tests/peripherals/test_ambe.py`。
+- `tests/emu/hardware/board/test_bitbang.py`、`tests/emu/hardware/board/test_peripherals.py`、`tests/emu/hardware/board/test_audio.py`、`tests/emu/hardware/board/test_dsp.py`、`tests/emu/hardware/board/test_ambe.py`。
 
 ### ID-50 J1.05 板级回归
 
-运行 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_board_topology`。固件用例从原厂 `50J105.dat` 创建独立临时设备，默认 EEPROM，未打补丁。无 DAT 时跳过该用例。其余用例使用合成 ROM。
+运行 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_board_topology`。固件用例从原厂 `50J105.dat` 创建独立临时设备，默认 EEPROM，未打补丁。无 DAT 时跳过该用例。其余用例使用合成 ROM。
 
 - **GPS**　J8 接 GPS 板 J3，G_TXD/G_RXD 对应 P13/P12。两机挂载 SCI2（`0x8A040`，RXI2/TXI2 为 62/63）。J1.05 单独冷启动至 tick 8500 时记录到 11 条命令，最后为 `@GSP`，累计 21 条 NMEA。通过监控接口设置 31.2°N、121.5°E 后，在主控 RAM 中读到 `3112.0000,N,12130.0000,E`。测试验证启动、数据流、串口接收和快照，不覆盖 GPSC 断电、G_RES 时序和真实卫星定位。
 - **时钟**　两机 GPS 都从独立 UTC 基准按模拟 tick 推进。RTC 保存可写的本地时间。旧实现将校时后的 RTC 作为下一帧 UTC，J1.05 每次校时再加 9 小时。回归以 UTC 03:34:50、本地 12:34:50 启动，到 tick 19500 时与 UTC+9 相差不到 3 秒。开启 GPS Time Correct 时，固件仍会按 UTC Offset 校正手动设定的时间。

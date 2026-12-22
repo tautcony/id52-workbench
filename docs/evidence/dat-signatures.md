@@ -75,7 +75,7 @@ EOF-256                  全局 256 字节 RSA 签名
 
 ```sh
 uv run --locked python -m tools.analysis.probe_dat_signatures
-uv run --locked python -m unittest tests.test_dat_signatures tests.test_id50_unpack
+uv run --locked python -m unittest tests.tools.id52.test_dat_signatures tests.tools.id52.test_id50_unpack
 ```
 
 探针会读取两个原厂 DAT，打印公钥来源、每个签名的被签名数据范围、SHA-256 和验证结果。

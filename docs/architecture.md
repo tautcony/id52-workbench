@@ -138,7 +138,7 @@ MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
 
 普通 `WAIT` 保留每毫秒的定时器、中断和外设处理。深待机无唤醒请求时，直接推进到下一次输入、RTC 秒边界或预算末尾，保留 tick 和 seq 计数，CPU 步数不变。到期输入先作用于硬件，再检查唤醒。
 
-用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.test_p4_peripherals.EndToEndHardwareDspTests.test_build_127_power_off_and_wake tests.test_emu_stream.HoldTests` 验证。1.27 原厂测试镜像、ICF EEPROM，启动 6500 ticks，按住 PWR 1500 ticks，松开后再走 12000 ticks，观测到普通 `WAIT`（PC `0xFFF04E5A`）。深待机边界由独立单测构造。
+用 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_peripherals.EndToEndHardwareDspTests.test_build_127_power_off_and_wake tests.emu.server.test_stream.HoldTests` 验证。1.27 原厂测试镜像、ICF EEPROM，启动 6500 ticks，按住 PWR 1500 ticks，松开后再走 12000 ticks，观测到普通 `WAIT`（PC `0xFFF04E5A`）。深待机边界由独立单测构造。
 
 ---
 

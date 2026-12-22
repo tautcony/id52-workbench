@@ -200,7 +200,7 @@ python3 -m tools.apps.sd_loader.sd_app_tui --all --out-dir build/probes/127/sd_a
    - 反汇编 `APP_LOAD_BASE` 处全部指令，确认 **0 条 `???` 或 `.byte` 未知指令**。
 2. **单元测试与仿真回归**
    ```bash
-   python3 -m unittest tests.tools.test_sd_loader tests.tools.test_sd_files tests.tools.test_sd_app_tui -v
+   python3 -m unittest tests.tools.apps.test_sd_loader tests.tools.apps.test_sd_files tests.tools.apps.test_sd_app_tui -v
    ```
 3. **带 `sd_loader` 的测试固件构建与检查**
    ```bash

@@ -81,7 +81,7 @@ RUNNING / ENTER_FAILED
 
 ```sh
 uv run --locked python - <<'PY'
-from tests.tools.test_sd_loader import SdLoaderHarness, _read_cstr, sd_loader as sl
+from tests.tools.apps.test_sd_loader import SdLoaderHarness, _read_cstr, sd_loader as sl
 
 for n in (59, 60, 64):
     h = SdLoaderHarness()
@@ -104,7 +104,7 @@ PY
 
 ### 4.2 目录结束与故障
 
-[扫描循环](../tools/apps/sd_loader/__init__.py#L500)将所有负返回值带到相同的关闭和浏览流程。[测试替身](../tests/tools/test_sd_loader.py#L112)使用 `0xFFFFB9ED` 表示结束，这不能单独证明全部固件的返回码语义。先采集空目录、正常末尾、中途失败和移卡的返回值。只将确认的结束码视为成功，其余错误保留原始返回码并允许重试。超过 32 项时提示列表未完整显示。
+[扫描循环](../tools/apps/sd_loader/__init__.py#L500)将所有负返回值带到相同的关闭和浏览流程。[测试替身](../tests/tools/apps/test_sd_loader.py#L112)使用 `0xFFFFB9ED` 表示结束，这不能单独证明全部固件的返回码语义。先采集空目录、正常末尾、中途失败和移卡的返回值。只将确认的结束码视为成功，其余错误保留原始返回码并允许重试。超过 32 项时提示列表未完整显示。
 
 ## 5. 首发验收与冻结记录
 
@@ -115,7 +115,7 @@ PY
 | 协议定稿 | **已完成** | 新包标识 `ID52SD1\0`、80 B 头部、34 槽 136 B API 表已定稿，全部仓库 App（`HELLO.APP`、`SD_FILES.APP`、`SD_DUMP.APP`）已重建；开发包及能力不足包离线与机内均返回一致错误 | `abi_spec.py`、`format.py`、`test_frozen_abi_layout_snapshot`、`test_offline_and_device_validation_parity`（22 组样本） |
 | 局部 RX 测试 | **已完成** | 59/60/64/75 字节名称路径完整，>=76 字节跳过并标 `!LONG`；目录 0/32/33 项及 `+MORE` 结果明确；`GRP_FS_EOF` 与 `ERR_READDIR` 可区分 | `test_directory_filename_lengths_overflow_and_readdir_error` |
 | 生命周期 | **已完成** | 进入失败（保原 RC）、正常/热键退出、泄漏句柄回收、满表/双关报错、在途 I/O 阻断（`ST_CLEANUP_FAILED`）、帧序快照与 Tick 门控、`SD_DUMP` 途中热键退出清理全部覆盖；100 轮三应用交替启动资源计数归零 | `test_lifecycle_cleanup_handles_and_inflight_block`、`test_frame_seq_snapshot_and_tick_gating`、`test_sd_dump_mid_dump_chord_cleanup`、`test_100_round_alternating_app_launch_stress` |
-| 完整模拟 | **待完成** | 每个声明支持的版本从两个菜单入口启动同一份 App，验证按键、绘制、退出、重新进入和返回原厂界面 | 待新增 `tests/firmware/test_sd_loader_e2e.py` 及 `build/probes/<ver>/sd-loader-freeze/` 日志与截图 |
+| 完整模拟 | **待完成** | 每个声明支持的版本从两个菜单入口启动同一份 App，验证按键、绘制、退出、重新进入和返回原厂界面 | 待新增 `tests/e2e/test_sd_loader_e2e.py` 及 `build/probes/<ver>/sd-loader-freeze/` 日志与截图 |
 | 真机 | **待完成** | 用独立测试卡核对长文件名、空目录、写入取消、异常恢复和原厂功能，确认物理 RX71M SRAM 取指与 SDHI 时序 | 待实机刷写后记录机型、固件、卡格式、操作记录与未覆盖项 |
 | 发布封存 | **待完成** | 完整模拟与真机通过后，封存首发固件、SDK、测试包、构建参数和校验清单（开发手册 `docs/sd-app-dev-guide.md` 已先行同步） | 待发布标签及可复现构建记录 |
 
@@ -123,11 +123,11 @@ PY
 
 ```sh
 uv run --locked python -m tools.analysis.prepare_fixtures
-uv run --locked python -m unittest tests.tools.test_sd_loader
+uv run --locked python -m unittest tests.tools.apps.test_sd_loader
 uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests
 ```
 
-完整固件专项建议落在 `tests/firmware/test_sd_loader_e2e.py`，目前待新增。使用独立 FAT16 测试镜像，诊断输出放到 `build/probes/<版本>/sd-loader-freeze/`。未验证的硬件行为单独标明，不能用模拟器结果替代。
+完整固件专项建议落在 `tests/e2e/test_sd_loader_e2e.py`，目前待新增。使用独立 FAT16 测试镜像，诊断输出放到 `build/probes/<版本>/sd-loader-freeze/`。未验证的硬件行为单独标明，不能用模拟器结果替代。
 
 ## 6. 实施顺序
 

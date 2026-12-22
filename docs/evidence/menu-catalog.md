@@ -85,7 +85,7 @@ App Hub 插件新增的字符串没有原厂 DAT 偏移，统一放在同一词�
 | `mem_scope` | SET 的 `ｽｺｰﾌﾟﾓｰﾄﾞ(VFO/CALL)` 与 QUICK 的 `メモリースコープ` | PLUS 日文或英文 |
 | `game_2048` | 得分、最高分、新局和退出。中文包追加四张侧栏图片，共 20,976 字节，由显示语言决定使用哪组图片 | 英文原图 |
 
-用 `uv run --locked python -m unittest tests.core.test_memory_scope tests.tools.test_app_info` 验证词表、自定义字形、原文回退、两套屏保指针与 2048 图片。1.27 模拟器使用 `52_JPN_250909.icf` 生成的测试 EEPROM，启动 6500 ticks 后，中文包和无中文包均将系统与显示语言设为 1，再将中文包显示语言切到 0。检查 SET → Display 的屏保、SET → Scope、MR → QUICK、SET → Others → Information 的扩展模块，以及主菜单第二页 2048。三组分别核对中文、插件原文与英文，2048 另验证移动、MENU 新局和 VFO 退出。
+用 `uv run --locked python -m unittest tests.tools.apps.test_memory_scope tests.tools.apps.test_app_info` 验证词表、自定义字形、原文回退、两套屏保指针与 2048 图片。1.27 模拟器使用 `52_JPN_250909.icf` 生成的测试 EEPROM，启动 6500 ticks 后，中文包和无中文包均将系统与显示语言设为 1，再将中文包显示语言切到 0。检查 SET → Display 的屏保、SET → Scope、MR → QUICK、SET → Others → Information 的扩展模块，以及主菜单第二页 2048。三组分别核对中文、插件原文与英文，2048 另验证移动、MENU 新局和 VFO 退出。
 
 修改文字时，在清单中按 `text_offset` 定位对应条目，核对原文和 `slot_bytes`（含结尾 `NUL`）。译文留空或缺失时沿用日文原文。重复键或清单以外的偏移会导致构建失败。图标文字单独维护在 `bitmap_translations` 中，见[位图标签与倒影](#九宫格位图标签与倒影)。
 

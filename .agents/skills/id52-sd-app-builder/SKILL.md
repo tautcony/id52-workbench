@@ -74,7 +74,7 @@ Run all checks:
 2. Run unit and `RxCpu` execution tests:
 
 ```bash
-python3 -m unittest tests.tools.test_sd_loader tests.tools.test_sd_files tests.tools.test_sd_app_tui -v
+python3 -m unittest tests.tools.apps.test_sd_loader tests.tools.apps.test_sd_files tests.tools.apps.test_sd_app_tui -v
 ```
 
 3. Build all bundled `.APP`s and inspect the test `.dat`:

@@ -29,7 +29,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 - 实时限速默认开启。每个 tick 代表 1 ms。调度按单调时钟的绝对截止时间放行 5 ms 批次，先等够时间再执行。单次采样有批次和执行耗时造成的滞后。短暂迟到时相邻批次最少间隔 4 ms，逐步恢复进度。落后超过 250 ms 时丢弃积压，避免长时间挂起后集中补跑。
 - 本轮倍率为本轮仿真毫秒数除以本轮实际毫秒数，含等待和 I/O。暂停冻结统计，重新运行或切换限速重新计时。主机吞吐不足时倍率会低于 1。关闭限速后按主机性能运行。
 - 按键与旋钮只排队，按下和松开各占一个事件，按键队列最多 64 个事件。普通点击最短 70 ms。暂停时可用 +0.1 秒、+0.5 秒或 Shift + →（1 ms）推进。连续运行时手动推进会被拒绝。浏览器和 MCP 共用同一个运行时钟。
-- 回归命令为 `uv run --locked python -m unittest tests.test_emu_stream tests.test_emu_monitor`。其中用模拟时钟每 100 ms 注入一次 8 ms 停顿，检查每次调度均未超前且 10 秒没有累计漂移。
+- 回归命令为 `uv run --locked python -m unittest tests.emu.server.test_stream tests.emu.server.test_monitor_http`。其中用模拟时钟每 100 ms 注入一次 8 ms 停顿，检查每次调度均未超前且 10 秒没有累计漂移。
 
 ## MCP
 
