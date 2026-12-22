@@ -4,17 +4,64 @@ import argparse
 import io
 import struct
 import wave
+from pathlib import Path
 
+from emu.runtime.session import EmuSession
 from emu.utils.fatfs import FatVolume
+from tools._id52.dat import unpack
 from tools.analysis.paths import DEFAULT_EEPROM, PROBES
 from tools.analysis.probe_hw import create_session
 from tools.analysis.sd_image import make_fat32_image
 
 
+def probe_qso(dat: Path, out: Path):
+    """Exercise RX recording with a simulated carrier, without injecting microphone audio."""
+    rom, _, dsp, flash = [data for _, data in unpack(dat.read_bytes())[0]]
+    sd = make_fat32_image()
+    session = EmuSession(rom, flash, dsp_rom=dsp, eeprom=DEFAULT_EEPROM.read_bytes(),
+                         diagnostics=False, sd_image=sd)
+    session._advance_ticks(11400)
+    hz = session.rf.tuned[0]
+    session.rf.configure([dict(frequency_hz=hz, bandwidth_hz=4000, strength=100)])
+    session._advance_ticks(1200)
+    assert session.busy_led_on()
+    out.mkdir(parents=True, exist_ok=True)
+
+    def press(key):
+        session.handle_action({"type": "key", "key": key, "ticks": 150})
+        session._advance_ticks(550)
+
+    press("QUICK")
+    for _ in range(13):
+        press("DOWN")
+    (out / "quick.png").write_bytes(session.render_png())
+    press("ENT")
+    session._advance_ticks(1300)
+    (out / "recording.png").write_bytes(session.render_png())
+    press("QUICK")
+    press("ENT")
+    session._advance_ticks(1300)
+    volume = FatVolume(sd)
+    folder, = volume.list_dir("/ID-52/Voice")
+    item, = volume.list_dir(folder["path"])
+    data = volume.read_file(item["path"])
+    (out / "rx.wav").write_bytes(data)
+    with wave.open(io.BytesIO(data)) as wav:
+        assert wav.getnframes() > 0
+        pcm = wav.readframes(wav.getnframes())
+        print(dat, hz, item["path"], wav.getparams(), "nonzero PCM:", any(pcm))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--voice-tx", action="store_true")
+    parser.add_argument("--qso-dat", type=Path, help="Test RX recording on an ID-52E 1.27 DAT with the default EEPROM")
+    parser.add_argument("--out", type=Path, help="Separate output directory for RX recording")
     args = parser.parse_args()
+    if args.qso_dat:
+        if args.voice_tx or not args.out:
+            parser.error("--qso-dat requires --out and excludes --voice-tx")
+        return probe_qso(args.qso_dat, args.out)
     out = PROBES / "127/rec"
     out.mkdir(parents=True, exist_ok=True)
     sd = make_fat32_image()

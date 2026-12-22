@@ -69,8 +69,8 @@ ERR_OPEN = 1
 ERR_WRITE = 2
 ERR_ABORT = 3
 
-# Zone 2 RAM state layout (28 bytes)
-SD_STATE_SIZE = 28
+# Zone 2 RAM state layout (36 bytes)
+SD_STATE_SIZE = 36
 
 # Colors (RGB565)
 COL_BG = 0x1082       # dark slate
@@ -138,7 +138,7 @@ def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("confirm", "[ENT] START     [VFO] EXIT")
     add_cstr("running", "DUMPING...      [VFO] STOP")
     add_cstr("done", f"ALL {len(DUMP_TARGETS)} FILES SAVED TO SD!")
-    add_cstr("err_open", "ERR: OPEN FAILED (NO SD?)")
+    add_cstr("err_open", "ERR: OPEN FAILED")
     add_cstr("err_write", "ERR: SD WRITE FAILED")
     add_cstr("err_abort", "STOPPED BY USER")
     add_cstr("exit_hint", "PRESS [VFO] OR [ENT] EXIT")
@@ -202,6 +202,8 @@ def install(
     S_DONE = ram_base + 16
     S_PKEYS = ram_base + 20
     S_OUT = ram_base + 24
+    S_MK_RC = ram_base + 28
+    S_OP_RC = ram_base + 32
 
     c = RxCode(rx, code_off)
 
@@ -299,6 +301,26 @@ def install(
     c.emit("6f69 02")                        # POPM R6-R9 ; RTS
 
     # =========================================================================
+    # 4b. fmt_hex8 / fmt_hex32(R1 = dst, R2 = val) -> R1 = advanced dst
+    # =========================================================================
+    c.label("fmt_hex8")
+    hex8_pc = c.pc
+    c.emit("6d82 6623")                      # SHLL #24, R2 ; R3 = 2 nibbles
+    c.jump(0x2E, "fh_loop")
+    c.label("fmt_hex32")
+    hex32_pc = c.pc
+    c.emit("6683")                           # R3 = 8 nibbles
+    c.label("fh_loop")
+    c.emit("ef24 69c4 61a4")                 # R4 = R2 >> 28 ; CMP #10, R4
+    c.jump(0x23, "fh_dig")
+    c.emit("6274")                           # R4 += 7 ('A'-'0'-10)
+    c.label("fh_dig")
+    c.emit("714430 fd2014")                  # R4 += '0' ; MOV.B R4, [R1+]
+    c.emit("6c42 6013")                      # R2 <<= 4 ; R3 -= 1
+    c.jump(0x21, "fh_loop")
+    c.emit("02")                             # RTS
+
+    # =========================================================================
     # 5. render_ui() -- draws full 320x280 Storage Dump status screen
     # =========================================================================
     c.label("render_ui")
@@ -323,6 +345,11 @@ def install(
     c.emit(mov(1, sym["info"]), "754248", mov(3, COL_MUTED), mov(4, COL_BG))
     c.call(text_pc)
 
+    # Branch on S_STATE (skip progress bar on ST_ERROR so hex diagnostics fit cleanly)
+    c.emit(mov(6, S_STATE), "5866")
+    c.emit("6166")
+    c.jw("beq", "ru_error")
+
     # Progress bar: fill_px = (DONE_BYTES >> 10) * 304 / (TOTAL_DUMP_BYTES >> 10)
     c.emit(mov(1, S_DONE), "ec11 68a1")      # R1 = DONE_KB
     c.emit(mov(2, 304), "4f21")
@@ -334,14 +361,10 @@ def install(
     c.emit("754298")                         # y = 152 (0x98)
     c.call(bar_pc)
 
-    # Branch on S_STATE
-    c.emit(mov(6, S_STATE), "5866")
     c.emit("6116")
     c.jw("beq", "ru_confirm")
     c.emit("6156")
     c.jw("beq", "ru_done")
-    c.emit("6166")
-    c.jw("beq", "ru_error")
 
     # Running (2, 3, 4)
     c.emit(mov(1, S_FIDX), f"5811 61{len(DUMP_TARGETS):x}1")
@@ -368,10 +391,10 @@ def install(
     c.jw("bra", "ru_ret")
 
     c.label("ru_error")
-    c.emit(mov(1, S_ERR), "5811")
-    c.emit("6111")
+    c.emit(mov(1, S_ERR), "5817")            # R7 = S_ERR
+    c.emit("6117")
     c.jump(0x20, "ru_e1")
-    c.emit("6121")
+    c.emit("6127")
     c.jump(0x20, "ru_e2")
     c.emit(mov(1, sym["err_abort"]))
     c.jump(0x2E, "ru_eshow")
@@ -383,6 +406,32 @@ def install(
     c.label("ru_eshow")
     c.emit("754278", mov(3, COL_RED), mov(4, COL_BG))
     c.call(text_pc)
+    # Show raw GRP_FS hex diagnostics for ERR_OPEN / ERR_WRITE
+    c.emit("6137")
+    c.jw("beq", "ru_ehint")
+    # Line 1 (y=0x90): "MK=XXXXXXXX OP=XXXXXXXX"
+    c.emit(mov(1, COPY_BUF))
+    c.emit("75444d fd2014 75444b fd2014 75443d fd2014")  # "MK="
+    c.emit(mov(14, S_MK_RC), "ece2")
+    c.call(hex32_pc)
+    c.emit("754420 fd2014 75444f fd2014 754450 fd2014 75443d fd2014")  # " OP="
+    c.emit(mov(14, S_OP_RC), "ece2")
+    c.call(hex32_pc)
+    c.emit("6604 fd2014")                    # NUL
+    c.emit(mov(1, COPY_BUF), "754290", mov(3, COL_YELLOW), mov(4, COL_BG))
+    c.call(text_pc)
+    # Line 2 (y=0xA8): "SD=XX F=XX"
+    c.emit(mov(1, COPY_BUF))
+    c.emit("754453 fd2014 754444 fd2014 75443d fd2014")  # "SD="
+    c.emit(mov(14, p.ram_sd_state), "58e2")
+    c.call(hex8_pc)
+    c.emit("754420 fd2014 754446 fd2014 75443d fd2014")  # " F="
+    c.emit(mov(14, S_FIDX), "58e2")
+    c.call(hex8_pc)
+    c.emit("6604 fd2014")                    # NUL
+    c.emit(mov(1, COPY_BUF), "7542a8", mov(3, COL_CYAN), mov(4, COL_BG))
+    c.call(text_pc)
+    c.label("ru_ehint")
     c.emit(mov(1, sym["exit_hint"]), "7542c8", mov(3, COL_WHITE), mov(4, COL_BG))
     c.call(text_pc)
 
@@ -414,15 +463,18 @@ def install(
     c.emit("6f69 02")
 
     # =========================================================================
-    # 7. fs_mkdir(R1 = path_cstr)
+    # 7. fs_mkdir(R1 = path_cstr) -> R1 = raw 32-bit GRP_FS return code
+    #    Passes a zeroed 60-byte grp_fs_attr_t buffer at COPY_BUF (64B-aligned).
     # =========================================================================
     c.label("do_mkdir")
     mkdir_pc = c.pc
-    c.emit("6602", mov(3, S_OUT))
+    c.emit("7ea6 ef16")                      # PUSH.L R6 ; R6 = path
+    c.emit(mov(1, COPY_BUF), "6602 754340 7f88")  # memset(COPY_BUF, 0, 64)
+    c.emit("ef61 6602", mov(3, COPY_BUF))    # R1 = path, R2 = 0, R3 = COPY_BUF
     c.call(p.fn_fs_mkdir_submit)
     c.emit("754246")
     c.call(p.fn_fs_wait)
-    c.emit("02")
+    c.emit("7eb6 02")                        # POP R6 ; RTS
 
     # =========================================================================
     # 8. step_dump() -- advances active dump state machine
@@ -440,6 +492,8 @@ def install(
     c.call(mkdir_pc)
     c.emit(mov(1, sym["dir_dump"]))
     c.call(mkdir_pc)
+    c.emit(mov(14, S_MK_RC), "e3e1")         # record raw mkdir("C:\ID-52\Dump") rc
+    c.emit(mov(14, S_OP_RC), "6601 e3e1")
     c.emit(mov(14, S_FIDX), "f8e400")
     c.emit(mov(14, S_ERR), "f8e400")
     c.emit(mov(14, S_ABORT), "f8e400")
@@ -464,8 +518,11 @@ def install(
 
     c.label("st_open_go")
     c.emit("ef78 6c48", mov(1, sym["target_tbl"]), "4b18")
-    c.emit("ed8102 fb2a0106", mov(3, S_FD))
-    c.call(p.fn_fs_open)
+    c.emit("ed8102 fb2a0106", mov(3, S_FD), "6604")  # R1=path, R2=0x0601, R3=&S_FD, R4=0
+    c.call(p.fn_fs_open_submit)
+    c.emit("754246")
+    c.call(p.fn_fs_wait)
+    c.emit(mov(14, S_OP_RC), "e3e1")         # record raw GRP_FS open rc
     c.emit("6101")
     c.jump(0x20, "st_open_ok")
     c.emit(mov(14, REG_PORTF_PODR), "f0ed")
@@ -552,10 +609,13 @@ def install(
     c.emit("ef91", mov(2, COPY_BUF), "efb3")
     c.call(p.fn_eeprom_read)
 
-    # Write chunk to SD
+    # Write chunk to SD (raw submit + wait to preserve exact GRP_FS rc)
     c.label("st_write_sd")
     c.emit(mov(14, S_FD), "ece1", mov(2, COPY_BUF), "efb3", mov(4, S_OUT))
-    c.call(p.fn_fs_write)
+    c.call(p.fn_fs_write_submit)
+    c.emit("754246")
+    c.call(p.fn_fs_wait)
+    c.emit(mov(14, S_OP_RC), "e3e1")         # record raw GRP_FS write rc
     c.emit("6101")
     c.jump(0x20, "st_wr_ok")
     c.emit(mov(14, S_FD), "ece1")

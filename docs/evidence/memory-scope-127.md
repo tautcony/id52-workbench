@@ -192,3 +192,40 @@ uv run --locked python -m unittest tests.core.test_memory_scope tests.tools.test
 在 PLUS `FFEC51F4/FFEC5213` 和 1.27 `FFEB69EF/FFEB69F3` 记录门控前后状态，见各探针输出的 `mr_samples.json`。三轮中槽 15（146.010 MHz）瀑布图输入字节为 125、柱高 4，槽 16（440 MHz）为 215、柱高 8。六次有效采样除 tick 外全部记录字段一致。PLUS 空槽跳过门控入口，1.27 另有 90 次空槽经过入口，输出均为零。扩展测试中 MR 旋钮清屏次数、FIX 绿色像素、冷启动瀑布图残留均为零。
 
 上述逐槽对照仅覆盖默认双频 MR。实机音调解码、真实 DR 中继数据、不同接收机互换时序和非扫描 DV 听音仍需独立验证。
+
+### 实机全黑反馈后的显示门控对照
+
+实机反馈频谱全黑，尚未确认机型设置、实际刷入包、VFO 是否同样受影响或实机静噪时延。1.27 五合一 v3 和六模块 `build/probes/127/bundle/id52-bundle.dat`（SHA-256 前缀 `c58435e8`）的 Memory Scope 代码区和挂钩相同。旧版也有静噪显示门控，不能据此认定 v3 新增逻辑导致全黑。
+
+仅为定位问题，`--raw-display` 从指定合包生成单独的 `scope-raw.dat`，将 `FFFA8B32` 的 BNE.B 改为 BRA.B（21 → 2E），跳过 R13/R12 清零。核对两包均只有这一字节变化，组件 2 至 4 不变。此选项允许显示静噪关闭时的底噪，偏离 PLUS 的门控规则，不修改默认构建。
+
+```sh
+out=build/probes/127/black-review
+probe_scope_black() {
+  uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memory_scope --bundle 127 "$@"
+}
+src=build/probes/127/scope-parity-v3/id52-bundle.dat
+probe_scope_black --dat "$src" --squelch-ticks 60 --out "$out/v3-delay"
+probe_scope_black --dat "$src" --squelch-ticks 60 --raw-display --out "$out/raw-delay"
+probe_scope_black --dat build/probes/127/bundle/id52-bundle.dat --raw-display --out "$out/six"
+```
+
+五合一延迟 60 ticks 对照中，两槽原始柱高均为 4、8。首轮首槽静噪已开，此后五个有效样本静噪均未开，原包把这五个样本清零。对照包保留了全部六次柱高。MR、DIAL、连续扫描蓝像素均由 0 恢复为 288，VFO 均为 912。六模块对照包通过默认 5 ticks 探针。延迟 60 ticks 是人为控制条件，不能反推实机时延。若对照包在相同已知信号下恢复，则追踪静噪与采样时序。若仍全黑或 VFO 也异常，则优先检查实际调谐、ARSSI 和 LCD 写入。
+
+### 接收、听音与 QSO 录音回归
+
+实机随后报告收听和接收录音也受影响。v3 和上述显示对照包在关闭频谱时也会从接收状态偏移 9 取调制，绕开原厂 `FFEFC84C` 的模式选择。人工构造前景 DV、接收状态 FM 时，v3 走 FM 分支，原厂返回 DV。该偏差已确认，尚不能据此认定实机音频故障的唯一原因。
+
+当前源码要求受支持的 MR/DR、频谱开启、正在扫描、接收机调谐锁存均成立，才允许软件静噪用槽位状态。单频段扫描互换时排除前景接收机。STOP 后即使调谐锁存仍在，恢复原厂频率、音调与模式判定。这项接收保护优先于 v3 对 PLUS 状态机的逐指令模仿。
+
+实机隔离优先用原厂 1.27，或从原厂重新生成移除整个 Memory Scope 的回退包。下列 six、five 代表原先的模块总数。回读核对两包的 `FFEFAE80..FFEFB000`、`FFEFC84C..FFEFC890`、`FFF008B1..FFF00D00`、`FFEB5800..FFEB6C00` 均与原厂相同。
+
+```sh
+dir=build/probes/127/rx-recovery
+uv run --locked id52 bundle --skip mem_scope --out "$dir/six/id52-bundle.dat"
+uv run --locked id52 bundle --skip mem_scope,sd_dump --out "$dir/five/id52-bundle.dat"
+uv run --locked id52 bundle --all --out "$dir/guard/id52-bundle.dat"
+uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_voice_recorder --qso-dat "$dir/six/id52-bundle.dat" --out "$dir/qso-six"
+```
+
+1.27 默认 EEPROM，内存 FAT32 卡，11400 ticks 后向 146.010 MHz 注入强度 100 的载波。通过 QUICK 的 REC Start 和 REC Stop 录制接收音频。原厂、移除 Memory Scope 的 six、v3 和 guard 均可打开 BUSY 并生成 8 kHz 单声道 16 位 WAV。四者 PCM 均全零。射频探针只注入载波强度，未提供调制语音，此结果只能验证文件和录音控制流程。真实听音、静噪切换时录音分段及 WAV 内容均待实机对照。

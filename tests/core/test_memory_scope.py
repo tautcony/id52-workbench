@@ -387,8 +387,6 @@ class MemoryScopeTests(unittest.TestCase):
             self.assertEqual(self.call(latch), 0)
             self.assertEqual(m.read_u8(ms.RX_SWEEP + band), 1)
             self.assertEqual(m.read_u8(ms.RX_SWEEP + (band ^ 1)), 0)
-            # STOP arrives before the last tuned slot is evaluated.
-            m.write_u8(flags, 0)
             self.cpu.r[6] = band
             for swap, inhibited, tone, freq in (
                 (0, 0, 0, 146010000), (1, 0, 3, 146010000),
@@ -402,17 +400,44 @@ class MemoryScopeTests(unittest.TestCase):
             m.write_u8(state + 32, 0)
             m.write_u32(state, 0)
             self.assertEqual(self.call(sq_empty_fn, band), 0)
-            self.cpu.r[8] = band
-            self.call(latch)
-            self.assertEqual(m.read_u8(ms.RX_SWEEP + band), 0)
-            self.assertEqual(self.call(sq_tone_fn, band), 3)
             for front, tuned in ((5, 0), (5, 2), (0, 5)):
                 m.write_u8(0x4B524 + band * 57 + 775, front)
                 m.write_u8(state + 9, tuned)
-                m.write_u8(0x50100, 0xFF)
+                for status, expected in ((5, tuned), (4, front), (0, front), (1, front)):
+                    m.write_u8(flags, status)
+                    m.write_u8(0x50100, 0xFF)
+                    self.cpu.r[14] = 0x50100
+                    self.assertEqual(self.call(sq_mode_fn, band), expected)
+                    self.assertEqual(m.read_u8(0x50100), 0xBF)
+            # STOP before RF refresh must immediately restore all stock decisions.
+            m.write_u8(flags, 0)
+            m.write_u32(state, 146010000)
+            self.assertEqual(self.call(sq_tone_fn, band), 3)
+            self.assertEqual(self.call(sq_empty_fn, band), 0)
+            self.cpu.r[8] = band
+            self.call(latch)
+            self.assertEqual(m.read_u8(ms.RX_SWEEP + band), 0)
+
+    def test_single_band_foreground_uses_stock_mode(self):
+        p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())
+        rx = ms.dat.word_swap(self.rom)
+        latch = ms.fw_resolve._read_branch24_target(rx, p.scope_rx_latch)
+        mode = ms.fw_resolve._read_branch24_target(rx, p.scope_sq_mode_chk)
+        m = self.mem
+        for main in (0, 1):
+            m.write_u8(p.settings_base + 7010, main << 6)
+            m.write_u8(p.settings_base + 7012 + main, 5)
+            m.write_u8(p.settings_base + 7012 + (main ^ 1), 0)
+            m.write_u8(p.ram_sb_swap, 1)
+            for band in (main, main ^ 1):
+                m.write_u8(0x4B524 + band * 57 + 775, 5)
+                m.write_u8(p.ram_rx_base + band * 0x30 + 9, 0)
+                self.cpu.r[8] = band
+                self.assertEqual(self.call(latch), 1)
+                self.assertEqual(m.read_u8(ms.RX_SWEEP + band), int(main != band))
+                self.cpu.r[6] = band
                 self.cpu.r[14] = 0x50100
-                self.assertEqual(self.call(sq_mode_fn, band), tuned)
-                self.assertEqual(m.read_u8(0x50100), 0xBF)
+                self.assertEqual(self.call(mode, band), 5 if band == main else 0)
 
     def test_band_b_slot_validation(self):
         p = ms.fw_resolve.resolve_profile((FIXTURES / "127/component1.bin").read_bytes())

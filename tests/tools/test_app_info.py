@@ -66,10 +66,10 @@ class AppInfoTests(unittest.TestCase):
         root = self.build(127, ["sd_dump", "app_info"])
         self.assertEqual([kind for kind, _ in root], [1, 2, 2, 2, 2, 2, 1, 1, 2, 1])
         self.assertEqual(self.labels(root[7])[0], "Start Dump")
-        self.assertEqual(self.labels(root[7])[2:], ["Flash: 5,616 B", "NOR: 0 B", "RAM: 28 B"])
+        self.assertEqual(self.labels(root[7])[2:], ["Flash: 5,600 B", "NOR: 0 B", "RAM: 36 B"])
         usage = self.labels(root[0])
         self.assertEqual(usage[3], "NOR: 0")
-        self.assertEqual(usage[4], "State RAM: 28")
+        self.assertEqual(usage[4], "State RAM: 36")
 
     def test_resolve_modules_requires_app_info_and_at_least_one_optional(self):
         installers = hub.resolve_modules(["screensaver"])

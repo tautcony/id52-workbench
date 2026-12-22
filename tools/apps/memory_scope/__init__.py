@@ -186,6 +186,8 @@ def install(
         c.emit("3f6803")
         c.label(name + "empty")
         c.emit("6601 3f6803")
+        if c.pc > start + 0x80:
+            raise ValueError(f"Memory Scope slot resolver overflowed at {start:#x}")
     rx[COUNT + 8 : COUNT + 12] = bytes([5, 0, 1, 5])[::-1]
     # The LCD task passes the address of the language-specific Quick label in R14.
     c.pc = FREQ + 0xC00
@@ -474,6 +476,10 @@ def install(
     c.emit("6101")
     c.jump(0x20, "ms_sw_no")
     c.emit("ef61")
+    c.call(p.fn_b593c)
+    c.emit("6101")
+    c.jump(0x20, "ms_sw_no")
+    c.emit("ef61")
     c.call(p.fn_b5983)
     c.emit("6101 fcdb11 3f6601")
     c.label("ms_sw_no")
@@ -493,17 +499,37 @@ def install(
     c.call(p.fn_validate_mode_freq)
     c.emit("6101 fcdb10 3f6601")
 
-    # Latch the physical receiver's sweep state at the same point as PLUS
-    # FFF19A18. The original call still supplies rx_state[41] (PLUS [45]).
+    # In single-band swap only the background receiver follows the main sweep.
+    rx_sweeping_pc = c.pc
+    c.emit("7ea6 ef16")
+    c.call(p.fn_scope_swap_active)
+    c.emit("6101")
+    c.jump(0x20, "rx_same_band")
+    c.call(p.fn_af503)
+    c.emit("4716")
+    c.jump(0x20, "ms_sw_no")
+    c.emit("ef16")
+    c.label("rx_same_band")
+    c.emit("ef61")
+    c.call(is_ms_sweeping_pc)
+    c.emit("3f6601")
+
+    # Latch at dispatch. A stale latch must never override ordinary reception.
     rx[p.scope_rx_latch : p.scope_rx_latch + 4] = branch(p.scope_rx_latch, c.pc, 5)
     c.emit("ef81")
-    c.call(is_ms_sweeping_pc)
+    c.call(rx_sweeping_pc)
     c.emit(mov(14, RX_SWEEP), "4b8e c3e1")
     c.emit(branch(c.pc, p.fn_scope_swap_active))
 
-    # R6 = physical RX. Return the latch in R1 and rx_state in R14.
+    # R6 = physical RX. Require both a latched slot and a live sweep.
     latched_pc = c.pc
-    c.emit(mov(14, RX_SWEEP), "4b6e 58e1 ef6e 751e30", mov(15, p.ram_rx_base), "4bfe 6101 02")
+    c.emit(mov(14, RX_SWEEP), "4b6e 58e1 6101")
+    c.jump(0x20, "rx_idle")
+    c.emit("ef61")
+    c.call(rx_sweeping_pc)
+    c.emit("ef6e 751e30", mov(15, p.ram_rx_base), "4bfe 6101")
+    c.label("rx_idle")
+    c.emit("02")
 
     mode_r14_common = c.pc
     c.emit("7eae")
@@ -599,13 +625,22 @@ def install(
     c.emit("ef61")
     c.emit(branch(c.pc, p.fn_988d0))
 
-    sq_mode_pc = c.pc
-    rx[p.scope_sq_mode_chk : p.scope_sq_mode_chk + 7] = branch(p.scope_sq_mode_chk, sq_mode_pc, 5) + b"\x03\x03\x03"
-    # PLUS FFF13BD2 always evaluates the actual tuned modulation.
-    c.emit("f0ee ef61 751130", mov(14, p.ram_rx_base), "4be1 591109 02")
-    c.finish()
     if c.pc > CENTER:
         raise ValueError(f"Memory Scope parity hooks overflowed UPDATE cave: {c.pc:#x} > {CENTER:#x}")
+    c.pc = MODE + 0x80
+    sq_mode_pc = c.pc
+    rx[p.scope_sq_mode_chk : p.scope_sq_mode_chk + 7] = branch(p.scope_sq_mode_chk, sq_mode_pc, 5) + b"\x03\x03\x03"
+    # Preserve the stock BCLR and mode resolver outside the active sweep RX.
+    c.emit("f0ee")
+    c.call(latched_pc)
+    c.jump(0x20, "sq_mode_orig")
+    c.emit("59e109 02")
+    c.label("sq_mode_orig")
+    c.emit("ef61")
+    c.emit(branch(c.pc, p.fn_fc84c))
+    c.finish()
+    if c.pc > UPDATE:
+        raise ValueError("Memory Scope mode hook overflowed MODE cave")
     return startup_pc
 
 

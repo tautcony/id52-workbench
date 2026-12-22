@@ -15,8 +15,8 @@ from emu.hardware.board import rf
 from emu.runtime.models import ID52_PLUS_MODEL
 from emu.runtime.session import EmuSession
 from emu.utils.icf import load_eeprom_file
-from tools._id52.dat import unpack
-from tools.apps.memory_scope import OUT, RX_SWEEP, SCOPE, SLOTS, STATE
+from tools._id52.dat import pack, unpack, word_swap
+from tools.apps.memory_scope import FREQ, OUT, RX_SWEEP, SCOPE, SLOTS, STATE
 from tools.apps.memory_scope.extract_assets import PLUS_SHA256
 from tools.analysis.paths import DEFAULT_EEPROM, PROBES, FIXTURES
 from tools.apps.fw_resolve import BASE, resolve_profile
@@ -37,6 +37,25 @@ def check_mr_samples(samples):
     assert seen == set(expected), seen
 
 
+def raw_display_dat(raw):
+    """Diagnostic A/B only: skip the two display clears without changing audio or RF."""
+    parts, meta = unpack(raw)
+    images = [data for _, data in parts]
+    rx = bytearray(word_swap(images[0]))
+    gate = FREQ + 0xB00
+    pattern = bytes.fromhex("610e 2106 660d 660c a901 5b19 02")
+    if rx.count(pattern, gate, gate + 0x50) != 1:
+        raise ValueError("Expected the original Memory Scope display gate")
+    pos = rx.index(pattern, gate, gate + 0x50) + 2
+    rx[pos] = 0x2E  # BNE.B -> BRA.B to gate_done
+    images[0] = word_swap(rx)
+    blocks = [raw[c["offset"]:c["offset"] + c["stored_size"]] for c in meta["components"]]
+    result = pack(images, meta["header_versions"], preserved=[None, *blocks[1:]])
+    if [data for _, data in unpack(result)[0]] != images:
+        raise ValueError("Diagnostic DAT readback mismatch")
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     target = parser.add_mutually_exclusive_group()
@@ -46,7 +65,10 @@ def main():
     target.add_argument("--bundle", choices=("122", "123", "125", "126", "127"))
     parser.add_argument("--dat", type=Path, help="Bundle DAT from a custom probe_bundle --out directory")
     parser.add_argument("--squelch-ticks", type=int, help="Override simulated squelch delay for this probe only")
+    parser.add_argument("--raw-display", action="store_true", help="Build and probe a display-only diagnostic DAT")
     args = parser.parse_args()
+    if args.raw_display and not (args.bundle == "127" and args.dat and args.out):
+        parser.error("--raw-display requires --bundle 127, --dat and a separate --out")
     if args.squelch_ticks is not None and args.squelch_ticks < 0:
         parser.error("--squelch-ticks must be nonnegative")
     if args.dat and not args.bundle:
@@ -68,6 +90,12 @@ def run(args):
         captures = args.out or path.parent / "rf"
     captures.mkdir(parents=True, exist_ok=True)
     raw = path.read_bytes()
+    if args.raw_display:
+        dest = captures / "scope-raw.dat"
+        if dest.resolve() == path.resolve():
+            raise ValueError("Refusing to overwrite the source bundle")
+        raw = raw_display_dat(raw)
+        dest.write_bytes(raw)
     digest = sha256(raw).hexdigest()
     if args.plus and digest != PLUS_SHA256:
         raise ValueError("The PLUS observation points require stock 52PLUSE113.dat")
@@ -205,6 +233,9 @@ def run(args):
             report["mr_samples"] = samples
             (captures / "mr_samples.json").write_text(json.dumps(samples, indent=2) + "\n")
             assert samples and all("bar" in row for row in samples)
+            if args.raw_display:
+                for row in samples:
+                    assert (row["raw"], row["bar_before"]) == (row["arssi"], row["bar"]), row
             if args.squelch_ticks is None:
                 check_mr_samples(samples)
             valid = valid_slots(31)
