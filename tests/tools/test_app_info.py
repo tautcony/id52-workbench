@@ -48,13 +48,13 @@ class AppInfoTests(unittest.TestCase):
 
     def test_only_app_info_includes_its_own_menu_and_relocated_tables(self):
         root = self.build(123, None, direct_installers=[app_info.install_bundle])
-        # Root: Modules: 1/6 (1), Pool Usage (1), Bank1 (2), About (1)
+        # Root: Modules: 1/8 (1), Pool Usage (1), Bank1 (2), About (1)
         self.assertEqual([kind for kind, _ in root], [1, 1, 2, 1])
         mods = self.items(root[0][1])
-        self.assertEqual([kind for kind, _ in mods], [2, 1, 2, 2, 2, 2])
+        self.assertEqual([kind for kind, _ in mods], [2, 1, 2, 2, 2, 2, 2, 2])
         self.assertEqual(
             [self.label(item) for item in mods],
-            ["ZH-CN: OFF", "AppInfo: ON", "Dump: OFF", "2048: OFF", "Saver: OFF", "Scope: OFF"],
+            ["ZH-CN: OFF", "AppInfo: ON", "Dump: OFF", "Files: OFF", "SDApps: OFF", "2048: OFF", "Saver: OFF", "Scope: OFF"],
         )
         usage = self.labels(root[1])
         self.assertEqual(usage[1], "Code: 0")
@@ -77,15 +77,15 @@ class AppInfoTests(unittest.TestCase):
     def test_fixed_and_aligned_allocations(self):
         root = self.build(127, ["screensaver", "mem_scope", "game_2048", "app_info"])
         mods = self.items(root[0][1])
-        self.assertEqual(self.labels(mods[5])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
-        self.assertEqual(self.labels(mods[3])[1:], ["Flash: 2,048 B", "NOR: 40,960 B", "RAM: 36 B"])
+        self.assertEqual(self.labels(mods[7])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
+        self.assertEqual(self.labels(mods[5])[1:], ["Flash: 2,048 B", "NOR: 40,960 B", "RAM: 36 B"])
         usage = self.labels(root[1])
-        self.assertEqual(usage[3:6], ["NOR: 245,760", "State RAM: 36", "Fixed RAM: 512"])
-        self.assertEqual(usage[9:], ["NOR: 1,064,944", "State RAM: 2,012", "Fixed RAM: 0"])
+        self.assertEqual(usage[3:6], ["NOR: 98,304", "State RAM: 36", "Fixed RAM: 512"])
+        self.assertEqual(usage[9:], ["NOR: 1,212,400", "State RAM: 2,012", "Fixed RAM: 0"])
 
     def test_sd_dump_menu_and_allocations(self):
         root = self.build(127, ["sd_dump", "app_info"])
-        # Root: Start Dump (2), Modules: 2/6 (1), Pool Usage (1), Bank1 (2), About (1)
+        # Root: Start Dump (2), Modules: 2/8 (1), Pool Usage (1), Bank1 (2), About (1)
         self.assertEqual([kind for kind, _ in root], [2, 1, 1, 2, 1])
         self.assertEqual(self.label(root[0]), "Start Dump")
         self.assertEqual(
@@ -93,7 +93,7 @@ class AppInfoTests(unittest.TestCase):
             self.ctx.profile.scr_count,
         )
         mods = self.items(root[1][1])
-        self.assertEqual([kind for kind, _ in mods], [2, 1, 1, 2, 2, 2])
+        self.assertEqual([kind for kind, _ in mods], [2, 1, 1, 2, 2, 2, 2, 2])
         self.assertEqual(self.labels(mods[2])[1:], ["Flash: 6,976 B", "NOR: 0 B", "RAM: 40 B"])
         usage = self.labels(root[2])
         self.assertEqual(usage[3], "NOR: 0")
@@ -107,13 +107,15 @@ class AppInfoTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "At least one optional module"):
             hub.resolve_modules(["app_info"])
         with self.assertRaisesRegex(ValueError, "At least one optional module"):
-            hub.resolve_modules(["all"], skip=["zh_cn", "screensaver", "mem_scope", "game_2048", "sd_dump"])
+            hub.resolve_modules(
+                ["all"], skip=["zh_cn", "screensaver", "mem_scope", "game_2048", "sd_dump", "sd_files", "sd_loader"]
+            )
 
     def test_bundle_tui_order_and_default_selection(self):
         registry = hub.get_module_registry()
         self.assertEqual(
             list(registry),
-            ["zh_cn", "app_info", "sd_dump", "game_2048", "screensaver", "mem_scope"],
+            ["zh_cn", "app_info", "sd_dump", "sd_files", "sd_loader", "game_2048", "screensaver", "mem_scope"],
         )
         with (
             patch.object(bundle_tui.curses, "wrapper", side_effect=bundle_tui.curses.error),
@@ -127,7 +129,7 @@ class AppInfoTests(unittest.TestCase):
             )
         self.assertIsNotNone(choice)
         assert choice is not None
-        self.assertEqual(choice.modules, ["zh_cn", "app_info", "sd_dump", "game_2048"])
+        self.assertEqual(choice.modules, ["zh_cn", "app_info", "sd_dump", "sd_files", "sd_loader", "game_2048"])
 
     def test_sd_dump_draw_osis_formats_16_bytes(self):
         root = FIXTURES / "127"
@@ -368,7 +370,7 @@ class AppInfoTests(unittest.TestCase):
                 self.assertEqual(read(title + 12), "App Hub")
                 self.assertEqual(read(title + 24), "扩展模块" if chinese else "App Hub")
                 count = self.ctx.node_tbl_off + (root[0][1] - 1) * 32
-                self.assertEqual(read(count + 24), "已装模块: 5/6" if chinese else "Modules: 4/6")
+                self.assertEqual(read(count + 24), "已装模块: 5/8" if chinese else "Modules: 4/8")
                 item = screensaver.TABLE + self.ctx.profile.settings_count * 68
                 self.assertEqual(read(item + 44), "Screen Saver")
                 self.assertEqual(read(item + 56), "屏幕保护" if chinese else "Screen Saver")

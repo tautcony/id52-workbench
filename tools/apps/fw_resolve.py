@@ -190,14 +190,24 @@ class FirmwareProfile:
     g2048_key_hook: int
     g2048_key_ram: int
 
-    # Storage & GRP_FS synchronous file APIs (for storage_dump)
+    # Storage & GRP_FS synchronous file APIs (for storage_dump / sd_files / sd_loader)
     fn_fs_wait: int
     fn_fs_open: int
     fn_fs_open_submit: int
     fn_fs_close: int
+    fn_fs_read: int
+    fn_fs_read_submit: int
     fn_fs_write: int
     fn_fs_write_submit: int
+    fn_fs_lseek: int
+    fn_fs_lseek_submit: int
     fn_fs_mkdir_submit: int
+    fn_fs_rmdir_submit: int
+    fn_fs_opendir_submit: int
+    fn_fs_closedir_submit: int
+    fn_fs_readdir_submit: int
+    fn_fs_unlink_submit: int
+    fn_fs_media_info_submit: int
     ram_sd_state: int
     fn_eeprom_read: int
     fn_spi_init: int
@@ -762,6 +772,20 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=0x120000,
         hi=0x150000,
     )
+    fn_fs_read = find_unique(
+        rx,
+        "7e a6 ef 46 60 40 ef 04 05 ?? ?? ?? 75 42 46 39",
+        name="fn_fs_read",
+        lo=fn_fs_close,
+        hi=fn_fs_write,
+    )
+    fn_fs_lseek = find_unique(
+        rx,
+        "7e a6 ef 46 60 40 ef 04 05 ?? ?? ?? 75 42 46 39",
+        name="fn_fs_lseek",
+        lo=fn_fs_write,
+        hi=fn_fs_write + 0x60,
+    )
     fn_fs_open_submit = _read_branch24_target(rx, fn_fs_open + 10)
     fn_fs_write_submit = _read_branch24_target(rx, fn_fs_write + 10)
     fn_fs_mkdir_submit = find_unique(
@@ -770,6 +794,63 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         name="fn_fs_mkdir_submit",
         lo=0x160000,
         hi=0x190000,
+    )
+    fs_hi = fn_fs_mkdir_submit + 0x500
+    fn_fs_rmdir_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 02 a0 0b a0 81",
+        name="fn_fs_rmdir_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_opendir_submit = find_unique(
+        rx,
+        "71 00 cc 66 04 f8 06 06 a0 0c a0 81",
+        name="fn_fs_opendir_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_closedir_submit = find_unique(
+        rx,
+        "71 00 cc 66 02 75 43 34 f8 06 07 a0 0a a0 81",
+        name="fn_fs_closedir_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_readdir_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 09 a0 0b a0 81",
+        name="fn_fs_readdir_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_unlink_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 0c a0 0b a0 81",
+        name="fn_fs_unlink_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_read_submit = find_unique(
+        rx,
+        "71 00 cc 66 05 f8 06 11 a0 0d a0 81",
+        name="fn_fs_read_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_lseek_submit = find_unique(
+        rx,
+        "71 00 cc 66 05 f8 06 13 a0 0d a0 81",
+        name="fn_fs_lseek_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_media_info_submit = find_unique(
+        rx,
+        "71 00 cc 66 04 f8 06 17 a0 0c a0 81",
+        name="fn_fs_media_info_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
     )
     sd_state_pc = find_unique(
         rx,
@@ -923,9 +1004,19 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         fn_fs_open=fn_fs_open,
         fn_fs_open_submit=fn_fs_open_submit,
         fn_fs_close=fn_fs_close,
+        fn_fs_read=fn_fs_read,
+        fn_fs_read_submit=fn_fs_read_submit,
         fn_fs_write=fn_fs_write,
         fn_fs_write_submit=fn_fs_write_submit,
+        fn_fs_lseek=fn_fs_lseek,
+        fn_fs_lseek_submit=fn_fs_lseek_submit,
         fn_fs_mkdir_submit=fn_fs_mkdir_submit,
+        fn_fs_rmdir_submit=fn_fs_rmdir_submit,
+        fn_fs_opendir_submit=fn_fs_opendir_submit,
+        fn_fs_closedir_submit=fn_fs_closedir_submit,
+        fn_fs_readdir_submit=fn_fs_readdir_submit,
+        fn_fs_unlink_submit=fn_fs_unlink_submit,
+        fn_fs_media_info_submit=fn_fs_media_info_submit,
         ram_sd_state=ram_sd_state,
         fn_eeprom_read=fn_eeprom_read,
         fn_spi_init=fn_spi_init,

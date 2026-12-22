@@ -8,6 +8,8 @@
 - [仿真控制台与 MCP](emu-console.md) — 启动、限速、输入队列和子系统操作
 - [manual.md](manual.md) — ID-52A/E 固件汉化与虚拟机操作手册（工具用法、DAT 容器格式、字库与写回约束）
 - [vm-architecture.md](vm-architecture.md) — 虚拟机架构说明（会话装配、冷启动流程、虚拟时间调度与各硬件抽象内部逻辑）
+- [homebrew-app-dev-guide.md](homebrew-app-dev-guide.md) — ID-52E 多应用二次开发与 App Hub 架构规划指南
+- [sd-app-dev-guide.md](sd-app-dev-guide.md) — ID-52E microSD 动态应用（`.APP` / ABI v1）开发、打包与验证手册
 
 ### 2. 硬件与外设分析结论（`docs/hardware/`）
 - [运行目录与物理存储](hardware/storage.md) — DAT 转换、固定文件名、芯片映射、FACI 擦写、固件升级与持久化

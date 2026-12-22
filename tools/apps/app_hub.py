@@ -318,6 +318,8 @@ class BundleContext:
         self.key_hook_next: int | None = None
         self.on_activity_fns: list[int] = []
         self.storage_dump_sid_patch_off: int | None = None
+        self.sd_files_sid_patch_off: int | None = None
+        self.sd_loader_sid_patch_off: int | None = None
 
         # Push stock firmware heap start past the 3-zone Hub RAM layout
         pack_into(">I", self.comp1, self.profile.heap_start_ptr, STOCK_HEAP_START)
@@ -594,7 +596,7 @@ def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None
 
 def get_module_registry() -> dict[str, ModuleSpec]:
     """Return all registered optional modules keyed by slug."""
-    from tools.apps import app_info, game_2048, memory_scope, screensaver, storage_dump
+    from tools.apps import app_info, game_2048, memory_scope, screensaver, sd_files, sd_loader, storage_dump
 
     specs = [
         ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn),
@@ -608,6 +610,8 @@ def get_module_registry() -> dict[str, ModuleSpec]:
             required=True,
         ),
         ModuleSpec("sd_dump", 5, 40, (), "全存储空间转储至 TF 卡", storage_dump.install_bundle),
+        ModuleSpec("sd_files", 6, 45, (), "SD 卡文件管理器", sd_files.install_bundle),
+        ModuleSpec("sd_loader", 7, 48, (), "SD 卡动态应用加载器", sd_loader.install_bundle),
         ModuleSpec("game_2048", 3, 30, (), "2048 游戏", game_2048.install_bundle),
         ModuleSpec(
             "screensaver",
