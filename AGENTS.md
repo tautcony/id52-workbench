@@ -17,7 +17,7 @@
 | 问题 | 先读 | 优先复用 |
 | --- | --- | --- |
 | 冷启动、卡死、调度、IRQ | [启动](docs/hardware/hardware-boot.md)、[片内外设](docs/hardware/onchip-peripherals.md)、[RTOS](docs/evidence/rtos-task-model.md) | `tests/firmware/test_hardware_boot.py`、`tests/peripherals/test_p1_onchip.py`、`trace-io`、[向量 144 专项](tools/analysis/probe_vector144.py) |
-| RX 指令、地址、内存访问 | [CPU](docs/hardware/rx-cpu.md)、[解码审计](docs/evidence/rx-decode-audit.md) | `id52 disasm`、`find-ref`、`trace-pc`、`call-fn`、`tests/core/test_cpu_core.py` |
+| RX 指令、地址、内存访问 | [CPU](docs/hardware/rx-cpu.md)、[解码审计](docs/evidence/rx-decode-audit.md) | `id52 disasm`、`find-ref`、`trace-pc`、`call-fn`、`tests/core/test_cpu_core.py`、[伪 C 骨架](.agents/skills/pseudoc-skeleton/SKILL.md) |
 | 侧键、矩阵、旋钮、ADC | [侧键判据](docs/hardware/side-keys.md)、[Sub-CPU](docs/hardware/subcpu.md)、[板级外设](docs/hardware/external-peripherals.md) | `press-key`、`probe_side_keys`、`tests/peripherals/test_p4_peripherals.py`、`tests/firmware/test_id52_e2e.py` |
 | LCD、音频、快照、浏览器交互 | [架构](docs/vm-architecture.md)、[LCD](docs/hardware/lcd-controller.md) | `tests/peripherals/test_p2_lcd.py`、`tests/peripherals/test_emu_audio.py`、`tests/runtime/test_snapshot.py`、`tests/runtime/test_emu_stream.py` |
 | 汉化、字形、菜单、DAT 校验 | [手册](docs/manual.md)、[菜单清单](docs/evidence/menu-catalog.md)、[绘制调用链](docs/evidence/menu-text-callchain.md) | `uv run --locked id52` 的 `catalog`、`text`、`preview`、`build --verify`、`update check` |
