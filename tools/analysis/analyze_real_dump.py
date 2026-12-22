@@ -3,7 +3,6 @@
 import hashlib
 import re
 import struct
-import zlib
 from collections import Counter
 from pathlib import Path
 
@@ -36,7 +35,9 @@ def analyze_eeprom(data):
     print("channels", Counter(i // 100 for i, r in enumerate(channels) if r != b"\xff" * 51))
     print("100 MHz bands", Counter(number(r[:4]) // 100000000 for r in channels[:79]))
     print("templates", len(set(records(data, 0xC936, 0xDD22, 51))))
-    fm = records(data, 0xE500, 0x10404, 20)
+    slots_fm = records(data, 0xE500, 0x10C10, 20)
+    fm = [slot for slot in slots_fm if slot != b"\xff" * 20]
+    print("FM occupied span", len(fm), "all-FF slots", len(slots_fm) - len(fm))
     freq = [number(r[:4]) for r in fm if r[:4] != b"\xff" * 4]
     print("FM 10 MHz bands", Counter(x // 10000000 for x in freq))
     freq = [x for x in freq if x]
@@ -62,7 +63,16 @@ def analyze_eeprom(data):
         Counter((number(r[:3]) & 0x3FFFFF) * (6250 if r[0] >> 6 == 3 else 5000) // 100000000 for r in rows),
     )
     print("frequency flags", Counter(r[0] >> 6 for r in rows))
-    indices = list(map(number, records(data, 0x3AF40, 0x3C1B2, 2)))
+    slots = struct.unpack_from(">2500H", data, 0x3AF40)
+    groups = struct.unpack_from(">50H", data, 0x3C2C8)
+    print("index FF slots, group FF slots", slots.count(65535), groups.count(65535))
+    indices = [i for i in slots if i != 65535]
+    print(
+        "callsign templates, empty names",
+        records(data, 0x3488C, 0x351EC, 8).count(b"CALLSIGN"),
+        records(data, 0x351EC, 0x364AC, 16).count(b" " * 16),
+    )
+
     print(
         "indices",
         len(indices),
@@ -95,6 +105,13 @@ def analyze_flash(data):
     print("bits", sum(errors), min(errors), max(errors), errors.count(0))
 
 
+def blank_blocks(name, image, start, end, size):
+    blocks = records(image, start, end, size)
+    mask = bytes(block.count(255) == size for block in blocks)
+    for run in re.finditer(b"\x01+", mask):
+        print(name, "whole blocks", hex(start + size * run.start()), hex(start + size * run.end()), size * len(run[0]))
+
+
 def main():
     files = {}
     for path in sorted(Path("Dump").glob("*.BIN")):
@@ -108,28 +125,51 @@ def main():
         )
     base = Path("build/tests/fixtures")
     hi, lo, nor = (files[k] for k in ("CODE_HI", "CODE_LO", "NOR_P0"))
+    code = (base / "127/component1.bin").read_bytes()
+    resources = (base / "127/component4.bin").read_bytes()
     compare(hi, lo, [0, 0x1FD800, 0x1FE000, len(hi)])
-    compare(
-        hi, (base / "127/component1.bin").read_bytes(), [0, 0x190000, 0x1AA000, 0x1AA1A0, 0x1AD800, 0x1FD800, len(hi)]
-    )
+    compare(hi, code, [0, 0x30, 0x430, 0x18FDCC, 0x1FD800, 0x1FE000, 0x1FFB00, len(hi)])
     compare(
         nor,
-        (base / "127/component4.bin").read_bytes(),
+        resources,
         [
             0,
+            0x3CD8,
+            0x1FFF0,
+            0x20000,
+            0x34059C,
+            0xCCD293,
+            0xCCD5C4,
+            0xD3676C,
             0xD3808C,
-            0xD7BF16,
-            0xDC0000,
-            0xDCE000,
-            0xE00748,
             0xEFFFF0,
             0xF00000,
+            0xF8A5AE,
+            0xF9FFF0,
+            0xFA0000,
+            0xFBFFF0,
             0xFC0000,
             0xFEBC00,
             0xFFFFF0,
             len(nor),
         ],
     )
+    for name, image in (
+        ("component1", code),
+        ("CODE_HI", hi),
+        ("component4", resources),
+        ("NOR_P0", nor),
+        ("component3", (base / "127/component3.bin").read_bytes()),
+    ):
+        for gap in re.finditer(b"\xff{4096,}", image):
+            print(name, "FF", hex(gap.start()), hex(gap.end()), len(gap[0]))
+    for name, image in (("component1", code), ("CODE_HI", hi)):
+        blank_blocks(name, image, 0, 0x1F0000, 0x8000)
+        blank_blocks(name, image, 0x1F0000, 0x200000, 0x2000)
+    for name, image in (("component4", resources), ("NOR_P0", nor)):
+        blank_blocks(name, image, 0x20000, 0xF00000, 0x20000)
+    print("main vectors", Counter(struct.unpack_from(">256I", code, 0x30)).most_common(1))
+    assert code[0x53CF5:0x53D05] == nor[-16:]
     vectors = struct.unpack_from(">256I", hi, 0x1FFB00)
     print(
         "vector exceptions",
@@ -144,19 +184,57 @@ def main():
                 for a, b in zip(pixels, pixels[stride:])
             )
             print("RGB565", endian, stride, round(distance / (len(pixels) - stride), 3))
-    table = hi[0x1AA000:0x1AA1A0]
-    assert zlib.crc32(table[:28] + bytes(4) + table[32:]) == number(table[28:32])
-    for offset in (0xDC0000, 0xDCE000):
-        magic, app, version, size, stride, flags, reserved, crc = struct.unpack_from(">8sHH5I", nor, offset)
-        payload = nor[offset + 32 : offset + size]
-        assert magic == b"ID52RES\0" and zlib.crc32(payload) == crc
-        print(app, version, len(payload), stride, hex(crc))
     analyze_flash(files["DATAFLSH"])
     eeprom, reference = files["EEPROM"], (base / "eeprom.bin").read_bytes()
     compare(
         eeprom,
         reference,
-        [0, 0xC936, 0xDD22, 0xE500, 0x10404, 0x11880, 0x300C8, 0x34524, 0x3AF40, 0x3C1B2, len(eeprom)],
+        [
+            0,
+            0xC936,
+            0xDD22,
+            0xDDEE,
+            0xDE00,
+            0xDFA4,
+            0xDFC0,
+            0xE070,
+            0xE208,
+            0xE240,
+            0xE4FC,
+            0xE500,
+            0x10404,
+            0x10C10,
+            0x10C4F,
+            0x11677,
+            0x11817,
+            0x1184B,
+            0x11880,
+            0x300C8,
+            0x34524,
+            0x34844,
+            0x3488C,
+            0x351EC,
+            0x364AC,
+            0x38522,
+            0x3854A,
+            0x385C0,
+            0x3AD98,
+            0x3AF40,
+            0x3C2C8,
+            0x3C32C,
+            0x3E4B3,
+            0x3E4C0,
+            0x3E9A6,
+            0x3EA40,
+            0x3F940,
+            0x3FA00,
+            0x3FA80,
+            0x3FDFC,
+            0x3FE80,
+            0x3FF00,
+            0x3FF20,
+            len(eeprom),
+        ],
     )
     real, stock = map(analyze_eeprom, (eeprom, reference))
     print(

@@ -759,7 +759,7 @@ def build(dat: Path, components: Path | None, catalog_path: Path | None, words: 
             stock["header_versions"], version=target_bank1)
         patched_c1 = bytearray(patched_c1_bytes)
         progress.line(f"  Bank 1 版本号：{base_bank1} -> {target_bank1}"
-                      + ("（显式指定）" if bank1_version is not None else "（自动递增）"))
+                      + ("（显式指定）" if bank1_version is not None else "（自动哈希）"))
     if bank1_changed and target_bank1 == base_bank1:
         progress.line(f"  警告：Bank 1 内容已变更但版本号仍为 {target_bank1}，同版本升级可能跳过写入")
 
@@ -865,7 +865,7 @@ def print_summary(report: dict) -> None:
     print(f"字形字节 : {report['glyphs']['bytes_added']:,} B "
           f"(0x{int(report['glyphs']['alloc_base'], 16):x} 起)")
     if bank1_info := report.get("bank1_version"):
-        mode = "显式指定" if bank1_info["explicit"] else ("自动递增" if bank1_info["after"] != bank1_info["before"] else "未变更")
+        mode = "显式指定" if bank1_info["explicit"] else ("自动哈希" if bank1_info["after"] != bank1_info["before"] else "未变更")
         print(f"Bank 1   : {bank1_info['before']} -> {bank1_info['after']}（{mode}）")
         if bank1_info["changed"] and bank1_info["after"] == bank1_info["before"]:
             print("警告     : Bank 1 内容已变更但版本号未提高，同版本升级时可能跳过写入")
@@ -1022,7 +1022,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--catalog", type=Path, help="使用已有的原厂文案清单")
     parser.add_argument("--words", type=Path, default=Path("wordlists/zh_cn_menu.json"))
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
-    parser.add_argument("--bank1-version", help="显式指定 Bank 1 版本号（ASCII，最多 8 字符；默认在原厂版本上自动递增）")
+    parser.add_argument("--bank1-version", help="显式指定 Bank 1 版本号（ASCII，最多 8 字符；默认按 Bank 1 内容自动哈希，如 3.31.xxx）")
     parser.add_argument("--no-pack", action="store_true", help="只生成组件，不装包")
     parser.add_argument("--verify", action="store_true", help="构建后回读校验")
     parser.add_argument("--no-progress", action="store_true", help="关闭进度输出，保留构建摘要")
