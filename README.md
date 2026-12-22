@@ -52,7 +52,7 @@ uv run --locked id52 runtime firmware.dat build/radio --icf settings.icf
 
 模拟器执行 [RX 主控指令](docs/hardware/rx-cpu.md)，并模拟[中断、定时器、GPIO 和 ADC](docs/hardware/onchip-peripherals.md) 等片内外设。固件通过[按键和板级接口](docs/hardware/external-peripherals.md)读取输入，向 [LCD 控制器](docs/hardware/lcd-controller.md)写入画面，并可读写 EEPROM 和 [SD 卡镜像](docs/hardware/sd-card.md)。
 
-各外设支持的功能与已知限制见[外设覆盖清单](docs/hardware/peripheral-audit.md)。实现细节见[模拟器架构](docs/vm-architecture.md)和[文档索引](docs/README.md)。
+各外设支持的功能与已知限制见[外设覆盖清单](docs/hardware/peripheral-audit.md)。实现细节见[模拟器架构](docs/architecture.md)和[文档索引](docs/README.md)。
 
 ---
 

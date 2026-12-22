@@ -7,9 +7,9 @@ ScifaSpiFlash, DspSerial, S12AdController, SystemController, CalendarClock,
 AudioSink, and full EmuSession tick breakdown (diagnostics on vs off).
 
 Examples:
-    .venv/bin/python tools/profile_hw_peripherals.py --iterations 20000 --sort ns
-    uv run --locked --isolated --python pypy3.11 python tools/profile_hw_peripherals.py --warmup 10000 --iterations 100000 --sort ns
-    .venv/bin/python tools/profile_hw_peripherals.py --filter "MemoryBus|Gpio|Timer" --cprofile
+    .venv/bin/python tools/analysis/profile_hw_peripherals.py --iterations 20000 --sort ns
+    uv run --locked --isolated --python pypy3.11 python tools/analysis/profile_hw_peripherals.py --warmup 10000 --iterations 100000 --sort ns
+    .venv/bin/python tools/analysis/profile_hw_peripherals.py --filter "MemoryBus|Gpio|Timer" --cprofile
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

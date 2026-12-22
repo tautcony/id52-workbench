@@ -292,7 +292,7 @@ def install(
     c.mov_l(R6, R1)
     c.bra_a(p.fn_b593c)
     c.label("hide_mode")
-    c.mov_l(1, R1)
+    c.mov_l(0, R1)
     c.rts()
     # Validation and hardware dispatch must agree on the frequency.
     rx[p.scope_freq : p.scope_freq + 5] = branch(p.scope_freq, FREQ) + b"\x03"

@@ -12,11 +12,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import build as menu  # noqa: E402
 from _id52 import catalog as cat  # noqa: E402
 from _id52 import dat as core  # noqa: E402
 from _id52 import menu_tiles
 from _id52 import preview as proto  # noqa: E402
+
+from tools.apps import zh_cn as menu  # noqa: E402
 
 WORDS = ROOT / "wordlists" / "zh_cn_menu.json"
 STOCK = ROOT / cat.STOCK_DAT
@@ -135,7 +136,7 @@ class MenuCatalogTests(unittest.TestCase):
         self.assertIn("超过25条的部分未能导入", dialogs["0x4b314"])
         self.assertIn("超过50条的部分未能导入", dialogs["0x4bc24"])
         self.assertTrue(dialogs["0x4cc74"].startswith("正在写入固件。此过程"))
-        self.assertEqual(dialogs["0x4cd5c"], "要写入固件吗?")
+        self.assertEqual(dialogs["0x4cd5c"], "要写入固件吗？")
         self.assertIn("电台可能无法正常开机。", dialogs["0x4c9bc"])
         warning_parts = []
         for ptr in (0x41154, 0x4113c, 0x41124):

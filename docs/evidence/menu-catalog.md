@@ -2,7 +2,7 @@
 
 本页记录从 `SET > Display` 单页原型推进到**全量界面文案**的三步实测：清单提取 → 简体中文词表 → 字形注入与原位写回，最后装成供离线验证的汉化 `.dat`。全部数据来自官方 `52E127.dat`（SHA-256 `e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce`）。
 
-[README](../../README.md#固件汉化) 介绍构建和运行步骤，[操作手册](../manual.md#9-离线汉化与验证) 列出构建产物和离线验证方法。DAT 更新路径的独立模拟见 [Bank 1 更新模拟](bank1-update-check.md)。
+[README](../../README.md#固件汉化) 介绍构建和运行步骤，[操作手册](../manual.md#9-离线汉化与验证) 列出构建产物和离线验证方法。DAT 更新路径的独立模拟见 [Bank 1 更新模拟](../archive/bank1-update-check.md)。
 
 ## 1. 三层文案结构
 
@@ -125,7 +125,7 @@ App Hub 插件新增的字符串没有原厂 DAT 偏移，统一放在同一词�
 | Display Language | `0x2e71c` | `0x18fdcc` | English / Chinese | 英语 / 中文 |
 | System Language | `0x2e760` | `0x29d70` | English / Japanese | 英语 / 日语 |
 
-不改语言枚举值、EEPROM 或语音资源。显示语言仍受[系统语言条件](display-items.md)控制。Unproto Address 使用“Unproto地址”。D-PRS 的 Live Object、Killed Object、Live Item、Killed Item 保留英文。
+不改语言枚举值、EEPROM 或语音资源。显示语言仍受[系统语言条件](../archive/display-items.md)控制。Unproto Address 使用“Unproto地址”。D-PRS 的 Live Object、Killed Object、Live Item、Killed Item 保留英文。
 
 两套静噪标签首个指针分别为 `0x3d1a4` 和 `0x4342c`，步长 12 字节。逐项核对标志、原文、长度后纳入清单。两表均显示“全开、自动、等级1–9”，构建同步写入指针后第一个字节的编码长度。解包回读 22 项通过。两表均未识别到独立的英文副本，若两种界面共用同一表，英文界面也会显示中文静噪标签。实际语言切换与控件裁切仍待逐屏验证。
 

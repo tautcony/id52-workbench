@@ -48,8 +48,8 @@ def _load_stock_font3() -> tuple[dict, bytes] | None:
     global _STOCK_FONT3_CACHE
     if _STOCK_FONT3_CACHE is not None:
         return _STOCK_FONT3_CACHE
-    from tools._id52.build import ROOT
     from tools.analysis.paths import FIXTURES
+    from tools.apps.zh_cn import ROOT
 
     c1 = c4 = None
     fixture_dir = FIXTURES / "127"
@@ -244,10 +244,11 @@ def build_menu_sprites(
                 menu_tiles.render_label_rgb565(comp4, font3, zh_label, dark=True, mapping=zh_mapping),
             ])
         else:
-            font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
+            from tools.apps import zh_cn
+
             raw_sprites.extend([
-                image_to_rgb565_be(make_menu_label(False, zh_label, font_path=font_path)),
-                image_to_rgb565_be(make_menu_label(True, zh_label, font_path=font_path)),
+                image_to_rgb565_be(make_menu_label(False, zh_label, font_path=zh_cn.DEFAULT_FONT)),
+                image_to_rgb565_be(make_menu_label(True, zh_label, font_path=zh_cn.DEFAULT_FONT)),
             ])
     header_size = len(raw_sprites) * 4
     offsets: list[int] = []

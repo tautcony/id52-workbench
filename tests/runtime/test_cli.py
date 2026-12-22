@@ -251,7 +251,7 @@ class CommandTests(unittest.TestCase):
         with TemporaryDirectory(prefix="id52-test-") as tmp:
             flash = Path(tmp) / "flash.bin"
             flash.write_bytes(b"flash")
-            with patch("tools._id52.research.glyphs.render_frame", return_value=2) as render:
+            with patch("tools.analysis.research.glyphs.render_frame", return_value=2) as render:
                 status = firmware.main([
                     "text", "render-glyphs", "--backend", "emu", "--spec", "menu.txt",
                     "--ext", str(flash), "--rom", "rom.bin", "--out", "output.bin",

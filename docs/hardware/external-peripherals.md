@@ -141,7 +141,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 
 ### 2.2 SCI1 DSP 串口（`IC18`：`TI TMS320C5517AZCHA20`，`emu/hardware/board/dsp.py` / `dsp_id52.py` / `dsp_id50.py`）
 - `dsp.py` 提供公共基类 `DspDevice`：版本字段解析、SCI1 寄存器与 `RDRF`/`ORER` 中断、以及两机共用的时钟同步物理层——绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`，低有效）、`PORT3.4`（`DSP_REQ`，接收队列非空时拉高）与 `ICU.IR[60]`（`SCI1_RXI`）。复位时队列预置 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`）并拉高 `PORT3.4`；仅当 `CS#` 拉低且主控写 `TDR` 时按字节同步交换，队列排空后拉低 `PORT3.4`。
-- `DspSerial` 用于 ID-52：复用 `DspDevice` 的启动帧同步传输，在运行期处理 DV 状态、呼号和慢速数据。见[音频与 DSP 固件验证](hardware-roadmap.md#probe-audio)。
+- `DspSerial` 用于 ID-52：复用 `DspDevice` 的启动帧同步传输，在运行期处理 DV 状态、呼号和慢速数据。见[音频与 DSP 固件验证](roadmap.md#probe-audio)。
 - `DspProtocol` 用于 ID-50：复用同一时钟同步传输层，在启动帧传输完成后将 `PORTJ.5`（DSP 就绪）和 `PORTJ.3`（语音帧发送就绪，`0xFFEB7A54` 轮询）同时拉高，不再由 `tick()` 异步推送 `RDR` 字节。
 - ID-50 更新 DAT 只提供 `0x00000..0x2FFFF` 的 DSP 应用镜像；主控还会校验 SPI Flash `0x3FFEE` 的 DSP 引导版本字段 `0.10-000`。`id52 runtime` 创建目录时通过模型声明的 `seed_dsp_flash` 钩子写入该出厂字段；已有目录应重新生成。
 - ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。`CS#` 拉低时主控写入 `TDR` 的字节进入请求解析器，请求/响应长度按 `0xFFEC473E` 的长度表实现：

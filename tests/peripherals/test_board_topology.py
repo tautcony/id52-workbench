@@ -189,8 +189,12 @@ class BoardTopologyTests(unittest.TestCase):
         self.assertEqual(s.mem.read_u16(0x0008000C), 0)
         self.assertFalse(s.system.dpsby)
 
+        # Unlock PRCR.PRC1 before writing DPSBYCR and SBYCR.
+        s.mem.write_u16(0x000803FE, 0xA502)
+
         # DPSBYCR.DPSBY alone (SBYCR.SSBY == 0) must not enter deep standby.
         s.mem.write_u8(0x0008C280, 0xC0)
+        self.assertEqual(s.mem.read_u8(0x0008C280), 0xC0)
         self.assertFalse(s.system.dpsby)
 
         # Both SBYCR.SSBY and DPSBYCR.DPSBY must be set to enter deep standby.
@@ -201,6 +205,7 @@ class BoardTopologyTests(unittest.TestCase):
         # Snapshot preserves sbycr and legacy snapshots without sbycr still load.
         snap = s.save_snapshot()
         s.mem.write_u16(0x0008000C, 0x0000)
+        self.assertEqual(s.mem.read_u16(0x0008000C), 0x0000)
         s.load_snapshot(snap)
         self.assertEqual(s.system.sbycr, 0x8000)
 

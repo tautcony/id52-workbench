@@ -7,8 +7,8 @@ from pathlib import Path
 
 from emu.utils.icf import load_eeprom_file
 from tools._id52 import dat, pack, preview
-from tools._id52.research import pcode
 from tools.analysis.paths import DEFAULT_EEPROM, FIXTURES
+from tools.analysis.research import pcode
 
 
 def prepare_display() -> None:

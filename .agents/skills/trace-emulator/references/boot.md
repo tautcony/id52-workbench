@@ -18,4 +18,4 @@ rg -n '_advance_ticks|pending_interrupt|deliver_to|trigger_interrupt' emu/runtim
 
 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_vector144 --start 1`
 
-固定 1.27 和指定 ICF，tick 3000 注入 VOL +1，到 5500 采样。先核对观测安装时刻，再单独改变冻结或修正项。以正常调度复现最终结果。详见 [启动记录](../../../../docs/hardware/hardware-boot.md)。
+固定 1.27 和指定 ICF，tick 3000 注入 VOL +1，到 5500 采样。先核对观测安装时刻，再单独改变冻结或修正项。以正常调度复现最终结果。详见 [启动记录](../../../../docs/hardware/boot.md)。

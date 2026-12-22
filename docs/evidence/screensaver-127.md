@@ -1,6 +1,6 @@
 # ID-52E 1.27 Screen Saver 模拟器实验
 
-修改目标仅限原厂 `52E127.dat`。另需原厂 `52PLUSE113.dat` 作为只读素材源。构建器核对 DAT 和 component1 的 SHA-256，重打包后解码比较四个组件。component2 至 component4 复用原压缩块。实验未验证实机升级、恢复出厂设置、长时间收发或其他机型。PLUS 的分析见[静态证据](plus-screensaver-memoryscope.md)。
+修改目标仅限原厂 `52E127.dat`。另需原厂 `52PLUSE113.dat` 作为只读素材源。构建器核对 DAT 和 component1 的 SHA-256，重打包后解码比较四个组件。component2 至 component4 复用原压缩块。实验未验证实机升级、恢复出厂设置、长时间收发或其他机型。PLUS 的分析见[静态证据](id52plus-screensaver-scope.md)。
 
 ## 复现
 

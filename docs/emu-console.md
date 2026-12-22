@@ -22,7 +22,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 
 浏览器麦克风需 HTTPS 或本机安全上下文。在音频面板点击“启用麦克风”并授权，浏览器以 8 kHz 单声道发送至当前模拟器。延迟过高时会跳过输入块。离开面板、断开连接、复位或恢复快照会停止采集。停止后队列内的 PCM 仍可随快照保存，按需点击“清空队列”。
 
-暂停时可以注入数据，固件处理需要推进仿真时间。普通 PTT 不保证固件启用 DMA，详见[1.27 固件验证](hardware/hardware-roadmap.md#probe-audio)。
+暂停时可以注入数据，固件处理需要推进仿真时间。普通 PTT 不保证固件启用 DMA，详见[1.27 固件验证](hardware/roadmap.md#probe-audio)。
 
 ## 时间与输入
 

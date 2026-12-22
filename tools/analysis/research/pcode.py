@@ -12,7 +12,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .. import dat, preview
+from tools._id52 import dat, preview
 
 ROOT = Path(__file__).resolve().parents[3]
 GHIDRA_SCRIPTS = ROOT / "tools/analysis"

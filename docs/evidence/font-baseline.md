@@ -142,7 +142,7 @@
 
 | 字体 | 证据状态 | 说明 |
 |---|---|---|
-| **Font 0** | **已证实** | `SET` 图标前缀列表（普通/当前项，见 [菜单文本调用链](menu-text-callchain.md)）、`TIME SET` 标题与 `Date/Time` 行（像素 IoU = `1.000000`，见 [设置行坐标](display-coordinates.md)） |
+| **Font 0** | **已证实** | `SET` 图标前缀列表（普通/当前项，见 [菜单文本调用链](menu-text-callchain.md)）、`TIME SET` 标题与 `Date/Time` 行（像素 IoU = `1.000000`，见 [设置行坐标](../archive/display-coordinates.md)） |
 | **Font 3 / 4** | **手册记录，待逐页证实** | `docs/manual.md` 记录为菜单正文小/中字号，具体页面的运行时调用点尚未逐个反汇编核实 |
 | **Font 1 / 2 / 5 / 6 / 7 / 8** | **未定位调用点** | 仅根据字符集可合理推测 Font 1/5 为数字时钟或数值、Font 8 为罗盘方位 `E/N/S/W`、Font 6/7 为大字号显示；未从反汇编中确认具体调用界面 |
 

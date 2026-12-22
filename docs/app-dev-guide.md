@@ -121,7 +121,7 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 
 ### 3.3 构建期硬隔离：集中分配器 + 三重静态校验
 
-所有应用通过统一声明（`AppSpec`）交给总构建器 `tools/analysis/build_bundle.py`，由构建器自动分配地址，**禁止手工硬编码相邻应用的绝对偏移**：
+所有应用通过统一声明（`AppSpec`）交给总构建器 `tools/apps/app_hub.py`，由构建器自动分配地址，**禁止手工硬编码相邻应用的绝对偏移**：
 1. **区间重叠断言**：记录每一块 `(region, start, end, owner)`，任何两块区间交叉立即终止构建。
 2. **原厂空洞断言**：写入前校验目标区间全为 `0xFF`（防止误踩原厂代码/数据或汉化字库）。
 3. **机器码反汇编门禁**：自动调用 `build/toolchain/rx-build/binutils/objdump` 检查整个注入代码池，要求 `0` 条 `*unknown*` 指令。
@@ -219,8 +219,8 @@ python3 tools/id52.py bundle --list
 python3 tools/id52.py bundle --all --out build/probes/127/bundle/id52-bundle.dat
 
 # 按需添加或跳过模块（自动补齐或级联跳过依赖）
-python3 tools/id52.py bundle --with zh_cn,game_2048,app_info --out /tmp/custom.dat
-python3 tools/id52.py bundle --skip screensaver --out /tmp/zh-info-only.dat
+uv run --locked id52 bundle --with zh_cn,game_2048,app_info --out build/scratch/custom.dat
+uv run --locked id52 bundle --skip screensaver --out build/scratch/zh-info-only.dat
 
 # 盘点与校验任意 .dat 中的所有模块、地址、NOR CRC32 与剩余空间
 python3 tools/id52.py bundle --inspect build/probes/127/bundle/id52-bundle.dat
@@ -230,7 +230,7 @@ PYTHONPATH=. python3 tools/analysis/probe_bundle.py
 ```
 
 **日常增/删/改操作方式**：
-- **新增应用**：编写独立模块 `tools/analysis/app_xxx.py`（实现 `build_app(ctx)`，不依赖其他应用地址）→ 在 `bundle.json` 中追加一行新 `app_id` → 运行构建器自动重新排布地址、校验反汇编、跑通模拟器回归测试并签名输出新 `.dat`。
+- **新增应用**：在 `tools/apps/app_xxx/` 编写独立包（不依赖其他应用地址）→ 在 `tools/apps/app_hub.py` 注册 → 运行构建器自动重新排布地址、校验反汇编、跑通模拟器回归测试并输出新 `.dat`。
 - **升级单个应用**：只改该应用的代码或图片资源（递增 `app_ver`，若 EEPROM 结构有变则递增 `schema_ver`）→ 重新运行构建器，其他应用代码与逻辑零改动。
 - **卸载单个应用**：在 `bundle.json` 中设 `"enabled": false` → 重建后该应用占用的 Code / NOR / RAM 自动回收，**不留空洞碎片**；该 `app_id` 在注册表中标记为 retired，永不复用，避免误读旧 EEPROM 数据。
 
@@ -252,7 +252,7 @@ PYTHONPATH=. python3 tools/analysis/probe_bundle.py
 
 ## 6. 新增一个原生应用的标准实施路径（6 步法）
 
-参考实现：`tools/apps/game_2048.py`（补丁构建）与 `tools/analysis/probe_2048.py`（端到端模拟器验证）。
+参考实现：`tools/apps/game_2048/`（补丁构建）与 `tools/analysis/probe_2048.py`（端到端模拟器验证）。
 
 ### Step 1：分配空间并做空闲区断言
 在应用清单/脚本顶部显式声明代码段、NOR 资源段、常驻 RAM 大小与 EEPROM 槽位；注入前**必须断言目标区域全为 `0xFF`**，并由构建器统一推进 `0x51FF0` 堆起点。
@@ -271,7 +271,7 @@ out[j], out[j + 1] = v >> 8, v & 0xFF
 
 ### Step 3：接入入口（主菜单第二页 / `APPS` 抽屉 / `SET -> Display`）
 - **主菜单第二页**：在 `0x01FD38` 增量追加 `(1, 30)` 占位，更新 `0xFFE7898F`（总数）、`0xFFE9F741`（`RIGHT` 上限）、`0xFFE9F74F`（`LEFT` 回绕目标），并在 `0xFFE789FB`（图标 ID）与 `0xFFF2E162`（图标渲染）分发。
-- **系统设置项**：参考 `tools/apps/screensaver.py` 挂入 `SET -> Display`。
+- **系统设置项**：参考 `tools/apps/screensaver/` 挂入 `SET -> Display`。
 
 ### Step 4：编写 RX71M 代码与反汇编门禁
 - **≤ 3 KiB 轻量逻辑**：可用 Python `RxCode` 汇编器直接生成，零外部构建依赖。

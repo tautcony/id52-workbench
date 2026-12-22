@@ -1099,9 +1099,10 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     labels = ctx.app_labels.get("game_2048")
     extra_sidebar: list[bytes] | None = None
     if labels:
+        from tools.apps import zh_cn
+
         translated = {k.decode("ascii"): firmware_text.decode_text(v, ctx.zh_mapping) for k, v in labels.items()}
-        font_path = hub.zh_build.ROOT / "assets/fonts/NotoSansSC-Regular.otf"
-        extra_sidebar = [image_to_rgb565_be(im) for im in localized_sidebar(translated, font_path)]
+        extra_sidebar = [image_to_rgb565_be(im) for im in localized_sidebar(translated, zh_cn.DEFAULT_FONT)]
     sprites = build_sprites(extra_sidebar=extra_sidebar)
     nor_blob = hub.pack_nor_resource(
         app_id,

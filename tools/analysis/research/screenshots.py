@@ -11,9 +11,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
-from .. import dat as core
-from .. import preview as proto
-from ..display import stock_scroll
+from tools._id52 import dat as core
+from tools._id52 import preview as proto
+from tools._id52.display import stock_scroll
 
 BASE = core.COMPONENT1_BASE
 SCREENSHOT = ROOT / "build/inventory/basic-ui-001.png"
@@ -205,7 +205,7 @@ def verify_time_set_source(c1: bytes, reference: dict) -> dict:
 
 def _renderer():
     try:
-        from ..display.stock_menu import render_stock_menu
+        from tools._id52.display.stock_menu import render_stock_menu
     except ImportError as exc:
         raise RuntimeError("内置菜单渲染模块 with render_stock_menu is required") from exc
     return render_stock_menu

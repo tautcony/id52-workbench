@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 import sys
 
 sys.path.insert(0, str(ROOT / "tools"))
-from _id52.research import screenshots as checker  # noqa: E402
+from analysis.research import screenshots as checker  # noqa: E402
 
 SCREENSHOT = FIXTURES / "inventory/basic-ui-001.png"
 MULTIPAGE = FIXTURES / "inventory/ui-002.png"

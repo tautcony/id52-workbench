@@ -1,6 +1,6 @@
 """ID-52E (v1.27) Multi-App Hub: unified Flash/NOR/RAM allocator, metadata headers & DAT bundler.
 
-Implements the four-tier storage architecture documented in docs/homebrew-app-dev-guide.md and
+Implements the four-tier storage architecture documented in docs/app-dev-guide.md and
 integrates all firmware mods under one optional-module installer & resource manager:
   - zh_cn       (app_id=0): Simplified Chinese UI + font glyphs (comp1 Data Pool + comp4 0xD3808C+)
   - screensaver (app_id=1): PLUS Screen Saver (comp1 0x190000..0x197FFF + comp4 NOR logos)
@@ -44,7 +44,6 @@ from pathlib import Path
 from struct import pack, pack_into, unpack_from
 from typing import Any
 
-from tools._id52 import build as zh_build
 from tools._id52 import dat
 from tools._id52 import update as update_tool
 from tools.analysis.paths import PROBES
@@ -577,67 +576,14 @@ def ensure_screen_tables_relocated(ctx: BundleContext) -> None:
 
 
 # =============================================================================
-# Built-in Module Installers & Optional-Selection Resolver
+# Module Registry & Optional-Selection Resolver
 # =============================================================================
-def install_zh_cn(ctx: BundleContext, *, words_path: Path | None = None) -> None:
-    """Install Simplified Chinese localization via App Hub (Data Pool + guarded comp4 font)."""
-    if ctx.dat_sha256 != STOCK_52E127_SHA256:
-        raise ValueError(
-            f"zh_cn translation wordlist currently targets unmodified ID-52E 1.27 (52E127.dat); "
-            f"skip zh_cn when building against {ctx.dat_path} (SHA-256={ctx.dat_sha256[:12]}...)."
-        )
-    if ctx.descriptors:
-        raise ValueError("zh_cn must be installed first (before Screen Saver clones settings table)")
-    words = words_path or (zh_build.ROOT / "wordlists/zh_cn_menu.json")
-    c1_start = _align_up(ctx.data_cursor, 16)
-    info = zh_build.patch_in_memory(
-        ctx.comp1,
-        ctx.comp4,
-        dat_path=ctx.dat_path,
-        dat_sha256=ctx.dat_sha256,
-        words_path=words,
-        c1_alloc_start=c1_start,
-        c1_alloc_end=DATA_POOL_END,
-    )
-    c1_end = _align_up(info["comp1_end"], 16)
-    ctx.reserve_comp1(c1_start, c1_end, "zh_cn", require_empty=False)
-    ctx.data_cursor = c1_end
-    ctx.zh_mapping = info["zh_mapping"]
-    ctx.app_labels = info["app_labels"]
-
-    font_start, font_end = info["comp4_font_start"], info["comp4_font_end"]
-    if font_end > NOR_POOL_START:
-        raise ValueError(
-            f"zh_cn font region [{font_start:#x}..{font_end:#x}) overflows into NOR_POOL_START ({NOR_POOL_START:#x})"
-        )
-    ctx.reserve_comp4(font_start, font_end, "zh_cn")
-
-    app_id = ctx.alloc_app_id()
-    ctx.register_app(
-        AppDescriptor(
-            app_id=app_id,
-            flags=FLAG_SYSTEM_LAYER | FLAG_RAW_NOR_RANGE,
-            app_ver=0x00010000,
-            slug="zh_cn",
-            code_start=BASE + c1_start,
-            code_size=info["comp1_end"] - c1_start,
-            nor_res_addr=NOR_BASE + font_start,
-            nor_res_size=font_end - font_start,
-        )
-    )
-    print(
-        f"zh_cn (App Hub): comp1 relocated strings={info['comp1_end'] - c1_start} B @ {BASE + c1_start:#010x}, "
-        f"comp4 font={info['comp4_font_bytes']:,} B @ {NOR_BASE + font_start:#010x}..{NOR_BASE + font_end:#010x} "
-        f"({info['hanzi_count']} hanzi, {info['written']} strings, {info['tiles_redrawn']} tiles)"
-    )
-
-
 def get_module_registry() -> dict[str, ModuleSpec]:
     """Return all registered optional modules keyed by slug."""
-    from tools.apps import app_info, game_2048, memory_scope, screensaver, sd_loader
+    from tools.apps import app_info, game_2048, memory_scope, screensaver, sd_loader, zh_cn
 
     specs = [
-        ModuleSpec("zh_cn", 0, 0, (), "简体中文界面", install_zh_cn, tag="系统"),
+        ModuleSpec("zh_cn", zh_cn.APP_ID, 0, (), "简体中文界面", zh_cn.install_bundle, tag="系统"),
         ModuleSpec(
             "app_info",
             4,

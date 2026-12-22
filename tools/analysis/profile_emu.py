@@ -170,7 +170,7 @@ def benchmark_batches():
     from emu.core.cpu import RxCpu
     from emu.core.memory import MemoryBus
     from emu.hardware.board.lcd import LcdController
-    from tools.profile_cpu_insns import word_swap
+    from tools.analysis.profile_cpu_insns import word_swap
 
     cases = (
         ("display_blit", "5f435f7247232414ef526c137612800262144be24b32d02f2ee8", 3840),

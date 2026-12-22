@@ -121,7 +121,7 @@ MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
 | **DspDevice / DspSerial / DspProtocol** | [dsp.py](../emu/hardware/board/dsp.py)、[dsp_id52.py](../emu/hardware/board/dsp_id52.py)、[dsp_id50.py](../emu/hardware/board/dsp_id50.py) | `SCI1` (`0x0008A020..`) + `PORT2.5` (`CS#`) / `PORT3.4` (`REQ`) / `PORTJ.5` (`READY`) + `ICU.IR[60]` | `DspDevice` 提供公共 SCI1 寄存器、版本解析与生命周期抽象；`DspSerial` 服务 ID-52，返回 23 字节启动信息帧并处理运行期 DV 帧；`DspProtocol` 服务 ID-50，解析 `[长度][命令][载荷][0xFF]` 请求帧并按已知长度返回响应帧，`tick()` 推进响应队列，启动帧完成后驱动 `PORTJ.5` 就绪信号（见[外部外设](hardware/external-peripherals.md)）。 |
 | **KeypadMatrix** | [keypad.py](../emu/hardware/board/keypad.py) | `PORTC` (`PODR`), `PORTJ.3`, `PORT3.1/5` | 监听 `PORTC.5` 上升沿移入 `IC37/IC38`（`SN74HC595BRWN`）16-bit 行选掩码、`PORTJ.3` 上升沿锁存，计算当前行被按下的 `S1..S11` 按键列掩码并实时写入 `SubCpuDevice` 状态帧偏移 50；`S15 [PTT]` 经 Sub-CPU 状态帧偏移 51 的 bit0 低有效传递，`S13 [PWR]`/`S14 [SQL]` 直接驱动 `PORT3.1`/`PORT3.5`。 |
 | **S12AdController** | [adc.py](../emu/hardware/onchip/adc.py) | `S12AD0` (`0x89000..`) / `S12AD1` (`0x89100..`) | 写入 `ADCSR.ADST` 启动转换后立即清零标志并输出 12-bit 通道读数（默认满量程/稳定电源值）。 |
-| **AudioSink** | [audio.py](../emu/hardware/board/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | [接收路径](hardware/hardware-roadmap.md#probe-audio)由 IC25 和 DMAC5 提供麦克风采集。输出混合 DSP 语音、SSI 和提示音。**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
+| **AudioSink** | [audio.py](../emu/hardware/board/audio.py) | `SSI` (`0x8A500..`), `DMAC0`/`DMAC4` (`0x82000..`), `DAC` (`0x88040..`) | [接收路径](hardware/roadmap.md#probe-audio)由 IC25 和 DMAC5 提供麦克风采集。输出混合 DSP 语音、SSI 和提示音。**语音**由 `AudioSink.tick()` 按 8 kHz 从 `DMAC4` 环形缓冲抽取 16-bit PCM；**提示音**绑定 `CMT1` 比较事件经 `ICU` 优先转交 `DMAC0 → DAC`（连续重复传输期间发声，切为单次排空后由 CPU ISR 停表），按定时器频率合成方波提示音。 |
 
 ### 5. 会话、配置与推流辅助
 
@@ -158,7 +158,7 @@ MemoryBus (Code Flash 0xFFC00000.., Data Flash, 并行 NOR 0x05000000.., RAM)
 
 - **硬件与外设分析结论（`docs/hardware/`）**：
   - [RX 主控 CPU 与内存总线](hardware/rx-cpu.md)（`RxCpu` 执行模型、快路径与 `MemoryBus` 地址映射/诊断）
-  - [原生冷启动与外设接线](hardware/hardware-boot.md)（含早启动代码 Flash 空白检查、双接收链路与全版本验收）
+  - [原生冷启动与外设接线](hardware/boot.md)（含早启动代码 Flash 空白检查、双接收链路与全版本验收）
   - [片内基础外设与中断源](hardware/onchip-peripherals.md)（`SYSTEM`、`ICU`、定时器配置与五版本向量表）
   - [并行 LCD 控制器（ST7796S）](hardware/lcd-controller.md)
   - [Sub-CPU 协处理器与同步串行总线](hardware/subcpu.md)

@@ -15,8 +15,8 @@ from emu.core.storage import Mounts
 from emu.runtime.images import DeviceImages
 from emu.runtime.session import EmuSession
 from tests.support.firmware_cache import load_firmware_components, load_zh_patched_ext
-from tools._id52.research.glyphs import render_glyphs
 from tools.analysis.paths import FIXTURES
+from tools.analysis.research.glyphs import render_glyphs
 
 
 def _word_swap(insn_bytes: bytes) -> bytes:

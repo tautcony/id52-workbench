@@ -85,7 +85,7 @@ PC、步数及片内 RAM SHA-256。
 
 ```sh
 for py in 3.12 pypy3.11; do
-  uv run --locked --isolated --python "$py" python tools/profile_cpu_insns.py --filter 0x03_NOP --warmup 30000 --iterations 300000
+  uv run --locked --isolated --python "$py" python tools/analysis/profile_cpu_insns.py --filter 0x03_NOP --warmup 30000 --iterations 300000
   uv run --locked --isolated --python "$py" python -m tools.analysis.profile_emu --benchmark
 done
 ```

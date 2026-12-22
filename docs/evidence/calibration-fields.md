@@ -1,6 +1,6 @@
 # ID-52 1.27 校准字段逐项对照
 
-由 `uv run --locked python -m tools.analysis.calibration_fields` 生成。输入对应[实机转储分析](real-hardware-dump-analysis.md)中的 EEPROM 与 1.27 原厂 component1。调整项和组号从零开始。
+由 `uv run --locked python -m tools.analysis.calibration_fields` 生成。输入对应[实机转储分析](real-dump.md)中的 EEPROM 与 1.27 原厂 component1。调整项和组号从零开始。
 
 单元格依次给出 EEPROM 逻辑地址（十六进制）和数值（十进制）。箭头从 ROM 默认值指向实机，单值表示相同。频率按大端 32 位 Hz 读取，其余均为原始字节。共享地址在各项重复显示，合计只计一次。BP 项的主、副值分别控制前级 BPF1（`DA1`/`DA3`）与级间 BPF2（`DA2`/`DA4`）；`ID7`/`IP7`/`PO7` 副值为校准时供电电压采样，附加采样为 `TXI-V` 功放供电电流（约 `19.34 mA/LSB`）。
 

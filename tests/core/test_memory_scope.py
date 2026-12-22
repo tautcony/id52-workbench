@@ -10,7 +10,7 @@ from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
 from tools._id52 import text as firmware_text
 from tools.analysis.paths import FIXTURES
-from tools.apps import app_hub
+from tools.apps import app_hub, zh_cn
 from tools.apps import memory_scope as ms
 
 
@@ -88,7 +88,7 @@ class MemoryScopeTests(unittest.TestCase):
         root = FIXTURES / "127"
         image = bytearray((root / "component1.bin").read_bytes())
         ctx = app_hub.BundleContext(image, bytearray((root / "component4.bin").read_bytes()))
-        app_hub.install_zh_cn(ctx)
+        zh_cn.install_bundle(ctx)
         ms.install_bundle(ctx)
         quick = ms.FREQ + 0xE00
         self.assertEqual(image[quick:quick + 13], b"Memory Scope\0")
@@ -106,7 +106,7 @@ class MemoryScopeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             path = Path(directory) / "custom.json"
             path.write_text(json.dumps(words, ensure_ascii=False), encoding="utf-8")
-            app_hub.install_zh_cn(ctx, words_path=path)
+            zh_cn.install_bundle(ctx, words_path=path)
         ms.install_bundle(ctx)
         quick = ms.FREQ + 0xE00 + 13
         assert ctx.zh_mapping is not None

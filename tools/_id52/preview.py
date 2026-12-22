@@ -761,7 +761,7 @@ def cmd_splice(args) -> int:
 
 def run_preview(*, verify: bool = False, show: bool = True) -> int:
     """生成三语对照图，仅在 verify 模式执行完整验证。"""
-    from .research.screenshots import SCREENSHOT
+    from tools.analysis.research.screenshots import SCREENSHOT
 
     root = Path(__file__).resolve().parents[2]
     output = root / "build/zh"

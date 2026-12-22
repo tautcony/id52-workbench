@@ -3,8 +3,9 @@
 import argparse
 import sys
 
-from . import build, catalog, dat, icf, pack, preview, runtime, rxdis, unpack, update
-from .research import pcode, screenshots
+from tools.analysis.research import pcode, screenshots
+
+from . import catalog, dat, icf, pack, preview, runtime, rxdis, unpack, update
 
 
 def _bundle_main(argv: list[str] | None = None) -> int:
@@ -17,11 +18,16 @@ def _sd_app_main(argv: list[str] | None = None) -> int:
     return sd_app_tui.main(argv)
 
 
+def _build_main(argv: list[str] | None = None) -> int:
+    from tools.apps import zh_cn
+    return zh_cn.main(argv)
+
+
 COMMAND_GROUPS = {
     "主流程": {
         "bundle": (_bundle_main, "按需组合安装汉化、SD 动态加载器、屏保、频谱、2048 与应用状态页"),
         "sd-app": (_sd_app_main, "交互式制作、校验与打包 microSD 动态应用（.APP / ABI v1）"),
-        "build": (build.main, "构建全量中文固件"),
+        "build": (_build_main, "构建全量中文固件"),
         "runtime": (runtime.main, "从 DAT、ICF 或 EEPROM BIN 创建模拟器运行目录"),
         "unpack": (unpack.main, "提取 ID-50/52 裸组件，ID-52 另生成 ELF"),
         "catalog": (catalog.main, "从原厂 DAT 提取文案和固件地址"),

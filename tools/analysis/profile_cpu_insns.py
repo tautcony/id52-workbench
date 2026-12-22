@@ -6,10 +6,10 @@ with valid RAM operands so every opcode and sub-decoder branch in ``emu/core/cpu
 can be verified and profiled individually under both CPython and PyPy.
 
 Examples:
-    .venv/bin/python tools/profile_cpu_insns.py --list
-    .venv/bin/python tools/profile_cpu_insns.py --filter "0xED|0xEF|0xFD" --iterations 50000
-    .venv/bin/python tools/profile_cpu_insns.py --filter "0xEC" --cprofile
-    uv run --locked --isolated --python pypy3.11 python tools/profile_cpu_insns.py --warmup 20000 --iterations 200000
+    .venv/bin/python tools/analysis/profile_cpu_insns.py --list
+    .venv/bin/python tools/analysis/profile_cpu_insns.py --filter "0xED|0xEF|0xFD" --iterations 50000
+    .venv/bin/python tools/analysis/profile_cpu_insns.py --filter "0xEC" --cprofile
+    uv run --locked --isolated --python pypy3.11 python tools/analysis/profile_cpu_insns.py --warmup 20000 --iterations 200000
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 

@@ -128,8 +128,8 @@ def _load_stock_font3() -> tuple[dict, bytes] | None:
     if _STOCK_FONT3_CACHE is not None:
         return _STOCK_FONT3_CACHE
     from tools._id52 import dat
-    from tools._id52.build import ROOT
     from tools.analysis.paths import FIXTURES
+    from tools.apps.zh_cn import ROOT
 
     c1 = c4 = None
     fixture_dir = FIXTURES / "127"

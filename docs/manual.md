@@ -1,7 +1,7 @@
 # ID-52A/E 固件汉化与虚拟机 · 可复现操作手册
 
 对象：ICOM **ID-52E** 官方固件 `52E127.dat`（v1.27）。
-本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](vm-architecture.md)。现有修改包仅供离线回读，不用于实机安装。
+本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](architecture.md)。汉化版已验证实机刷写，但不保证在所有设备上正常运作。
 
 在仓库根目录用 `uv run --locked id52` 运行工具。静态分析使用 `id52 unpack` 生成的组件目录（如 `build/127/`）。需要保存固件升级、EEPROM 或开机图修改时，另建[运行目录](hardware/storage.md)：
 
@@ -35,10 +35,11 @@ SHA-256 : e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
 ```
 id-52-firmware/
 ├── 52E127.dat              # 官方固件（勿改动）
-├── tools/
-│   ├── id52.py             # 构建、预览、拆包、装包和诊断入口
-│   ├── _id52/              # Python 实现
-│   └── analysis/           # 静态分析辅助脚本（可选，用于取数核对）
+├── tools/                  # 目录分工见 tools/README.md
+│   ├── id52.py             # CLI 入口
+│   ├── _id52/              # CLI 子命令实现与固件格式库（含 build.py 兼容层）
+│   ├── apps/               # App Hub 与模块化应用/补丁包（含 zh_cn/）
+│   └── analysis/           # 调查、探测、性能分析与研究辅助脚本
 ├── build/
 │   ├── 127/                # 解包产物
 │   │   ├── component1.elf          # 主控 RX，含载入地址/入口点，分析环境可直接打开
@@ -60,7 +61,7 @@ id-52-firmware/
 ├── emu/                    # Python RX 固件虚拟机（CLI: id52-emu）
 └── docs/
     ├── manual.md           # 本文件
-    ├── vm-architecture.md  # 虚拟机启动流程与硬件抽象
+    ├── architecture.md  # 虚拟机启动流程与硬件抽象
     ├── hardware/           # 硬件与外设分析结论
     └── evidence/           # 逆向分析与校验审计证据
 ```
@@ -289,7 +290,7 @@ bin-only 路径与 elf 路径产出完全相同 ✅
 
 ## 5. 封装验证的边界
 
-装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。当前离线验证包保留 Bank 1 的 `3.31` 标记，同版本设备会跳过新字形（详见[Bank 1 更新模拟](evidence/bank1-update-check.md)）。修改包尚未在实机验证安装或恢复，不能据回读结果推断可刷。
+装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。若修改包保留 Bank 1 的 `3.31` 标记，同版本设备会跳过新字形（早期静态模拟见[Bank 1 更新模拟](archive/bank1-update-check.md)）。
 
 ## 6. 字库结构（汉化的地基）
 
@@ -532,7 +533,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 
 构建进度写入标准错误，摘要写入标准输出。终端按字形数量和组件压缩字节数刷新进度条，重定向时按约 25% 的间隔记录。加 `--no-progress` 可关闭进度，保留摘要及错误信息。
 
-汉化包在原固件文件名的扩展名前加 `-ZH`，例如 `firmware.dat` 生成 `firmwareZH.DAT`。构建产物默认输出至 `build/zh/`：
+汉化包在原固件文件名的扩展名前加 `-zh`，例如 `firmware.dat` 生成 `firmware-zh.dat`。构建产物默认输出至 `build/zh/`：
 
 | 产物路径 | 说明 |
 |---|---|
@@ -547,7 +548,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/zh/sim/line_fw.png
 | `menu/wordlist.md` | 逐条对照固件地址、日文原文、中文译文与写回状态 |
 | `menu/build.json` / `menu/verify.json` | 槽位写回明细、跳过原因及回读测宽校验报告 |
 | `menu/glyphs.json` | 全部重绘汉字的码位与点阵记录（`mapping`、`records`），其中沿用原码位的汉字列于 `redrawn_native` |
-|| `menu/firmwareZH.DAT` | 离线回读验证用 DAT 固件包（保留原厂 Bank 1 版本 `3.31`） |
+| `menu/firmware-zh.dat` | 汉化构建生成的 DAT 固件包 |
 
 ### 9.1 全量包的 Display 首屏预览
 
@@ -579,7 +580,7 @@ uv run --locked id52 text render-lines
 
 模拟器输出大端帧 `build/p1_render/emu_text.bin`，Ghidra 输出小端参考帧 `build/p1_render/text.bin`。参考帧存在时，重新运行 `emu` 后端会自动转换字节序并比对结果。
 
-相关坐标与更新限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](evidence/display-coordinates.md) 与 [Bank 1 更新模拟](evidence/bank1-update-check.md)。
+相关坐标与更新限制见 [菜单文字调用链](evidence/menu-text-callchain.md)、[设置行坐标](archive/display-coordinates.md) 与 [Bank 1 更新模拟](archive/bank1-update-check.md)。
 
 ## 附录 A：命令帮助
 

@@ -33,7 +33,7 @@
 | 顶部空白 8 KiB 块 | `0xFFFF0000..0xFFFFBFFF`（48 KiB） | 五版全 `0xFF`，适合作为锁定保护的 Recovery Bootloader 区 |
 | 独立侧键与绿灯 | `PORT3.PIDR`（`0x8C043`）bit5=`SQL`、bit1=`POWER`；`PORTF.PODR`（`0x8C02F`）bit5=绿灯 | 直连主控 GPIO，不依赖 Sub-CPU 或 LCD，复位后微秒级可读/可控 |
 | 片内看门狗 | `WDT`（`0x00088020`）/ `IWDT`（`0x00088030`） | 原厂未使用，可用于 Trial Boot 自动回滚 |
-| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | 普通读取有 35,981 B 非 FF，擦除后读值未定义，见[实机分析](../evidence/real-hardware-dump-analysis.md)。未判空前禁止盲写 |
+| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | 普通读取有 35,981 B 非 FF，擦除后读值未定义，见[实机分析](../evidence/real-dump.md)。未判空前禁止盲写 |
 | 外挂并行 NOR 第 1 页 | `IC27 IS29GL256`，`PG4=1` 映射 `0x05000000..0x05FFFFFF`（16 MiB） | 实机 Dump 全 `0xFF`，写入黄金备份前仍需 `PG4` 切换与小块读-写-回读验证 |
 
 ## 4. 三档实施方案对比
@@ -97,7 +97,7 @@ PYTHONPATH=. python3 -m tools.apps.app_hub --base 52E127.dat --out build/id52-sd
 
 ## 6. 分阶段推进路线
 
-- **Phase 0（已完成转储）**：已通过 `sd_dump` 在实机导出全部 8 项非易失存储至 `Dump/`（见 [real-hardware-dump-analysis.md](../evidence/real-hardware-dump-analysis.md)）。
+- **Phase 0（已完成转储）**：已通过 `sd_dump` 在实机导出全部 8 项非易失存储至 `Dump/`（见 [real-dump.md](../evidence/real-dump.md)）。
 - **Phase 1**：完成下节所列未知项的实机/静态核查，然后在模拟器补充 `WDT`/`IWDT` 与修正后的 Bootloader 保护边界（`0xFFFFF4F8` `BLTU` + `0xFFFFF529` `#0x3E8000`）测试。
 - **Phase 2**：验证 `component1` + `component4` Bank 1 联动回滚流程，完成一次性 Bootloader 实机安装与故障注入回滚测试。
 
@@ -109,7 +109,7 @@ PYTHONPATH=. python3 -m tools.apps.app_hub --base 52E127.dat --out build/id52-sd
 | --- | --- | --- | --- |
 | 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | `storage_dump` 置位 `PG4=1` 后**无总线同步/延时屏障**即直接 `SMOVF` 读取 `0x05000000`；`storage.md` 记录原厂启动前 6000 ticks 内 `PG4` 始终为低 | **待实机**：在 `PG4=1` 后加屏障，读 `IS29GL256` 器件 ID 或做单扇区擦-写-回读，区分“物理为空”与“未切页” |
 | 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | 原厂 `fn_spi_read`（`0xFFE8F452`）逻辑完整：先轮询 `0xFFE8F2AE` 状态位（最多 6 次），再拉低 `PORT1.PODR.bit6`（`CS#` @ `0x8C021`）经 `SCIFA10`（`0xD0044`）发标准 `0x03` 读命令 | **待实机**：发送 `JEDEC ID`（`0x9F`）区分“芯片为空/未贴装”与 `CS#`/引脚复用/轮询超时 |
-| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-hardware-dump-analysis.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 仍需实机逐块 Blank Check，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
+| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-dump.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 仍需实机逐块 Blank Check，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
 | 4 | `OPT_MEM.BIN`（64 B）出厂配置与锁 | **已查明**：`0x00120040`（`SPCC`）=`1e ff ff ff`（大端首字节 `0x1E`，`RDPR`/`WRPR`/`SEPR`/`IDE` 全清零启用保护）；`0x00120050..0x0012005F`（`OSIS` 16 B 认证 ID）已脱敏（见本地 `Dump/OPT_MEM.BIN` 偏移 `0x10..0x1F`）；`MDE`（`0x00120064`）=`0xFFFFFFF8`（Big Endian）；`OFS0`/`OFS1`=`0xFFFFFFFF`（IWDT/WDT/LVD0/HOCO 默认关闭） | **待实机**：确认 E2 / E2 Lite + RFP V3 使用 `OSIS` 通过认证后，`SPCC=0x1EFFFFFF` 对 Code Flash 擦写的实际放行行为与字节序（见第 8 节） |
 | 5 | `CODE_HI.BIN` `0x1FD800..0x1FDB49`（818 B Thumb-2 片段） | **已查明与原厂 `52E127.dat` 完全一致**；字面量池含 STM32 外设/SRAM 地址：`0x40022004`（`FLASH_KEYR`）、`0x40013000/0x40013008`（`SPI1`）、`0x200002FD`/`0x20000889`/`0x2000D1F6`（SRAM） | **基本闭环**：系原厂自带的 ARM 副控（`IC2` STM32L051R8）RAM 编程/辅助片段，**保护区必须保留 `0xFFFFC000..0xFFFFDFFF` 不动** |
 | 6 | 复位早期侧键与 `WDT`/`IWDT` | 原厂 `0xFFE00000..0xFFFEDFFF` 对 `WDT`（`0x88020`）与 `IWDT`（`0x88030`）无 3 字节直接引用；`PORT3.PIDR`/`PORTF.PODR`/`PORTG.PODR` 无 3 字节直接引用（原厂经基址+偏移访问） | **待实机**：验证 `0xFFFFE2E9` 处读 `PORT3.PIDR.bit5`（`SQL`）的上拉/消抖时间、`PF5` 闪烁及软件启用 `WDT` 后的超时复位 |
