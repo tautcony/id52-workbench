@@ -6,6 +6,9 @@ from collections.abc import Callable
 
 from emu.core.memory import MemoryBus
 
+_PRC0 = 0x01  # Clock generation circuit registers
+_PRC1 = 0x02  # Operating mode, low-power consumption, and software reset registers
+
 
 class SystemController:
     """Models RX64M/RX71M SYSTEM/CLOCK registers on the MMIO bus."""
@@ -125,12 +128,19 @@ class SystemController:
             | (int((self.ilococr & 1) == 0) << 4)
         )
 
+    def _prc_setter(self, bit: int, attr: str, mask: int) -> Callable[[int], None]:
+        def _set(val: int) -> None:
+            if self.prcr & bit:
+                setattr(self, attr, val & mask)
+
+        return _set
+
     def _write_syscr0(self, val: int) -> None:
-        if ((val >> 8) & 0xFF) == 0x5A:
+        if (self.prcr & _PRC1) and ((val >> 8) & 0xFF) == 0x5A:
             self.syscr0 = val & 0x0003
 
     def _write_swrr(self, val: int) -> None:
-        if (val & 0xFFFF) == 0xA501:
+        if (self.prcr & _PRC1) and (val & 0xFFFF) == 0xA501:
             self.software_resets += 1
             if self._on_software_reset is not None:
                 self._on_software_reset()
@@ -145,62 +155,62 @@ class SystemController:
             0x00080006, 2, lambda: self.syscr0, self._write_syscr0, name="SYSTEM.SYSCR0"
         )
         mem.bind_register(
-            0x00080008, 2, lambda: self.syscr1, lambda v: setattr(self, "syscr1", v & 0xFFFF), name="SYSTEM.SYSCR1"
+            0x00080008, 2, lambda: self.syscr1, self._prc_setter(_PRC1, "syscr1", 0xFFFF), name="SYSTEM.SYSCR1"
         )
         mem.bind_register(
-            0x0008000C, 2, lambda: self.sbycr, lambda v: setattr(self, "sbycr", v & 0xFFFF), name="SYSTEM.SBYCR"
-        )
-
-        mem.bind_register(
-            0x00080010, 4, lambda: self.mstpcra, lambda v: setattr(self, "mstpcra", v & 0xFFFFFFFF), name="SYSTEM.MSTPCRA"
-        )
-        mem.bind_register(
-            0x00080014, 4, lambda: self.mstpcrb, lambda v: setattr(self, "mstpcrb", v & 0xFFFFFFFF), name="SYSTEM.MSTPCRB"
-        )
-        mem.bind_register(
-            0x00080018, 4, lambda: self.mstpcrc, lambda v: setattr(self, "mstpcrc", v & 0xFFFFFFFF), name="SYSTEM.MSTPCRC"
-        )
-        mem.bind_register(
-            0x0008001C, 4, lambda: self.mstpcrd, lambda v: setattr(self, "mstpcrd", v & 0xFFFFFFFF), name="SYSTEM.MSTPCRD"
+            0x0008000C, 2, lambda: self.sbycr, self._prc_setter(_PRC1, "sbycr", 0xFFFF), name="SYSTEM.SBYCR"
         )
 
         mem.bind_register(
-            0x00080020, 4, lambda: self.sckcr, lambda v: setattr(self, "sckcr", v & 0xFFFFFFFF), name="SYSTEM.SCKCR"
+            0x00080010, 4, lambda: self.mstpcra, self._prc_setter(_PRC1, "mstpcra", 0xFFFFFFFF), name="SYSTEM.MSTPCRA"
         )
         mem.bind_register(
-            0x00080024, 2, lambda: self.sckcr2, lambda v: setattr(self, "sckcr2", v & 0xFFFF), name="SYSTEM.SCKCR2"
+            0x00080014, 4, lambda: self.mstpcrb, self._prc_setter(_PRC1, "mstpcrb", 0xFFFFFFFF), name="SYSTEM.MSTPCRB"
         )
         mem.bind_register(
-            0x00080026, 2, lambda: self.sckcr3, lambda v: setattr(self, "sckcr3", v & 0xFFFF), name="SYSTEM.SCKCR3"
+            0x00080018, 4, lambda: self.mstpcrc, self._prc_setter(_PRC1, "mstpcrc", 0xFFFFFFFF), name="SYSTEM.MSTPCRC"
         )
         mem.bind_register(
-            0x00080028, 2, lambda: self.pllcr, lambda v: setattr(self, "pllcr", v & 0xFFFF), name="SYSTEM.PLLCR"
-        )
-        mem.bind_register(
-            0x0008002A, 1, lambda: self.pllcr2, lambda v: setattr(self, "pllcr2", v & 0xFF), name="SYSTEM.PLLCR2"
+            0x0008001C, 4, lambda: self.mstpcrd, self._prc_setter(_PRC1, "mstpcrd", 0xFFFFFFFF), name="SYSTEM.MSTPCRD"
         )
 
         mem.bind_register(
-            0x00080032, 1, lambda: self.mosccr, lambda v: setattr(self, "mosccr", v & 0xFF), name="SYSTEM.MOSCCR"
+            0x00080020, 4, lambda: self.sckcr, self._prc_setter(_PRC0, "sckcr", 0xFFFFFFFF), name="SYSTEM.SCKCR"
         )
         mem.bind_register(
-            0x00080033, 1, lambda: self.sosccr, lambda v: setattr(self, "sosccr", v & 0xFF), name="SYSTEM.SOSCCR"
+            0x00080024, 2, lambda: self.sckcr2, self._prc_setter(_PRC0, "sckcr2", 0xFFFF), name="SYSTEM.SCKCR2"
         )
         mem.bind_register(
-            0x00080034, 1, lambda: self.lococr, lambda v: setattr(self, "lococr", v & 0xFF), name="SYSTEM.LOCOCR"
+            0x00080026, 2, lambda: self.sckcr3, self._prc_setter(_PRC0, "sckcr3", 0xFFFF), name="SYSTEM.SCKCR3"
         )
         mem.bind_register(
-            0x00080035, 1, lambda: self.ilococr, lambda v: setattr(self, "ilococr", v & 0xFF), name="SYSTEM.ILOCOCR"
+            0x00080028, 2, lambda: self.pllcr, self._prc_setter(_PRC0, "pllcr", 0xFFFF), name="SYSTEM.PLLCR"
         )
         mem.bind_register(
-            0x00080036, 1, lambda: self.hococr, lambda v: setattr(self, "hococr", v & 0xFF), name="SYSTEM.HOCOCR"
+            0x0008002A, 1, lambda: self.pllcr2, self._prc_setter(_PRC0, "pllcr2", 0xFF), name="SYSTEM.PLLCR2"
+        )
+
+        mem.bind_register(
+            0x00080032, 1, lambda: self.mosccr, self._prc_setter(_PRC0, "mosccr", 0xFF), name="SYSTEM.MOSCCR"
+        )
+        mem.bind_register(
+            0x00080033, 1, lambda: self.sosccr, self._prc_setter(_PRC0, "sosccr", 0xFF), name="SYSTEM.SOSCCR"
+        )
+        mem.bind_register(
+            0x00080034, 1, lambda: self.lococr, self._prc_setter(_PRC0, "lococr", 0xFF), name="SYSTEM.LOCOCR"
+        )
+        mem.bind_register(
+            0x00080035, 1, lambda: self.ilococr, self._prc_setter(_PRC0, "ilococr", 0xFF), name="SYSTEM.ILOCOCR"
+        )
+        mem.bind_register(
+            0x00080036, 1, lambda: self.hococr, self._prc_setter(_PRC0, "hococr", 0xFF), name="SYSTEM.HOCOCR"
         )
         mem.bind_register(
             0x0008003C, 1, self._read_oscovfsr, None, write_mask=0, name="SYSTEM.OSCOVFSR"
         )
 
         mem.bind_register(
-            0x000800A2, 1, lambda: self.moscwtcr, lambda v: setattr(self, "moscwtcr", v & 0xFF), name="SYSTEM.MOSCWTCR"
+            0x000800A2, 1, lambda: self.moscwtcr, self._prc_setter(_PRC0, "moscwtcr", 0xFF), name="SYSTEM.MOSCWTCR"
         )
         mem.bind_register(
             0x000800B0, 1, lambda: self.rstsr2, lambda v: setattr(self, "rstsr2", v & 0xFF), name="SYSTEM.RSTSR2"
@@ -229,7 +239,7 @@ class SystemController:
     def _install_deep_standby(self, mem: MemoryBus) -> None:
         """Bind 0x0008C280..0x0008C295: deep software standby and low-power SYSTEM registers."""
         mem.bind_register(
-            0x0008C280, 1, lambda: self.dpsbycr, lambda v: setattr(self, "dpsbycr", v & 0xFF), name="SYSTEM.DPSBYCR"
+            0x0008C280, 1, lambda: self.dpsbycr, self._prc_setter(_PRC1, "dpsbycr", 0xFF), name="SYSTEM.DPSBYCR"
         )
         mem.bind_register(0x0008C281, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C281")
         for idx in range(4):
@@ -238,7 +248,7 @@ class SystemController:
                 base,
                 1,
                 (lambda i=idx: self.dpsier[i]),
-                (lambda v, i=idx: self.dpsier.__setitem__(i, v & 0xFF)),
+                (lambda v, i=idx: self.dpsier.__setitem__(i, v & 0xFF) if (self.prcr & _PRC1) else None),
                 name=f"SYSTEM.DPSIER{idx}",
             )
         for idx in range(4):
@@ -248,7 +258,7 @@ class SystemController:
                 base,
                 1,
                 (lambda i=idx: self.dpsifr[i]),
-                (lambda v, i=idx: self.dpsifr.__setitem__(i, self.dpsifr[i] & (v & 0xFF))),
+                (lambda v, i=idx: self.dpsifr.__setitem__(i, self.dpsifr[i] & (v & 0xFF)) if (self.prcr & _PRC1) else None),
                 name=f"SYSTEM.DPSIFR{idx}",
             )
         for idx in range(4):
@@ -257,7 +267,7 @@ class SystemController:
                 base,
                 1,
                 (lambda i=idx: self.dpsiegr[i]),
-                (lambda v, i=idx: self.dpsiegr.__setitem__(i, v & 0xFF)),
+                (lambda v, i=idx: self.dpsiegr.__setitem__(i, v & 0xFF) if (self.prcr & _PRC1) else None),
                 name=f"SYSTEM.DPSIEGR{idx}",
             )
         mem.bind_register(0x0008C28E, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C28E")
@@ -278,11 +288,11 @@ class SystemController:
         )
         mem.bind_register(0x0008C292, 1, lambda: 0, None, write_mask=0, name="SYSTEM.RESERVED_C292")
         mem.bind_register(
-            0x0008C293, 1, lambda: self.mofcr, lambda v: setattr(self, "mofcr", v & 0xFF), name="SYSTEM.MOFCR"
+            0x0008C293, 1, lambda: self.mofcr, self._prc_setter(_PRC0, "mofcr", 0xFF), name="SYSTEM.MOFCR"
         )
         mem.bind_register(
-            0x0008C294, 1, lambda: self.hocopcr, lambda v: setattr(self, "hocopcr", v & 0xFF), name="SYSTEM.HOCOPCR"
+            0x0008C294, 1, lambda: self.hocopcr, self._prc_setter(_PRC0, "hocopcr", 0xFF), name="SYSTEM.HOCOPCR"
         )
         mem.bind_register(
-            0x0008C295, 1, lambda: self.volsr, lambda v: setattr(self, "volsr", v & 0xFF), name="SYSTEM.VOLSR"
+            0x0008C295, 1, lambda: self.volsr, self._prc_setter(_PRC1, "volsr", 0xFF), name="SYSTEM.VOLSR"
         )

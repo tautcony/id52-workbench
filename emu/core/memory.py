@@ -751,8 +751,13 @@ class MemoryBus:
             if region is not None and region.read is not None:
                 return region.read(addr, 1) & 0xFF
             return 0
-        if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr, 1)
+        if self.faci:
+            if faci.REG <= addr < faci.REG + 256:
+                return self.faci.read(addr, 1)
+            if faci.FCU_ROM <= addr < faci.FCU_ROM + faci.FCU_SIZE:
+                return self.faci.read_fcu_rom(addr, 1)
+            if faci.FCU_RAM <= addr < faci.FCU_RAM + faci.FCU_SIZE:
+                return self.faci.read_fcu_ram(addr, 1)
         self.unmapped_accesses.append(("r8", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read8 at 0x{addr:08X}")
@@ -776,8 +781,13 @@ class MemoryBus:
                 if region.read is not None:
                     return region.read(addr, 2) & 0xFFFF
             return 0
-        if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr, 2)
+        if self.faci:
+            if faci.REG <= addr < faci.REG + 256:
+                return self.faci.read(addr, 2)
+            if faci.FCU_ROM <= addr and addr + 2 <= faci.FCU_ROM + faci.FCU_SIZE:
+                return self.faci.read_fcu_rom(addr, 2)
+            if faci.FCU_RAM <= addr and addr + 2 <= faci.FCU_RAM + faci.FCU_SIZE:
+                return self.faci.read_fcu_ram(addr, 2)
         self.unmapped_accesses.append(("r16", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read16 at 0x{addr:08X}")
@@ -811,8 +821,13 @@ class MemoryBus:
                 if region.read is not None:
                     return region.read(addr, 4) & 0xFFFFFFFF
             return 0
-        if self.faci and faci.REG <= addr < faci.REG + 256:
-            return self.faci.read(addr, 4)
+        if self.faci:
+            if faci.REG <= addr < faci.REG + 256:
+                return self.faci.read(addr, 4)
+            if faci.FCU_ROM <= addr and addr + 4 <= faci.FCU_ROM + faci.FCU_SIZE:
+                return self.faci.read_fcu_rom(addr, 4)
+            if faci.FCU_RAM <= addr and addr + 4 <= faci.FCU_RAM + faci.FCU_SIZE:
+                return self.faci.read_fcu_ram(addr, 4)
         self.unmapped_accesses.append(("r32", addr, 0))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped read32 at 0x{addr:08X}")
@@ -836,9 +851,13 @@ class MemoryBus:
             if region is not None and region.write is not None:
                 region.write(addr, 1, val)
             return
-        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
-            self.faci.write(addr, 1, val)
-            return
+        if self.faci:
+            if addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256:
+                self.faci.write(addr, 1, val)
+                return
+            if faci.FCU_RAM <= addr < faci.FCU_RAM + faci.FCU_SIZE:
+                self.faci.write_fcu_ram(addr, 1, val)
+                return
         self.unmapped_accesses.append(("w8", addr, val))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped write8 0x{val:02X} at 0x{addr:08X}")
@@ -871,9 +890,13 @@ class MemoryBus:
         if self.nor is not None and self.EXT_FLASH_BASE <= addr < self.ext_flash_end:
             self.nor.write(addr - self.EXT_FLASH_BASE + self.nor_page * nor.END, val)
             return
-        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
-            self.faci.write(addr, 2, val)
-            return
+        if self.faci:
+            if addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256:
+                self.faci.write(addr, 2, val)
+                return
+            if faci.FCU_RAM <= addr and addr + 2 <= faci.FCU_RAM + faci.FCU_SIZE:
+                self.faci.write_fcu_ram(addr, 2, val)
+                return
         self.unmapped_accesses.append(("w16", addr, val))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped write16 0x{val:04X} at 0x{addr:08X}")
@@ -907,9 +930,13 @@ class MemoryBus:
                 if region.write is not None:
                     region.write(addr, 4, val)
             return
-        if self.faci and (addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256):
-            self.faci.write(addr, 4, val)
-            return
+        if self.faci:
+            if addr == faci.COMMAND or faci.REG <= addr < faci.REG + 256:
+                self.faci.write(addr, 4, val)
+                return
+            if faci.FCU_RAM <= addr and addr + 4 <= faci.FCU_RAM + faci.FCU_SIZE:
+                self.faci.write_fcu_ram(addr, 4, val)
+                return
         self.unmapped_accesses.append(("w32", addr, val))
         if self.strict:
             raise MemoryErrorTrap(f"Unmapped write32 0x{val:08X} at 0x{addr:08X}")

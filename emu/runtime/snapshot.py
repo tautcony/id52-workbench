@@ -267,8 +267,12 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
         "writeback": sorted(session.mounts.outputs),
         "chip_reads": {key: chip.reads for key, chip in session.chips.items()},
         "chips": {key: chip.written for key, chip in session.chips.items()},
-        "faci": {key: getattr(session.mem.faci, key) for key in
-                 ("mode", "protect", "start", "end", "pending", "blank", "error")},
+        "faci": {
+            **{key: getattr(session.mem.faci, key) for key in
+               ("mode", "protect", "start", "end", "pending", "blank", "error",
+                "fprotr", "fcurame", "fcpsr", "freg_e0", "fpckar", "fastat", "fcu_loaded")},
+            "fcu_ram": _bytes_to_hex(session.mem.faci.fcu_ram),
+        },
         "spiflash": {
             "page": spiflash.page.hex(),
             "page_index": spiflash.page_index,
@@ -581,8 +585,22 @@ def apply_snapshot(
             chip.written = int(written)
             chip.reads = int(manifest.get("chip_reads", {}).get(key, 0))
         session.mem.refresh_code(0x200000, 0x200000)
+        faci_d = manifest["faci"]
         for key in ("mode", "protect", "start", "end", "pending", "blank", "error"):
-            setattr(session.mem.faci, key, manifest["faci"][key])
+            setattr(session.mem.faci, key, faci_d[key])
+        for key, default in (
+            ("fprotr", 0), ("fcurame", 0), ("fcpsr", 0),
+            ("freg_e0", 0), ("fpckar", 0), ("fastat", 0), ("fcu_loaded", False),
+        ):
+            setattr(session.mem.faci, key, faci_d.get(key, default))
+        if "fcu_ram" in faci_d:
+            _copy_into_bytearray(
+                session.mem.faci.fcu_ram,
+                _hex_to_bytes(faci_d["fcu_ram"], expected_len=len(session.mem.faci.fcu_ram), name="faci.fcu_ram"),
+                "faci.fcu_ram",
+            )
+        else:
+            session.mem.faci.fcu_ram[:] = bytes(len(session.mem.faci.fcu_ram))
     if session.mem.nor is not None:
         state = manifest.get("nor")
         data = session.ext_flash[nor.START:nor.END] if state is None else bytes.fromhex(state["data"])

@@ -446,11 +446,12 @@ class SystemControllerTests(unittest.TestCase):
         sysctrl = SystemController(on_software_reset=lambda: resets.append(1))
         sysctrl.install(mem)
 
-        # SYSCR0: wrong key ignored, 0x5A03 updates low 2 bits.
-        mem.write_u16(0x00080006, 0x0003)
-        self.assertEqual(mem.read_u16(0x00080006), 0x0001)
+        # SYSCR0 and SWRR are blocked while PRCR.PRC1 is 0, even with valid keys.
         mem.write_u16(0x00080006, 0x5A03)
-        self.assertEqual(mem.read_u16(0x00080006), 0x0003)
+        self.assertEqual(mem.read_u16(0x00080006), 0x0001)
+        mem.write_u16(0x000800C2, 0xA501)
+        self.assertEqual(sysctrl.software_resets, 0)
+        self.assertEqual(resets, [])
 
         # PRCR: wrong key ignored, 0xA50B updates low 4 bits.
         mem.write_u16(0x000803FE, 0x000B)
@@ -458,7 +459,13 @@ class SystemControllerTests(unittest.TestCase):
         mem.write_u16(0x000803FE, 0xA50B)
         self.assertEqual(mem.read_u16(0x000803FE), 0x000B)
 
-        # SWRR: wrong key ignored, 0xA501 increments software_resets and fires callback.
+        # SYSCR0: wrong key ignored, 0x5A03 updates low 2 bits once PRC1=1.
+        mem.write_u16(0x00080006, 0x0003)
+        self.assertEqual(mem.read_u16(0x00080006), 0x0001)
+        mem.write_u16(0x00080006, 0x5A03)
+        self.assertEqual(mem.read_u16(0x00080006), 0x0003)
+
+        # SWRR: wrong key ignored, 0xA501 increments software_resets and fires callback once PRC1=1.
         mem.write_u16(0x000800C2, 0xA500)
         self.assertEqual(sysctrl.software_resets, 0)
         self.assertEqual(resets, [])
@@ -466,10 +473,49 @@ class SystemControllerTests(unittest.TestCase):
         self.assertEqual(sysctrl.software_resets, 1)
         self.assertEqual(resets, [1])
 
+    def test_prcr_write_protection(self) -> None:
+        mem = MemoryBus(b"\x00" * 0x100, b"")
+        sysctrl = SystemController()
+        sysctrl.install(mem)
+
+        # PRC0=0 blocks clock registers; PRC1=0 blocks MSTPCRA/SBYCR/DPSBYCR.
+        mem.write_u32(0x00080020, 0x20C32233)  # SCKCR
+        mem.write_u8(0x00080032, 0x00)         # MOSCCR
+        mem.write_u32(0x00080010, 0x12345678)  # MSTPCRA
+        mem.write_u8(0x0008C280, 0xC0)         # DPSBYCR
+        self.assertEqual(mem.read_u32(0x00080020), 0x00000000)
+        self.assertEqual(mem.read_u8(0x00080032), 0x01)
+        self.assertEqual(mem.read_u32(0x00080010), 0xFFFFFFFF)
+        self.assertEqual(mem.read_u8(0x0008C280), 0x00)
+
+        # Unlock PRC0 only: clock writes succeed, PRC1 registers stay locked.
+        mem.write_u16(0x000803FE, 0xA501)
+        mem.write_u32(0x00080020, 0x20C32233)
+        mem.write_u32(0x00080010, 0x12345678)
+        self.assertEqual(mem.read_u32(0x00080020), 0x20C32233)
+        self.assertEqual(mem.read_u32(0x00080010), 0xFFFFFFFF)
+
+        # Unlock PRC1 only: MSTPCRA/DPSBYCR succeed, SCKCR stays locked.
+        mem.write_u16(0x000803FE, 0xA502)
+        mem.write_u32(0x00080020, 0x11111111)
+        mem.write_u32(0x00080010, 0x12345678)
+        mem.write_u8(0x0008C280, 0xC0)
+        self.assertEqual(mem.read_u32(0x00080020), 0x20C32233)
+        self.assertEqual(mem.read_u32(0x00080010), 0x12345678)
+        self.assertEqual(mem.read_u8(0x0008C280), 0xC0)
+
+        # Re-lock PRCR: subsequent writes are ignored.
+        mem.write_u16(0x000803FE, 0xA500)
+        mem.write_u8(0x0008C280, 0x00)
+        self.assertEqual(mem.read_u8(0x0008C280), 0xC0)
+
     def test_oscovfsr_tracks_mosccr_and_pllcr2(self) -> None:
         mem = MemoryBus(b"\x00" * 0x100, b"")
         sysctrl = SystemController()
         sysctrl.install(mem)
+
+        # Unlock PRC0 so MOSCCR and PLLCR2 writes take effect.
+        mem.write_u16(0x000803FE, 0xA501)
 
         # Initially MOSCCR=1 (stopped) and PLLCR2=1 (stopped) -> bits 0 and 2 are 0.
         self.assertEqual(mem.read_u8(0x0008003C) & 0x05, 0x00)
