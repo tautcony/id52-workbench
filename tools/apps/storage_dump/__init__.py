@@ -85,7 +85,7 @@ from tools.apps.sd_loader.format import (
 )
 
 APP_TITLE = "SD_DUMP"
-APP_VER = 0x00010100  # v1.1.0
+APP_VER = 0x00010200  # v1.2.0
 
 # 8 KiB copy chunk buffer inside .bss (32 chunks/tick = 256 KiB per UI refresh)
 CHUNK_SIZE = 0x2000
@@ -227,7 +227,7 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
         path_vas.append(add_cstr(f"path_{i}", f"C:\\ID-52\\Dump\\{tgt.filename}"))
         add_cstr(f"label_{i}", f"[{i + 1:02d}] {tgt.filename}")
 
-    add_cstr("title", "ID-52 STORAGE DUMP v1.1")
+    add_cstr("title", "ID-52 STORAGE DUMP v1.2")
     add_cstr("dest", "DIR: SD:/ID-52/Dump")
     add_cstr("mode_nvm", f"MODE: NVM ({NVM_TARGET_COUNT} FILES, {TOTAL_NVM_BYTES // 1024} KB)")
     add_cstr("mode_all", f"MODE: NVM+RAM ({len(DUMP_TARGETS)} FILES, {TOTAL_DUMP_BYTES // 1024} KB)")
@@ -1259,16 +1259,28 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(ind(R14), R1)
     c.mov_l(R11, R3)
     c.mov_l(S_OUT, R4)
+    c.mov_l(0, R14)
+    c.mov_l(R14, ind(R4))
     call_api(API_FN_FS_WRITE)
     c.mov_l(S_OP_RC, R14)
     c.mov_l(R1, ind(R14))
     c.cmp(0, R1)
+    c.bne("st_wr_failed")
+    c.mov_l(S_OUT, R14)
+    c.mov_l(ind(R14), R1)
+    c.cmp(R11, R1)
     c.beq("st_wr_ok")
+    # A successful return with fewer bytes is still an incomplete dump.
+    c.mov_l(0xFFFFFFFF, R1)
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(R1, ind(R14))
+    c.label("st_wr_failed")
     c.mov_l(ERR_WRITE, R7)
     c.label("st_close_err")
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSE)
+    c.label("st_err_cleanup")
     c.mov_l(S_FD_OPEN, R14)
     c.mov_b(0, ind(R14))
     c.mov_l(S_SPI, R14)
@@ -1307,6 +1319,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSE)
+    c.cmp(0, R1)
+    c.beq("st_close_ok")
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(ERR_WRITE, R7)
+    c.bra("st_err_cleanup", wide=True)
+    c.label("st_close_ok")
     c.mov_l(S_FD_OPEN, R14)
     c.mov_b(0, ind(R14))
     c.mov_l(S_SPI, R14)

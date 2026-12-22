@@ -41,7 +41,7 @@ ICU 现在优先将匹配请求交给已启用的 DMA 通道。重复传输时 D
 在仓库根目录运行以下命令。测试从 `build/tests/fixtures/` 分版本加载组件 1、3、4，使用空白 EEPROM 和固定时钟，检查出厂初始化后的 440.000 MHz 区域。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -p 'test_hardware_boot.py'
+uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -t . -p 'test_hardware_boot.py'
 ```
 
 历史实验使用当时的 EEPROM 副本。五版在 7000 ticks 采样时，去掉顶部 24 行后的 RGB565 SHA-256 前缀均为 `e4d44dc54bbb`，DIAL +2 并再推进至 7550 ticks 后为 `0068e707b3c4`。两次分别显示 146.010 和 146.020 MHz。五版的 SWRR 计数及注册 Hook 数均为零。旧版菜单传输可能跨越多个采样点。诊断中应区分已实现的 ICU.IR[138]（`0x8708A`）等待与未实现 MMIO 轮询。

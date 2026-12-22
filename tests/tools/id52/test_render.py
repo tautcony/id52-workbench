@@ -1,16 +1,13 @@
 import ast
 import json
-import sys
 import unittest
 from pathlib import Path
 
 from tools.analysis.paths import FIXTURES
 
-ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
-from _id52 import dat as core
-from _id52 import preview as zh
-from analysis.research import pcode as p1_render
+from tools._id52 import dat as core
+from tools._id52 import preview as zh
+from tools.analysis.research import pcode as p1_render
 
 
 class P1RenderInputTests(unittest.TestCase):

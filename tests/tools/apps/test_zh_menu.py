@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import csv
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import catalog as cat  # noqa: E402
-from _id52 import dat as core  # noqa: E402
-from _id52 import menu_tiles
-from _id52 import preview as proto  # noqa: E402
+from tools._id52 import catalog as cat
+from tools._id52 import dat as core
+from tools._id52 import menu_tiles
+from tools._id52 import preview as proto
 
-from tools.apps import zh_cn as menu  # noqa: E402
+from tools.apps import zh_cn as menu
 
 WORDS = ROOT / "wordlists" / "zh_cn_menu.json"
 STOCK = ROOT / cat.STOCK_DAT
@@ -339,7 +337,7 @@ class MenuCatalogTests(unittest.TestCase):
             menu_tiles.render_badges(self.nor, self.catalog, {"440": "超宽" * 8}, font)
 
     def test_full_bitmap_review(self):
-        from _id52 import bitmaps
+        from tools._id52 import bitmaps
         from PIL import Image
 
         patched = menu_tiles.render_badges(self.nor, self.catalog, {"410": "目标"},

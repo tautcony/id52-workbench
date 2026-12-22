@@ -129,8 +129,8 @@
 | `0x3C` | `API_FN_BLIT_STRIP` | Loader 提供：`blit_strip(R1=y)` |
 | `0x40` | `API_FN_REQUEST_TICK` | Loader 提供：`request_tick()`（仅在 `ST_RUNNING` 生效，每帧幂等，退出自动清零） |
 | `0x44` | `API_FN_FS_OPEN` | 托管 `fs_open(R1=path, R2=mode, R3=&fd, R4=attr) -> R1=rc`（满 4 槽返回 `FS_ERR_HANDLE_FULL`） |
-| `0x48` | `API_FN_FS_READ` | 托管 `fs_read(R1=fd, R2=buf, R3=len, R4=&out) -> R1=rc` |
-| `0x4C` | `API_FN_FS_WRITE` | 托管 `fs_write(R1=fd, R2=buf, R3=len, R4=&out) -> R1=rc` |
+| `0x48` | `API_FN_FS_READ` | 托管 `fs_read(R1=fd, R2=buf, R3=len, R4=&out) -> R1=rc`，`out` 为实际读取字节数 |
+| `0x4C` | `API_FN_FS_WRITE` | 托管 `fs_write(R1=fd, R2=buf, R3=len, R4=&out) -> R1=rc`，`out` 为实际写入字节数，`rc=0` 时仍须检查是否等于 `len` |
 | `0x50` | `API_FN_FS_LSEEK` | 托管 `fs_lseek(R1=fd, R2=off, R3=whence, R4=&pos) -> R1=rc` |
 | `0x54` | `API_FN_FS_CLOSE` | 托管 `fs_close(R1=fd) -> R1=rc`（未知或重复关闭返回 `FS_ERR_BAD_HANDLE`） |
 | `0x58` | `API_FN_FS_MKDIR` | 托管 `fs_mkdir(R1=path, R2=attr) -> R1=rc` |
@@ -139,12 +139,16 @@
 | `0x64` | `API_FN_FS_READDIR` | 托管 `fs_readdir(R1=dir_fd, R2=&dirent) -> R1=rc`（结束返回 `GRP_FS_EOF = 0xFFFFB97E`） |
 | `0x68` | `API_FN_FS_CLOSEDIR` | 托管 `fs_closedir(R1=dir_fd) -> R1=rc`（未知或重复关闭返回 `FS_ERR_BAD_HANDLE`） |
 | `0x6C` | `API_FN_FS_UNLINK` | 托管 `fs_unlink(R1=path) -> R1=rc` |
-| `0x70` | `API_FN_EEPROM_READ` | 原生 `eeprom_read(R1=addr, R2=dst, R3=len)`（需 `CAP_EEPROM`） |
+| `0x70` | `API_FN_EEPROM_READ` | 原生 `eeprom_read(R1=addr, R2=dst, R3=len) -> R1=状态字节`，零表示成功，非零表示底层错误（需 `CAP_EEPROM`） |
 | `0x74` | `API_FN_SPI_INIT` | 原生外置 SPI Flash（SCIFA10）初始化（需 `CAP_SPI_FLASH`） |
 | `0x78` | `API_FN_SPI_RESET` | 原生外置 SPI Flash 复位（需 `CAP_SPI_FLASH`） |
-| `0x7C` | `API_FN_SPI_READ` | 原生外置 SPI Flash 读取 `spi_read(R1=off, R2=len, R3=dst)`（需 `CAP_SPI_FLASH`） |
+| `0x7C` | `API_FN_SPI_READ` | 原生外置 SPI Flash 读取 `spi_read(R1=off, R2=len, R3=dst) -> R1=忙轮询超时标志`，0 表示未超时，1 表示超时（需 `CAP_SPI_FLASH`） |
 | `0x80` | `API_FN_SPI_PIN_A` | 原生 SPI 片选/引脚控制 A（需 `CAP_SPI_FLASH`） |
 | `0x84` | `API_FN_SPI_PIN_B` | 原生 SPI 片选/引脚控制 B（需 `CAP_SPI_FLASH`） |
+
+1.27 原厂同步写入函数 `0xFFF353C8` 在等待成功后，于 `0xFFF353E3` 比较请求和实际写入长度。Loader 直接调用提交和等待函数，应用需自行做这项检查。
+
+五版原厂 SPI 读取在忙状态轮询计数超过 5 时设置返回值 1，随后仍执行读取流程。调用方应检查返回值，超时后不可将目标缓冲区视为有效数据。该计数仅约束忙状态轮询，底层 SPI 收发等待没有由此获得超时保证。EEPROM 读取返回低层状态字节，长度为零时直接返回 0。上述约定适用于 1.22、1.23、1.25、1.26、1.27 的原生入口。
 
 **能力位掩码（`required_caps`）**：
 

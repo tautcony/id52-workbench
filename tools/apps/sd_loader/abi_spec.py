@@ -153,10 +153,10 @@ HOST_API_SPEC: tuple[ApiEntry, ...] = (
     ApiEntry("API_FN_FS_CLOSEDIR", 0x68, "fn", CAP_FS_READ, "(R1=dir_fd)->R1=rc", "on_enter/on_render/on_exit", True, "Loader unregisters dir_fd"),
     ApiEntry("API_FN_FS_UNLINK", 0x6C, "fn", CAP_FS_WRITE, "(R1=path,R2=flags)->R1=rc", "on_enter/on_render/on_exit", True, "none"),
     # Hardware Storage APIs (0x70..0x84)
-    ApiEntry("API_FN_EEPROM_READ", 0x70, "fn", CAP_EEPROM, "(R1=addr,R2=dst,R3=len)->void", "on_render/on_enter", True, "caller-owned dst"),
+    ApiEntry("API_FN_EEPROM_READ", 0x70, "fn", CAP_EEPROM, "(R1=addr,R2=dst,R3=len)->R1=u8 status (0=success)", "on_render/on_enter", True, "caller-owned dst"),
     ApiEntry("API_FN_SPI_INIT", 0x74, "fn", CAP_SPI_FLASH, "()->void", "on_render/on_exit", True, "app must teardown in on_exit"),
     ApiEntry("API_FN_SPI_RESET", 0x78, "fn", CAP_SPI_FLASH, "()->void", "on_render/on_exit", True, "hardware state"),
-    ApiEntry("API_FN_SPI_READ", 0x7C, "fn", CAP_SPI_FLASH, "(R1=off,R2=len,R3=dst)->void", "on_render", True, "caller-owned dst"),
+    ApiEntry("API_FN_SPI_READ", 0x7C, "fn", CAP_SPI_FLASH, "(R1=off,R2=len,R3=dst)->R1=busy timeout (0=success,1=timeout)", "on_render", True, "caller-owned dst"),
     ApiEntry("API_FN_SPI_PIN_A", 0x80, "fn", CAP_SPI_FLASH, "(R1=pin,R2=val)->void", "on_render/on_exit", False, "hardware pin"),
     ApiEntry("API_FN_SPI_PIN_B", 0x84, "fn", CAP_SPI_FLASH, "(R1=pin,R2=mode)->void", "on_render/on_exit", False, "hardware pin"),
 )

@@ -23,7 +23,7 @@
 
 [当前格式](../tools/apps/sd_loader/format.py)使用 64 字节大端头、ABI 号 1 和 144 字节函数表。[函数表生成器](../tools/apps/sd_loader/__init__.py#L1686)已有 36 项，包含文件系统、SPI 和请求下一帧等能力。单个版本号不能说明某个构建实际提供了什么。
 
-建议首发使用新的包标识，与开发包明确区分。旧标识直接拒绝。正式 ABI 从 1 开始计数。保留大端编码、固定加载基址、16 KiB Arena 和预交换指令格式。文件头按实际字段重排，不受现有 64 字节限制。
+首发采用新的包标识，与开发包明确区分。旧标识直接拒绝。正式 ABI 从 1 开始计数。保留大端编码、固定加载基址、16 KiB Arena 和预交换指令格式。文件头按实际字段重排，不受现有 64 字节限制。
 
 | 拟定字段 | 所属位置 | 规则 |
 |---|---|---|
@@ -41,7 +41,7 @@
 - [当前装载流程](../tools/apps/sd_loader/__init__.py#L675)检查读取长度、ABI、大小、入口和 CRC。保留这些检查，将新字段纳入校验范围，并让离线验包与设备对同一组样本给出一致结论。拒绝包时不得执行 App 回调。
 - 维持 `0x5FD40..0x63D3F` 作为代码、只读数据及 BSS 的总预算。BSS 在进入前清零。目录表与 App [复用同一地址](../tools/apps/sd_loader/__init__.py#L70)，所以重新扫描目录就是复用应用内存，必须等退出完成。
 - 当前 CRC 覆盖头部前 56 字节及载荷，不含尾部资源。首发明确声明资源长度与校验方式。Loader 核对文件布局，SDK 在消费资源时检查实际读取长度和资源校验值。大资源按块校验，避免每次启动读完整个资源文件。
-- [开发手册内存表](sd-app-dev-guide.md#L14)禁止直接写条带，但[同一手册的 API 表](sd-app-dev-guide.md#L128)和 [storage_dump 进度条](../tools/apps/storage_dump/__init__.py#L304)允许自绘。建议明确授权 App 仅在绘制回调期间借用 `LCD_BUF` 的 320 × 16 × 2 字节，提交后不依赖原内容。其余 Loader 缓冲区保持私有。冻结前同步修订手册与示例。
+- [开发手册内存表](sd-app-dev-guide.md#L14)禁止直接写条带，但[同一手册的 API 表](sd-app-dev-guide.md#L128)和 [storage_dump 进度条](../tools/apps/storage_dump/__init__.py#L304)允许自绘。现行手册授权 App 仅在绘制回调期间借用 `LCD_BUF` 的 320 × 16 × 2 字节，提交后不依赖原内容。其余 Loader 缓冲区保持私有。冻结前同步修订手册与示例。
 
 ## 3. 运行与退出
 
@@ -115,6 +115,7 @@ PY
 | 协议定稿 | **已完成** | 新包标识 `ID52SD1\0`、80 B 头部、34 槽 136 B API 表已定稿，全部仓库 App（`HELLO.APP`、`SD_FILES.APP`、`SD_DUMP.APP`）已重建；开发包及能力不足包离线与机内均返回一致错误 | `abi_spec.py`、`format.py`、`test_frozen_abi_layout_snapshot`、`test_offline_and_device_validation_parity`（22 组样本） |
 | 局部 RX 测试 | **已完成** | 59/60/64/75 字节名称路径完整，>=76 字节跳过并标 `!LONG`；目录 0/32/33 项及 `+MORE` 结果明确；`GRP_FS_EOF` 与 `ERR_READDIR` 可区分 | `test_directory_filename_lengths_overflow_and_readdir_error` |
 | 生命周期 | **已完成** | 进入失败（保原 RC）、正常/热键退出、泄漏句柄回收、满表/双关报错、在途 I/O 阻断（`ST_CLEANUP_FAILED`）、帧序快照与 Tick 门控、`SD_DUMP` 途中热键退出清理全部覆盖；100 轮三应用交替启动资源计数归零 | `test_lifecycle_cleanup_handles_and_inflight_block`、`test_frame_seq_snapshot_and_tick_gating`、`test_sd_dump_mid_dump_chord_cleanup`、`test_100_round_alternating_app_launch_stress` |
+| 存储转储 | **专项测试** | `SD_DUMP.APP` v1.2.0 的 SPI / EEPROM 读失败、短写、关闭失败、FCU 镜像和诊断告警。实机验收仍待完成，见[转储清单和历史证据](evidence/real-dump.md#当前转储工具与历史证据边界) | [转储执行测试](../tests/tools/apps/test_storage_dump.py)、[诊断和清单测试](../tests/tools/apps/test_app_info.py)、[五版原生接口核查](../tests/tools/apps/test_storage_read_contracts.py) |
 | 完整模拟 | **待完成** | 每个声明支持的版本从两个菜单入口启动同一份 App，验证按键、绘制、退出、重新进入和返回原厂界面 | 待新增 `tests/e2e/test_sd_loader_e2e.py` 及 `build/probes/<ver>/sd-loader-freeze/` 日志与截图 |
 | 真机 | **待完成** | 用独立测试卡核对长文件名、空目录、写入取消、异常恢复和原厂功能，确认物理 RX71M SRAM 取指与 SDHI 时序 | 待实机刷写后记录机型、固件、卡格式、操作记录与未覆盖项 |
 | 发布封存 | **待完成** | 完整模拟与真机通过后，封存首发固件、SDK、测试包、构建参数和校验清单（开发手册 `docs/sd-app-dev-guide.md` 已先行同步） | 待发布标签及可复现构建记录 |
@@ -124,10 +125,10 @@ PY
 ```sh
 uv run --locked python -m tools.analysis.prepare_fixtures
 uv run --locked python -m unittest tests.tools.apps.test_sd_loader
-uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests
+uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -t .
 ```
 
-完整固件专项建议落在 `tests/e2e/test_sd_loader_e2e.py`，目前待新增。使用独立 FAT16 测试镜像，诊断输出放到 `build/probes/<版本>/sd-loader-freeze/`。未验证的硬件行为单独标明，不能用模拟器结果替代。
+完整固件专项验收仍待补齐，计划覆盖 `tests/e2e/test_sd_loader_e2e.py`。使用独立 FAT16 测试镜像，诊断输出放到 `build/probes/<版本>/sd-loader-freeze/`。未验证的硬件行为单独标明，不能用模拟器结果替代。
 
 ## 6. 实施顺序
 

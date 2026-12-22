@@ -7,10 +7,9 @@ from pathlib import Path
 from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
-from _id52 import dat as core  # noqa: E402
-from _id52 import preview as zh  # noqa: E402
-from _id52 import update as update_check  # noqa: E402
+from tools._id52 import dat as core
+from tools._id52 import preview as zh
+from tools._id52 import update as update_check
 
 
 class UpdateCheckTests(unittest.TestCase):
@@ -86,7 +85,7 @@ class UpdateCheckTests(unittest.TestCase):
     def test_bank1_version_pack_roundtrip_updates_header_and_markers(self):
         import tempfile
 
-        from _id52 import pack as pack_tool
+        from tools._id52 import pack as pack_tool
 
         stock = ROOT / "52E127.dat"
         if not stock.is_file():

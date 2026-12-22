@@ -232,6 +232,11 @@ class AppInfoTests(unittest.TestCase):
                 self.assertEqual(drawn, expected)
 
     def test_sd_dump_build_diag_probes_nor_spi_and_df_blank(self):
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout):
+                self._check_sd_dump_diag(timeout)
+
+    def _check_sd_dump_diag(self, timeout):
         patched_c1, profile, _loader_info, host_api_va, payload, meta = self._setup_sd_dump_host()
         nonblank_blocks = {0, 7, 1023}
 
@@ -307,6 +312,8 @@ class AppInfoTests(unittest.TestCase):
                     )
                     return table.get(addr - storage_dump.NOR_BASE, 0xFFFF)
                 if addr == storage_dump.REG_SCIFA10_SCR + 4:
+                    if timeout and self.spi_idx >= 1:
+                        return 0x0040  # TX ready, RX never becomes ready
                     return 0x0042  # TEND | RDF ready
                 if addr == storage_dump.FACI_BASE + 0x74:
                     return self.fentryr
@@ -337,7 +344,7 @@ class AppInfoTests(unittest.TestCase):
             hub.BASE + profile.fn_spi_pin_a,
             hub.BASE + profile.fn_spi_pin_b,
         }
-        for _ in range(250000):
+        for _ in range(400000):
             if cpu.pc in stub_fns:
                 cpu.pc = mem.read_u32(cpu.r[0])
                 cpu.r[0] += 4
@@ -358,11 +365,82 @@ class AppInfoTests(unittest.TestCase):
         self.assertEqual(unpack_from(">II", diag, 8), (storage_dump.APP_VER, 0x1EFFFFFF))
         self.assertEqual(unpack_from(">4H", diag, 0x10), (0x0001, 0x227E, 0x2222, 0x2201))
         self.assertEqual(unpack_from(">4H", diag, 0x18), (0x0001, 0x227E, 0x2223, 0x2201))
-        self.assertEqual(diag[0x20:0x24], bytes([0x1C, 0x30, 0x13, 0x00]))
+        self.assertEqual(diag[0x20:0x24], bytes([0x1C, 0, 0, 1] if timeout else [0x1C, 0x30, 0x13, 0]))
+        self.assertEqual(mem.read_u8(bss_base + storage_dump.OFF_S_DIAG_SPI), int(timeout))
         self.assertEqual(unpack_from(">II", diag, 0x24), (0, 3))
         bitmap = diag[0x40:0xC0]
         set_bits = {i for i in range(1024) if (bitmap[i >> 3] >> (i & 7)) & 1}
         self.assertEqual(set_bits, nonblank_blocks)
+
+    def test_sd_dump_render_diag_warnings(self):
+        patched_c1, _profile, _loader_info, _api, payload, meta = self._setup_sd_dump_host()
+        for spi, df in ((0, 0), (1, 0), (0, 2), (1, 2)):
+            with self.subTest(spi=spi, df=df):
+                mem = MemoryBus(patched_c1, b"")
+                for i, b in enumerate(payload):
+                    mem.write_u8(app_fmt.APP_LOAD_BASE + i, b)
+                bss, api = meta["bss_base"], 0x70000
+                mem.write_u32(bss + storage_dump.OFF_S_API, api)
+                mem.write_u8(bss + storage_dump.OFF_S_STATE, storage_dump.ST_DONE)
+                mem.write_u8(bss + storage_dump.OFF_S_DIAG_SPI, spi)
+                mem.write_u8(bss + storage_dump.OFF_S_DIAG_DF, df)
+                functions = {}
+                for i, off in enumerate((storage_dump.API_FN_FILL_STRIP, storage_dump.API_FN_BLIT_STRIP,
+                                         storage_dump.API_FN_DRAW_TEXT)):
+                    functions[0x71000 + i * 4] = off
+                    mem.write_u32(api + off, 0x71000 + i * 4)
+                mem.write_u32(api + storage_dump.API_LCD_BUF_ADDR, 0x50000)
+                cpu = RxCpu(mem)
+                cpu.r[0] = 0x7EFFC
+                mem.write_u32(cpu.r[0], 0xFFE00004)
+                cpu.r[1] = api
+                cpu.pc = app_fmt.APP_LOAD_BASE + meta["render_pc"]
+                drawn = []
+                for _ in range(100000):
+                    if cpu.pc == 0xFFE00004:
+                        break
+                    if cpu.pc in functions:
+                        if functions[cpu.pc] == storage_dump.API_FN_DRAW_TEXT:
+                            ptr = cpu.r[1]
+                            chars = bytearray()
+                            for _ in range(128):
+                                b = mem.read_u8(ptr)
+                                if not b:
+                                    break
+                                chars.append(b)
+                                ptr += 1
+                            else:
+                                self.fail("Unterminated draw text")
+                            drawn.append((chars.decode("ascii"), cpu.r[2], cpu.r[3]))
+                        cpu.pc = mem.read_u32(cpu.r[0])
+                        cpu.r[0] += 4
+                    else:
+                        cpu.step()
+                self.assertEqual(cpu.pc, 0xFFE00004)
+                warnings = [row for row in drawn if row[0].startswith("DIAG WARN:")]
+                self.assertEqual(warnings, [(f"DIAG WARN: SPI={spi:02X} DF={df:02X}", 0x9E,
+                                              storage_dump.COL_YELLOW)] if spi or df else [])
+
+    def test_sd_dump_mode_manifests(self):
+        targets = storage_dump.DUMP_TARGETS
+        self.assertEqual(storage_dump.NVM_TARGET_COUNT, 10)
+        self.assertEqual([t.filename for t in targets], [
+            "CODE_LO.BIN", "CODE_HI.BIN", "DATAFLSH.BIN", "OPT_MEM.BIN", "NOR_P0.BIN",
+            "NOR_P1.BIN", "SPI_NOR.BIN", "EEPROM.BIN", "DIAG.BIN", "FCU_FW.BIN",
+            "RX_RAM.BIN", "ECCRAM.BIN", "EXT_SRAM.BIN",
+        ])
+        self.assertEqual([t.size for t in targets], [
+            0x200000, 0x200000, 0x10000, 0x40, 0x1000000, 0x1000000,
+            0x80000, 0x40000, 0xC0, 0x1000, 0x80000, 0x8000, 0x200000,
+        ])
+        self.assertEqual(sum(t.size for t in targets[:10]), storage_dump.TOTAL_NVM_BYTES)
+        self.assertEqual(sum(t.size for t in targets), storage_dump.TOTAL_DUMP_BYTES)
+        self.assertEqual(storage_dump.TOTAL_DUMP_BYTES - storage_dump.TOTAL_NVM_BYTES, 0x288000)
+        blob, symbols = storage_dump._build_rodata(0x100000)
+        for key, expected in (("mode_nvm", f"MODE: NVM (10 FILES, {storage_dump.TOTAL_NVM_BYTES // 1024} KB)"),
+                              ("mode_all", f"MODE: NVM+RAM (13 FILES, {storage_dump.TOTAL_DUMP_BYTES // 1024} KB)")):
+            offset = symbols[key] - 0x100000
+            self.assertEqual(blob[offset:blob.index(0, offset)].decode("ascii"), expected)
 
     def test_plugin_languages_with_and_without_chinese(self):
         def read(slot):

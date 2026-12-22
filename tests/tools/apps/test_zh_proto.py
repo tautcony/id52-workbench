@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import json
 import struct
-import sys
 import unittest
 from pathlib import Path
 
 from tools.analysis.paths import FIXTURES
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import dat as core  # noqa: E402
-from _id52 import preview as zh  # noqa: E402
+from tools._id52 import dat as core
+from tools._id52 import preview as zh
 
 COMPONENTS = FIXTURES / "127"
 SPEC = ROOT / "wordlists" / "zh_cn_display.json"

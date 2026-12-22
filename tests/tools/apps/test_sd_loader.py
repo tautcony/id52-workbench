@@ -1222,7 +1222,7 @@ class SdLoaderTests(unittest.TestCase):
         self.assertTrue(h.drawn[3][0].startswith("  HELLO.APP"))
         self.assertIn("v1.0.0", h.drawn[3][0])
 
-        # Verify browser displays bundled app versions (v1.0.0 / v2.0.0 / v1.1.0) and '---' for invalid header
+        # Verify browser displays bundled app versions (v1.0.0 / v2.0.0 / v1.2.0) and '---' for invalid header
         h_ver = SdLoaderHarness()
         files_app, _ = sd_files.build_sd_files_app_with_info()
         dump_app, _ = storage_dump.build_sd_dump_app_with_info()
@@ -1241,7 +1241,7 @@ class SdLoaderTests(unittest.TestCase):
         h_ver.call("render_pc")
         self.assertIn("v1.0.0", h_ver.drawn[2][0])
         self.assertIn("v2.0.0", h_ver.drawn[3][0])
-        self.assertIn("v1.1.0", h_ver.drawn[4][0])
+        self.assertIn("v1.2.0", h_ver.drawn[4][0])
         self.assertIn("---", h_ver.drawn[5][0])
 
         # 3. Try launching BADCRC.APP -> ST_ERR (ERR_BAD_CRC), then [VFO] returns to ST_LOAD_DIR

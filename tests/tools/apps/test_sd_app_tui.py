@@ -87,7 +87,7 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
             self.assertEqual(dump_rep.title, "SD_DUMP")
             self.assertEqual(hello_rep.version_str, "v1.0.0")
             self.assertEqual(files_rep.version_str, "v2.0.0")
-            self.assertEqual(dump_rep.version_str, "v1.1.0")
+            self.assertEqual(dump_rep.version_str, "v1.2.0")
 
             # FAT16 image contains ID-52/APPS/{HELLO,SD_FILES,SD_DUMP}.APP
             raw_img = fat_img.read_bytes()
@@ -105,7 +105,7 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
             self.assertIn("版本", text)
             self.assertIn("v1.0.0", text)
             self.assertIn("v2.0.0", text)
-            self.assertIn("v1.1.0", text)
+            self.assertIn("v1.2.0", text)
             self.assertIn("HELLO.APP", text)
             self.assertIn("SD_FILES.APP", text)
             self.assertIn("SD_DUMP.APP", text)

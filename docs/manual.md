@@ -355,7 +355,7 @@ GB2312 汉字 6763 个
 
 ### 6.5 补字验证
 
-先按[测试说明](../README.md#进阶验证与测试)准备独立输入，再运行 `uv run --locked python -m unittest discover -s tests` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
+先按[测试说明](../README.md#进阶验证与测试)准备独立输入，再运行 `uv run --locked python -m unittest discover -s tests -t .` 复核两套字体的候选码位交集。实际补字还需检查字形描述符、点阵写入范围与菜单控制字符，见 [全量清单](evidence/menu-catalog.md)。
 
 ## 7. 字符串表定位（汉化落点）
 

@@ -163,5 +163,5 @@ cp build/tests/fixtures/eeprom.bin build/probes/127/sd-status/opening.bin
 4. 设置保存后重新加载、传输中热拔插、真机时序及录音吞吐仍需单独验证。
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests
+uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -t .
 ```

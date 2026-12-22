@@ -72,7 +72,7 @@
 | **可测试性** | 可直接在模拟器挂载 `--sd` 镜像完成端到端回环校验 | 模拟器当前未完整建模 USB CDC 主机交互 |
 | **适用场景** | 一次性全片冷备份、离线分析全存储布局 | 后续用于小块实时 RAM 窥探、寄存器读写与在线调试 |
 
-因此 Phase 0 优先实现 App Hub 模块 **`sd_dump`**（位于 `tools/apps/storage_dump/`），将主控 RX71M 可访问的全部 **8 项非易失存储**导出至 TF 卡 `C:\ID-52\Dump\` 目录（共 `38,600,768 B` ≈ `36.81 MiB`，不包含任何易失性 RAM）；PC 侧类 ADB 调试通道留待后续按需叠加，用于实时 RAM/寄存器观测。
+Phase 0 当前使用独立动态应用 `SD_DUMP.APP`（源码 `tools/apps/storage_dump/`），经 SD App Loader 加载。默认导出下表 8 项存储镜像（共 `38,600,768 B`），另导出 `DIAG.BIN`（192 B）和 `FCU_FW.BIN`（4 KiB），合计 10 个文件、38,605,056 B。可在确认页用 [UP/DN] 启用另外 3 个易失性 RAM 镜像。历史实机 Dump 只包含前 8 项，见[证据记录](../evidence/real-dump.md)。
 
 | 序号 | 输出文件 | 大小 | 物理器件与地址 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -87,17 +87,11 @@
 
 > 注：板载其余两颗非易失芯片——副控 `IC2`（STM32L051R8 64 KiB Flash + 2 KiB EEPROM）与 DSP `IC18`（TMS320C5517 128 KiB 内部掩膜 ROM）——未映射到 RX71M 总线且无原生读出接口，无法由主控软件直接导出。
 
-打包命令与机上入口：
-
-```bash
-PYTHONPATH=. python3 -m tools.apps.app_hub --base 52E127.dat --out build/id52-sd-dump.dat --with sd_dump
-```
-
-刷入后进入 `MENU → SET → Others → Information → App Hub → Dump: ON → Start Dump → [ENT]` 开始转储，过程中按 `[VFO/MHz]` 可安全中止。
+[转储清单与操作步骤](../evidence/real-dump.md#当前转储工具与历史证据边界)列出了构建命令、机上入口、错误页和诊断告警的含义。完成提示只能确认程序完成写入，仍需检查诊断状态和镜像内容。
 
 ## 6. 分阶段推进路线
 
-- **Phase 0（已完成转储）**：已通过 `sd_dump` 在实机导出全部 8 项非易失存储至 `Dump/`（见 [real-dump.md](../evidence/real-dump.md)）。
+- **Phase 0（已完成转储）**：历史实机通过当时的转储程序导出 8 项存储镜像至 `Dump/`（见 [real-dump.md](../evidence/real-dump.md)）。
 - **Phase 1**：完成下节所列未知项的实机/静态核查，然后在模拟器补充 `WDT`/`IWDT` 与修正后的 Bootloader 保护边界（`0xFFFFF4F8` `BLTU` + `0xFFFFF529` `#0x3E8000`）测试。
 - **Phase 2**：验证 `component1` + `component4` Bank 1 联动回滚流程，完成一次性 Bootloader 实机安装与故障注入回滚测试。
 
@@ -107,9 +101,9 @@ PYTHONPATH=. python3 -m tools.apps.app_hub --base 52E127.dat --out build/id52-sd
 
 | 序号 | 项目 | 本次已确认事实 | 仍待验证（下一步） |
 | --- | --- | --- | --- |
-| 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | `storage_dump` 置位 `PG4=1` 后**无总线同步/延时屏障**即直接 `SMOVF` 读取 `0x05000000`；`storage.md` 记录原厂启动前 6000 ticks 内 `PG4` 始终为低 | **待实机**：在 `PG4=1` 后加屏障，读 `IS29GL256` 器件 ID 或做单扇区擦-写-回读，区分“物理为空”与“未切页” |
-| 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | 原厂 `fn_spi_read`（`0xFFE8F452`）逻辑完整：先轮询 `0xFFE8F2AE` 状态位（最多 6 次），再拉低 `PORT1.PODR.bit6`（`CS#` @ `0x8C021`）经 `SCIFA10`（`0xD0044`）发标准 `0x03` 读命令 | **待实机**：发送 `JEDEC ID`（`0x9F`）区分“芯片为空/未贴装”与 `CS#`/引脚复用/轮询超时 |
-| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-dump.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 仍需实机逐块 Blank Check，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
+| 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | 历史转储置位 `PG4=1` 后无同步屏障；当前实现关中断、读回 GPIO 并插入 NOP，再读取映射区，随后恢复 Page 0 与中断；`storage.md` 记录原厂启动前 6000 ticks 内 `PG4` 始终为低 | **待实机**：当前程序采集两页 Autoselect ID；需核对新 `DIAG.BIN` 与两页内容，才能区分物理空白与切页问题 |
+| 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | 原厂 `fn_spi_read`（`0xFFE8F452`）逻辑完整：先轮询 `0xFFE8F2AE` 状态位（最多 6 次），再拉低 `PORT1.PODR.bit6`（`CS#` @ `0x8C021`）经 `SCIFA10`（`0xD0044`）发标准 `0x03` 读命令 | **待实机**：当前程序采集 `JEDEC ID`（`0x9F`），核对结果区分“芯片为空/未贴装”与 `CS#`/引脚复用/轮询超时 |
+| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-dump.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 当前程序采集逐块 Blank Check 位图，仍需实机核对结果，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
 | 4 | `OPT_MEM.BIN`（64 B）出厂配置与锁 | **已查明**：`0x00120040`（`SPCC`）=`1e ff ff ff`（大端首字节 `0x1E`，`RDPR`/`WRPR`/`SEPR`/`IDE` 全清零启用保护）；`0x00120050..0x0012005F`（`OSIS` 16 B 认证 ID）已脱敏（见本地 `Dump/OPT_MEM.BIN` 偏移 `0x10..0x1F`）；`MDE`（`0x00120064`）=`0xFFFFFFF8`（Big Endian）；`OFS0`/`OFS1`=`0xFFFFFFFF`（IWDT/WDT/LVD0/HOCO 默认关闭） | **待实机**：确认 E2 / E2 Lite + RFP V3 使用 `OSIS` 通过认证后，`SPCC=0x1EFFFFFF` 对 Code Flash 擦写的实际放行行为与字节序（见第 8 节） |
 | 5 | `CODE_HI.BIN` `0x1FD800..0x1FDB49`（818 B Thumb-2 片段） | **已查明与原厂 `52E127.dat` 完全一致**；字面量池含 STM32 外设/SRAM 地址：`0x40022004`（`FLASH_KEYR`）、`0x40013000/0x40013008`（`SPI1`）、`0x200002FD`/`0x20000889`/`0x2000D1F6`（SRAM） | **基本闭环**：系原厂自带的 ARM 副控（`IC2` STM32L051R8）RAM 编程/辅助片段，**保护区必须保留 `0xFFFFC000..0xFFFFDFFF` 不动** |
 | 6 | 复位早期侧键与 `WDT`/`IWDT` | 原厂 `0xFFE00000..0xFFFEDFFF` 对 `WDT`（`0x88020`）与 `IWDT`（`0x88030`）无 3 字节直接引用；`PORT3.PIDR`/`PORTF.PODR`/`PORTG.PODR` 无 3 字节直接引用（原厂经基址+偏移访问） | **待实机**：验证 `0xFFFFE2E9` 处读 `PORT3.PIDR.bit5`（`SQL`）的上拉/消抖时间、`PF5` 闪烁及软件启用 `WDT` 后的超时复位 |

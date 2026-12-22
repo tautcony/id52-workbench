@@ -82,10 +82,10 @@ id52_probe() {
 
 ## 验证改动
 
-测试目录镜像源码分层：`tests/emu/{core,hardware/onchip,hardware/board,runtime,server,utils}`、`tests/tools/{id52,analysis,apps}` 以及 `tests/e2e`（共享启动快照加速的全固件端到端验证）。先按类别或单文件运行相关测试，例如 `uv run --locked python -m unittest discover -s tests/emu/hardware` 或 `uv run --locked python -m unittest tests.emu.hardware.board.test_peripherals`。涉及共享 CPU、调度或外设行为时运行全套：
+测试目录镜像源码分层：`tests/emu/{core,hardware/onchip,hardware/board,runtime,server,utils}`、`tests/tools/{id52,analysis,apps}` 以及 `tests/e2e`（共享启动快照加速的全固件端到端验证）。先按类别或单文件运行相关测试，例如 `uv run --locked python -m unittest discover -s tests/emu/hardware -t .` 或 `uv run --locked python -m unittest tests.emu.hardware.board.test_peripherals`。涉及共享 CPU、调度或外设行为时运行全套：
 
 ```sh
-uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests
+uv run --locked --isolated --python pypy3.11 python -m unittest discover -s tests -t .
 ```
 
 前端在 `emu/web` 下用 `npm ci` 安装依赖，修改后运行 `npm run build` 同步仓库跟踪的 `emu/dist`。报告实际运行的验证、跳过项和未覆盖的硬件行为。

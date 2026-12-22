@@ -1,15 +1,13 @@
 """从原包复核汉化依赖的分块、语言选项和候选字形容量。"""
 import struct
-import sys
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tools"))
 
-from _id52 import dat as core
-from _id52 import preview as zh
-from _id52 import unpack as unpacker
+from tools._id52 import dat as core
+from tools._id52 import preview as zh
+from tools._id52 import unpack as unpacker
 
 
 class Stock127Tests(unittest.TestCase):

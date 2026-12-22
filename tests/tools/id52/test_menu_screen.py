@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import unittest
-from pathlib import Path
 
 from tools.analysis.paths import FIXTURES
 
-ROOT = Path(__file__).resolve().parents[3]
-import sys
 
-sys.path.insert(0, str(ROOT / "tools"))
-from analysis.research import screenshots as checker  # noqa: E402
+from tools.analysis.research import screenshots as checker
 
 SCREENSHOT = FIXTURES / "inventory/basic-ui-001.png"
 MULTIPAGE = FIXTURES / "inventory/ui-002.png"

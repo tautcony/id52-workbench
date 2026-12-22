@@ -2,6 +2,24 @@
 
 本文件以原厂 `52E127.dat`（`header_versions=['4.01', '3.02-E00', '3.61-000', '1.80', '3.31', '1.00', '1.00']`）与日版 ICF 夹具（`52_JPN_250909.icf` → `build/tests/fixtures/eeprom.bin`）为基准，结合 `Dump/` 下 8 份实机非易失存储转储文件与原厂 1.27 启动探针，整理 ID-52 各存储器的原厂分区、完整空白擦除块、运行时映射与关键数据语义。
 
+## 当前转储工具与历史证据边界
+
+本文件中的实机统计来自历史 8 文件转储。当前 `SD_DUMP.APP` v1.2.0 增加了诊断和 FCU 镜像，尚无本次版本的实机转储结果。历史文件的哈希、空白比例及实机结论保持原有口径。
+
+默认输出为 `CODE_LO.BIN`、`CODE_HI.BIN`、`DATAFLSH.BIN`、`OPT_MEM.BIN`、`NOR_P0.BIN`、`NOR_P1.BIN`、`SPI_NOR.BIN`、`EEPROM.BIN`、`DIAG.BIN`（192 B）及 `FCU_FW.BIN`（4 KiB），共 38,605,056 B。确认页 [UP/DN] 可额外选择 `RX_RAM.BIN`（512 KiB）、`ECCRAM.BIN`（32 KiB）、`EXT_SRAM.BIN`（2 MiB），合计 41,259,264 B。RAM 是运行中采样，不能视作同一时刻的完整快照。
+
+`DIAG.BIN` 由当前程序生成，包含 `ID52DIAG` 标识、应用版本、SPCC、两页 NOR Autoselect ID、SPI JEDEC ID、Data Flash Blank Check 返回状态、非空块数及 128 B 位图。位图每位对应一个 64 B 块，置位表示硬件判为非空。检查返回状态后才解释位图，失败时不能将未设置位当作空白。完成页的 `DIAG WARN: SPI=… DF=…` 提示诊断异常，需保留文件核查。
+
+转储 `SPI_NOR.BIN` 时，原生接口报告[忙轮询超时](../sd-app-dev-guide.md)会中止转储。EEPROM 读取失败也会中止转储。读取、打开、写入或关闭失败时请记录屏幕上的返回码。写入返回成功但实际字节数与请求不符时，程序显示 `ERR: SD WRITE FAILED` 和 `OP=FFFFFFFF`。中止或失败留下的文件可能不完整，应核对大小。
+
+从仓库根目录构建测试卡上的应用。
+
+```sh
+uv run --locked python -m tools.apps.storage_dump --output build/probes/127/storage-dump/SD_DUMP.APP
+```
+
+将应用复制到测试卡的 `ID-52/Apps/`。从 `SET → Others → Information → App Hub → SD App Loader` 选择 `SD_DUMP.APP`，确认页按 [MENU] 切换 OSIS 显示，按 [ENT] 开始，运行中按 [VFO/MHz] 请求中止。文件写入 `C:\ID-52\Dump\`。请使用独立测试卡并核对可用空间，避免覆盖已有备份。诊断含敏感设备信息，分享前检查并脱敏。
+
 ## 1. 核心结论与证据等级
 
 ### 证据等级口径
