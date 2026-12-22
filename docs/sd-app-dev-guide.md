@@ -33,7 +33,7 @@
 - **目录扫描规则**：
   - 扫描 `C:\ID-52\Apps\`（PC 上对应 SD 卡根目录 `ID-52/Apps/`），仅收集扩展名为 `.APP`（不区分大小写，支持 FAT 长文件名 LFN）的普通文件。
   - 单条目录项步长 80 字节（最大文件名 75 字节 ASCII），最多 32 个；超出 32 个在副标题显示 `+MORE`，文件名超过 75 字节或被截断则跳过并显示 `!LONG`（绝不拿截断名去打开文件）。
-  - 仅将确认的 `GRP_FS_EOF`（`0xFFFFB9ED`）视为目录结束，其它负返回码保留原始 `S_RC` 并上报 `ERR_READDIR`。
+  - 仅将确认的 `GRP_FS_EOF`（`0xFFFFB97E`）视为目录结束，其它负返回码保留原始 `S_RC` 并上报 `ERR_READDIR`。
 
 ## 2. `.APP` 二进制容器规范（冻结 ABI v1）
 
@@ -136,7 +136,7 @@
 | `0x58` | `API_FN_FS_MKDIR` | 托管 `fs_mkdir(R1=path, R2=attr) -> R1=rc` |
 | `0x5C` | `API_FN_FS_RMDIR` | 托管 `fs_rmdir(R1=path) -> R1=rc` |
 | `0x60` | `API_FN_FS_OPENDIR` | 托管 `fs_opendir(R1=path, R2=&dir_fd, R3=attr) -> R1=rc`（满 2 槽返回 `FS_ERR_HANDLE_FULL`） |
-| `0x64` | `API_FN_FS_READDIR` | 托管 `fs_readdir(R1=dir_fd, R2=&dirent) -> R1=rc`（结束返回 `GRP_FS_EOF = 0xFFFFB9ED`） |
+| `0x64` | `API_FN_FS_READDIR` | 托管 `fs_readdir(R1=dir_fd, R2=&dirent) -> R1=rc`（结束返回 `GRP_FS_EOF = 0xFFFFB97E`） |
 | `0x68` | `API_FN_FS_CLOSEDIR` | 托管 `fs_closedir(R1=dir_fd) -> R1=rc`（未知或重复关闭返回 `FS_ERR_BAD_HANDLE`） |
 | `0x6C` | `API_FN_FS_UNLINK` | 托管 `fs_unlink(R1=path) -> R1=rc` |
 | `0x70` | `API_FN_EEPROM_READ` | 原生 `eeprom_read(R1=addr, R2=dst, R3=len)`（需 `CAP_EEPROM`） |
