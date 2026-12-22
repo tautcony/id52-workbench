@@ -3,12 +3,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from emu.core.faci import CODE, COMMAND, DATA, REG
+from emu.core.faci import CODE, COMMAND, DATA, FCU_RAM, FCU_ROM, FCU_SIZE, REG
 from emu.core.storage import Mounts
 from emu.hardware.onchip.gpio import GPIO_BASE, PORTG
 from emu.runtime.monitor import storage_bytes, storage_map
 from emu.runtime.session import EmuSession
 from tests.runtime.test_snapshot import _make_rom
+
+
+def _init_faci_fcu(mem) -> None:
+    """Perform RX71M FCLK notification and FCU firmware transfer."""
+    mem.write_u16(REG + 0xE4, 0x1E3C)  # FPCKAR = 60 MHz
+    mem.write_u16(REG + 0x54, 0xC403)  # FCURAME: enable FCU RAM write
+    for off in range(0, FCU_SIZE, 4):
+        mem.write_u32(FCU_RAM + off, mem.read_u32(FCU_ROM + off))
+    mem.write_u16(REG + 0x54, 0xC400)  # FCURAME: close FCU RAM
 
 
 class ChipStorageTests(unittest.TestCase):
@@ -37,6 +46,11 @@ class ChipStorageTests(unittest.TestCase):
         cpu.r[14] = 0x800C2
         for i, byte in enumerate(bytes.fromhex("f8e901a5 2e00")):
             session.mem.write_u8((cpu.pc + i) ^ 3, byte)
+        # Writing SWRR while PRCR.PRC1=0 must be ignored.
+        session.mem.write_u16(0x800C2, 0xA501)
+        self.assertEqual(session.system.software_resets, 0)
+        # Unlock PRCR.PRC1=1 before guest executes SWRR=0xA501.
+        session.mem.write_u16(0x803FE, 0xA502)
         session.mem.write_u16(0x800C2, 0xA500)
         session._run_steps(10)
         self.assertIsNot(session.cpu, cpu)
@@ -50,12 +64,71 @@ class ChipStorageTests(unittest.TestCase):
         session._run_steps(10)
         self.assertEqual(session.cpu.pc, 0xFFE00002)
 
+    def test_faci_safety_locks_and_fcu_mapping(self):
+        session = self.make()
+        mem = session.mem
+
+        def send(*commands):
+            for cmd in commands:
+                mem.write_u8(COMMAND, cmd)
+
+        # FCU RAM writes are ignored when FCURAME is closed; no unmapped accesses recorded.
+        mem.write_u32(FCU_RAM, 0xDEADBEEF)
+        self.assertEqual(mem.read_u32(FCU_RAM), 0)
+        self.assertEqual(mem.unmapped_accesses, [])
+
+        # While FCURAME is open, entering P/E mode is rejected.
+        mem.write_u16(REG + 0x54, 0xC403)
+        self.assertEqual(mem.read_u16(REG + 0x54), 3)
+        mem.write_u16(REG + 0x84, 0xAA01)
+        self.assertEqual(mem.read_u16(REG + 0x84), 0)
+        mem.write_u16(REG + 0x54, 0xC400)
+        self.assertEqual(mem.read_u16(REG + 0x54), 0)
+
+        # Without FPCKAR and FCU transfer, P/E commands lock with CMDLK (0x10).
+        mem.write_u8(0x8C296, 1)
+        mem.write_u16(REG + 0x84, 0xAA01)
+        mem.write_u16(REG + 0x88, 0x5501)
+        mem.write_u32(REG + 0x30, CODE)
+        send(0x20, 0xD0)
+        self.assertEqual(mem.read_u8(REG + 0x10) & 0x10, 0x10)
+        send(0x50)
+        mem.write_u16(REG + 0x84, 0xAA00)
+        # Exiting P/E mode clears FPROTR.
+        self.assertEqual(mem.read_u16(REG + 0x88), 0)
+
+        # Initialize FPCKAR + copy FCU firmware ROM -> FCU RAM.
+        _init_faci_fcu(mem)
+        self.assertTrue(mem.faci.fcu_loaded)
+        self.assertEqual(mem.unmapped_accesses, [])
+
+        # Code Flash erase without FPROTR=0x5501 must fail with CMDLK.
+        mem.write_u16(REG + 0x84, 0xAA01)
+        mem.write_u32(REG + 0x30, CODE)
+        send(0x20, 0xD0)
+        self.assertEqual(mem.read_u8(REG + 0x10) & 0x10, 0x10)
+        send(0x50)
+
+        # Unlocking FPROTR=0x5501 allows Code Flash erase.
+        mem.write_u16(REG + 0x88, 0x5501)
+        self.assertEqual(mem.read_u16(REG + 0x88), 1)
+        send(0x20, 0xD0)
+        self.assertEqual(mem.read_u8(REG + 0x10) & 0x10, 0)
+
+        # FASTAT ROMAE/DFLAE write-0-to-clear.
+        mem.faci.fastat = 0x88
+        mem.write_u8(REG + 0x10, 0x7F)  # clear ROMAE (bit 7), keep DFLAE (bit 3)
+        self.assertEqual(mem.read_u8(REG + 0x10) & 0x88, 0x08)
+        mem.write_u8(REG + 0x10, 0xF7)  # clear DFLAE
+        self.assertEqual(mem.read_u8(REG + 0x10) & 0x88, 0x00)
+
     def test_faci_modes_writeback_fetch_and_snapshot(self):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as directory:
             root = Path(directory)
             paths = {k: root / k for k in ("rx-code", "rx-data")}
             session = self.make(Mounts(outputs=paths))
             mem = session.mem
+            _init_faci_fcu(mem)
             mem.write_u16(REG + 0x84, 0xAA80)
             mem.write_u32(REG + 0x30, DATA)
 
@@ -79,6 +152,7 @@ class ChipStorageTests(unittest.TestCase):
             send(0xD0)
             mem.write_u16(REG + 0x84, 0xAA00)
             mem.write_u16(REG + 0x84, 0xAA01)
+            mem.write_u16(REG + 0x88, 0x5501)
             for address in (CODE, 0xFFE00000):
                 mem.write_u32(REG + 0x30, address)
                 send(0x20, 0xD0, 0xE8, 128)
