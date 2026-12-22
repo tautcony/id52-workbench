@@ -321,6 +321,12 @@ class BundleContext:
         self.on_activity_fns: list[int] = []
         self.sd_loader_sid_patch_off: int | None = None
 
+        # Composable Main MENU (menu[0]) Page 2 slot & hook-chaining state
+        self.main_menu_count: int = 10
+        self.main_menu_id_next: int | None = None
+        self.main_menu_ico_next: int | None = None
+        self.main_menu_slots: dict[str, int] = {}
+
         # Push stock firmware heap start past the 3-zone Hub RAM layout
         pack_into(">I", self.comp1, self.profile.heap_start_ptr, STOCK_HEAP_START)
 
@@ -416,6 +422,37 @@ class BundleContext:
         self._record("ram", start, end, owner)
         self.ram_cursor = end
         return start
+
+    def alloc_main_menu_slot(self, slug: str) -> tuple[int, int]:
+        """Append an app to Main MENU (menu[0]) Page 2; return ``(slot_idx, icon_id)``."""
+        if self.main_menu_count >= 15:
+            raise ValueError(f"Main MENU slot table full (max 15 items) when adding {slug}")
+        p = self.profile
+        menu0_off = HUB_DATA_OFF + 0x20
+        slot_idx = self.main_menu_count
+        icon_id = slot_idx + 1
+        if slot_idx == 10:
+            if self.comp1[menu0_off : menu0_off + 33].strip(b"\xff"):
+                raise ValueError("Hub Main MENU data area occupied")
+            self.comp1[menu0_off : menu0_off + 30] = self.comp1[p.menu0_items : p.menu0_items + 30]
+        entry_off = menu0_off + slot_idx * 3
+        if self.comp1[entry_off : entry_off + 3].strip(b"\xff"):
+            raise ValueError(f"Hub Main MENU entry slot {slot_idx} occupied")
+        self.comp1[entry_off : entry_off + 3] = pack(">BH", 1, 30)
+        self.main_menu_count += 1
+        pack_into(">B3xI", self.comp1, p.menu_tbl, self.main_menu_count, BASE + menu0_off)
+        self.main_menu_slots[slug] = slot_idx
+        return slot_idx, icon_id
+
+    def patch_main_menu_count(self, rx: bytearray) -> None:
+        """Patch Main MENU item count and left/right wrap bounds in word-swapped ``rx``."""
+        n = self.main_menu_count
+        if not (10 <= n <= 15):
+            raise ValueError(f"Unsupported Main MENU item count: {n}")
+        p = self.profile
+        rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes([0x66, (n << 4) | 0x0F])
+        rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes([0x61, ((n - 1) << 4) | 0x03])
+        rx[p.g2048_menu_lwrap : p.g2048_menu_lwrap + 2] = bytes([0x66, ((n - 1) << 4) | 0x04])
 
     def register_app(self, desc: AppDescriptor) -> None:
         if any(d.app_id == desc.app_id for d in self.descriptors):
@@ -613,7 +650,7 @@ def get_module_registry() -> dict[str, ModuleSpec]:
         ModuleSpec(
             "sd_loader",
             7,
-            48,
+            25,
             (),
             "SD 卡动态应用加载器（运行 C:\\ID-52\\Apps\\*.APP）",
             sd_loader.install_bundle,

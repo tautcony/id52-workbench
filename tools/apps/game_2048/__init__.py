@@ -201,6 +201,12 @@ def install(
     *,
     code_off: int,
     sprite_va: int,
+    ram_base: int = GSTATE,
+    menu_slot: int = 10,
+    menu_icon_id: int = 11,
+    main_menu_count: int = 11,
+    menu_id_next: int | None = None,
+    menu_ico_next: int | None = None,
     localized: bool = False,
     profile: fw_resolve.FirmwareProfile | None = None,
     startup_next: int | None = None,
@@ -217,6 +223,16 @@ def install(
     key_scan_row1 = key_scan_base + 1
     key_prev_base = p.g2048_key_ram + (0x4BD73 - 0x4BD67)
     key_prev_row1 = key_prev_base + 1
+    gstate = ram_base
+    BOARD = gstate + 0
+    SCORE = gstate + 16
+    ACTIVE = gstate + 20
+    DRAWN_SEQ = gstate + 21
+    SEQ = gstate + 22
+    LAST_ACTIVE = gstate + 23
+    RNG = gstate + 24
+    PREV_KEYS = gstate + 28
+    BEST = gstate + 32
     c = RxAsm(rx, code_off)
     DIR_TABLE = BASE + DIR_TABLE_OFF
     SPRITE_BASE = sprite_va
@@ -718,9 +734,9 @@ def install(
     # =========================================================================
     # 6. Main MENU Page 2 hooks (with Light/Dark theme + runtime selection box):
     # =========================================================================
-    rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes.fromhex("66bf")      # mov.l #11, r15
-    rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes.fromhex("61a3")  # cmp #10, r3
-    rx[p.g2048_menu_lwrap : p.g2048_menu_lwrap + 2] = bytes.fromhex("66a4")  # mov.l #10, r4
+    rx[p.g2048_menu_cnt : p.g2048_menu_cnt + 2] = bytes([0x66, (main_menu_count << 4) | 0x0F])
+    rx[p.g2048_menu_rwrap : p.g2048_menu_rwrap + 2] = bytes([0x61, ((main_menu_count - 1) << 4) | 0x03])
+    rx[p.g2048_menu_lwrap : p.g2048_menu_lwrap + 2] = bytes([0x66, ((main_menu_count - 1) << 4) | 0x04])
 
     c.label("menu_id_hook")
     rx[p.g2048_menu_id_hook : p.g2048_menu_id_hook + 8] = branch(p.g2048_menu_id_hook, c.pc) + b"\x03\x03\x03\x03"
@@ -728,20 +744,30 @@ def install(
     c.add(1, R14)
     c.add(1, R5)
     c.movu_b(ind(R8), R8)                   # R8 = byte[[R7]], R14++, R5++
-    c.cmp(11, R14)                          # was item index 10?
-    c.bne("mih_ret")
-    c.mov_l(11, R8)                         # 2048 icon ID
-    c.label("mih_ret")
+    c.label("menu_id_check")
+    menu_id_check_pc = c.pc
+    c.cmp(menu_icon_id, R14)
+    c.bne("mih_next")
+    c.mov_l(menu_icon_id, R8)               # 2048 icon ID
     c.bra_a(p.g2048_menu_id_hook + 8)
+    c.label("mih_next")
+    if menu_id_next is not None:
+        c.bra_a(menu_id_next)
+    else:
+        c.bra_a(p.g2048_menu_id_hook + 8)
 
     c.label("menu_icon_hook")
+    menu_ico_pc = c.pc
     c.hook(p.g2048_menu_ico_hook)           # replaces ec6f cfe7 ec02 (6 bytes)
-    c.cmp(11, R14)                          # icon ID == 11?
+    c.cmp(menu_icon_id, R14)
     c.beq("mico_draw_2048")
-    c.mov_l(ind(R6), R15)
-    c.mov_b(R14, R7)
-    c.mov_l(ind(R0), R2)
-    c.bra_a(p.g2048_menu_ico_hook + 6)
+    if menu_ico_next is not None:
+        c.bra_a(menu_ico_next)
+    else:
+        c.mov_l(ind(R6), R15)
+        c.mov_b(R14, R7)
+        c.mov_l(ind(R0), R2)
+        c.bra_a(p.g2048_menu_ico_hook + 6)
 
     c.label("mico_draw_2048")
     # R10 = slot, [R0] = selected slot, R6 = &slot_rects, R13 = rect_table_base
@@ -832,7 +858,7 @@ def install(
     c.bne("kh_normal")
     c.mov_l(p.ram_menu_idx, R6)
     c.movu_w(ind(R6), R14)
-    c.cmp(10, R14)
+    c.cmp(menu_slot, R14)
     c.bne("kh_normal")
     c.mov_l(key_scan_row1, R6)
     c.movu_b(ind(R6), R14)
@@ -1036,7 +1062,7 @@ def install(
     startup_pc = c.pc
 
     def _clear_state() -> None:
-        c.mov_l(GSTATE, R14)
+        c.mov_l(gstate, R14)
         c.mov_l(0, R15)
         for off in range(0, GSTATE_SIZE, 4):
             c.mov_l(R15, disp(R14, off))
@@ -1057,6 +1083,8 @@ def install(
         "lcd_cmp_pc": lcd_cmp_pc,
         "lcd_draw_pc": lcd_draw_pc,
         "key_hook_pc": key_hook_pc,
+        "menu_id_check_pc": menu_id_check_pc,
+        "menu_ico_pc": menu_ico_pc,
     }
 
 
@@ -1066,7 +1094,6 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     app_id = ctx.alloc_app_id()
     code_off = ctx.alloc_code(GAME_CODE_RESERVE, "game_2048")
     ram_addr = ctx.alloc_ram_state(GSTATE_SIZE, "game_2048")
-    assert ram_addr == GSTATE, f"Expected GSTATE {GSTATE:#x}, got {ram_addr:#x}"
 
     # Pack PackBits16 indexed sprites with NorResHeader into component4.bin
     labels = ctx.app_labels.get("game_2048")
@@ -1086,15 +1113,12 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     nor_va, nor_size = ctx.alloc_nor(nor_blob, "game_2048")
     sprite_va = nor_va + hub.NOR_RES_HDR_SIZE
 
-    # Relocate Main MENU (menu[0]) item list and add 11th entry (Page 2 slot 1)
-    orig_menu0 = bytes(ctx.comp1[p.menu0_items : p.menu0_items + 30])
-    new_menu0 = orig_menu0 + pack(">BH", 1, 30)
-    if ctx.comp1[DIR_TABLE_OFF : MENU0_ITEMS_OFF + len(new_menu0)].strip(b"\xff"):
-        raise ValueError("Hub data area occupied")
-    ctx.comp1[MENU0_ITEMS_OFF : MENU0_ITEMS_OFF + len(new_menu0)] = new_menu0
-    pack_into(">B3xI", ctx.comp1, p.menu_tbl, 11, BASE + MENU0_ITEMS_OFF)
+    # Allocate composable Main MENU (menu[0]) Page 2 slot (right of sd_loader when both installed)
+    menu_slot, menu_icon_id = ctx.alloc_main_menu_slot("game_2048")
 
-    # Direction table at DIR_TABLE_OFF
+    # Direction table at DIR_TABLE_OFF (16 B)
+    if ctx.comp1[DIR_TABLE_OFF : DIR_TABLE_OFF + 16].strip(b"\xff"):
+        raise ValueError("Hub direction table area occupied")
     dirs = [
         (0, 4, 1, 0),      # 0: LEFT
         (3, 4, -1, 0),     # 1: RIGHT
@@ -1109,6 +1133,12 @@ def install_bundle(ctx: hub.BundleContext) -> None:
         rx,
         code_off=code_off,
         sprite_va=sprite_va,
+        ram_base=ram_addr,
+        menu_slot=menu_slot,
+        menu_icon_id=menu_icon_id,
+        main_menu_count=ctx.main_menu_count,
+        menu_id_next=ctx.main_menu_id_next,
+        menu_ico_next=ctx.main_menu_ico_next,
         localized=bool(labels),
         profile=p,
         startup_next=ctx.startup_next,
@@ -1121,6 +1151,8 @@ def install_bundle(ctx: hub.BundleContext) -> None:
     ctx.lcd_cmp_next = info["lcd_cmp_pc"]
     ctx.lcd_draw_next = info["lcd_draw_pc"]
     ctx.key_hook_next = info["key_hook_pc"]
+    ctx.main_menu_id_next = info["menu_id_check_pc"]
+    ctx.main_menu_ico_next = info["menu_ico_pc"]
     ctx.comp1[:] = dat.word_swap(rx)
 
     ctx.register_app(
