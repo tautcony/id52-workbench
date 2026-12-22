@@ -471,7 +471,7 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(abi_spec.DEV_APP_MAGIC, b"ID52APP\x00")
         self.assertEqual(abi_spec.APP_ABI_MAJOR, 1)
         self.assertEqual(abi_spec.APP_HEADER_SIZE, 80)
-        self.assertEqual(abi_spec.APP_CRC_PREFIX_SIZE, 72)
+        self.assertEqual(abi_spec.APP_CRC_PREFIX_SIZE, 76)
 
         expected_hdr = {
             "magic": 0x00,
@@ -490,8 +490,8 @@ class SdLoaderTests(unittest.TestCase):
             "asset_size": 0x30,
             "asset_crc32": 0x34,
             "title": 0x38,
-            "crc32": 0x48,
-            "reserved": 0x4C,
+            "app_ver": 0x48,
+            "crc32": 0x4C,
         }
         self.assertEqual(abi_spec.HEADER_OFFSETS, expected_hdr)
 
@@ -554,6 +554,8 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(hdr.flags, app_fmt.APP_FLAG_PRESWAPPED)
         self.assertEqual(hdr.required_caps, app_fmt.CAP_CORE_UI)
         self.assertEqual(hdr.title, "Hello RAM App")
+        self.assertEqual(hdr.app_ver, demo_app.APP_VER)
+        self.assertEqual(app_fmt.format_app_ver(hdr.app_ver), "v1.0.0")
         self.assertEqual(hdr.off_on_enter, meta["off_on_enter"])
         self.assertEqual(hdr.off_on_key, meta["off_on_key"])
         self.assertEqual(hdr.off_on_render, meta["off_on_render"])
@@ -826,7 +828,7 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_DIR_FLAGS), sd_loader.DIR_FLAG_SKIPPED_LONG)
 
         stored = [
-            _read_cstr(h.mem, sd_loader.ENTRY_TABLE + i * sd_loader.ENTRY_STRIDE + 4)
+            _read_cstr(h.mem, sd_loader.ENTRY_TABLE + i * sd_loader.ENTRY_STRIDE + 8)
             for i in range(4)
         ]
         self.assertEqual(stored, [n59, n60, n64, n75])
@@ -1216,7 +1218,31 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(h.drawn[0][0], "SD APP LOADER  C:\\ID-52\\Apps")
         self.assertEqual(h.drawn[1][0], "2 APPS SEL 1/2")
         self.assertTrue(h.drawn[2][0].startswith("> BADCRC.APP"))
+        self.assertIn("v1.0.0", h.drawn[2][0])
         self.assertTrue(h.drawn[3][0].startswith("  HELLO.APP"))
+        self.assertIn("v1.0.0", h.drawn[3][0])
+
+        # Verify browser displays bundled app versions (v1.0.0 / v2.0.0 / v1.1.0) and '---' for invalid header
+        h_ver = SdLoaderHarness()
+        files_app, _ = sd_files.build_sd_files_app_with_info()
+        dump_app, _ = storage_dump.build_sd_dump_app_with_info()
+        h_ver.dirents = [
+            (1, "HELLO.APP", len(good_app)),
+            (1, "SD_FILES.APP", len(files_app)),
+            (1, "SD_DUMP.APP", len(dump_app)),
+            (1, "RAW.APP", 16),
+        ]
+        h_ver.files["C:\\ID-52\\Apps\\HELLO.APP"] = good_app
+        h_ver.files["C:\\ID-52\\Apps\\SD_FILES.APP"] = files_app
+        h_ver.files["C:\\ID-52\\Apps\\SD_DUMP.APP"] = dump_app
+        h_ver.files["C:\\ID-52\\Apps\\RAW.APP"] = b"NOT_A_VALID_APP!"
+        h_ver.call("load_dir_pc")
+        h_ver.drawn.clear()
+        h_ver.call("render_pc")
+        self.assertIn("v1.0.0", h_ver.drawn[2][0])
+        self.assertIn("v2.0.0", h_ver.drawn[3][0])
+        self.assertIn("v1.1.0", h_ver.drawn[4][0])
+        self.assertIn("---", h_ver.drawn[5][0])
 
         # 3. Try launching BADCRC.APP -> ST_ERR (ERR_BAD_CRC), then [VFO] returns to ST_LOAD_DIR
         h.press(row1=1 << 1)

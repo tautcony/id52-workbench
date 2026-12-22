@@ -85,6 +85,9 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
             self.assertEqual(hello_rep.title, "Hello RAM App")
             self.assertEqual(files_rep.title, "SD_FILES")
             self.assertEqual(dump_rep.title, "SD_DUMP")
+            self.assertEqual(hello_rep.version_str, "v1.0.0")
+            self.assertEqual(files_rep.version_str, "v2.0.0")
+            self.assertEqual(dump_rep.version_str, "v1.1.0")
 
             # FAT16 image contains ID-52/APPS/{HELLO,SD_FILES,SD_DUMP}.APP
             raw_img = fat_img.read_bytes()
@@ -99,6 +102,10 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
 
             # Formatted report renders cleanly
             text = sd_app_tui.render_sd_app_report(reports, out_dir=out_dir, fat16_img=fat_img, color=False)
+            self.assertIn("版本", text)
+            self.assertIn("v1.0.0", text)
+            self.assertIn("v2.0.0", text)
+            self.assertIn("v1.1.0", text)
             self.assertIn("HELLO.APP", text)
             self.assertIn("SD_FILES.APP", text)
             self.assertIn("SD_DUMP.APP", text)

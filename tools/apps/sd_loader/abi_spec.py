@@ -22,9 +22,10 @@ APP_MAGIC = b"ID52SD1\x00"          # Release v1 magic (distinct from dev b"ID52
 DEV_APP_MAGIC = b"ID52APP\x00"      # Pre-freeze dev magic (explicitly rejected)
 APP_ABI_MAJOR = 1
 APP_HEADER_SIZE = 80                # 0x50 bytes (fixed for ABI v1)
-APP_CRC_PREFIX_SIZE = 72            # 0x48 bytes: header[0x00:0x48] covered by CRC32
+APP_CRC_PREFIX_SIZE = 76            # 0x4C bytes: header[0x00:0x4C] covered by CRC32
 APP_FLAG_PRESWAPPED = 1 << 0        # RX71M code is pre-word-swapped (32-bit)
 APP_FLAGS_KNOWN = APP_FLAG_PRESWAPPED
+APP_VER_DEFAULT = 0x00010000        # Default app_ver: v1.0.0 (0x00MMmmpp)
 
 # =============================================================================
 # Capability Bitmasks (required_caps / HostApiTable.caps)
@@ -115,8 +116,8 @@ HEADER_SPEC: tuple[HeaderField, ...] = (
     HeaderField("asset_size", 0x30, 4, "I", "Trailing asset byte length (0 if none)"),
     HeaderField("asset_crc32", 0x34, 4, "I", "IEEE CRC32 of trailing assets (0 if asset_size==0)"),
     HeaderField("title", 0x38, 16, "16s", "NUL-padded ASCII title (max 16 B)"),
-    HeaderField("crc32", 0x48, 4, "I", "IEEE 802.3 CRC32 over header[0x00:0x48] + payload"),
-    HeaderField("reserved", 0x4C, 4, "I", "Reserved (must be 0)"),
+    HeaderField("app_ver", 0x48, 4, "I", "App version 0x00MMmmpp (major<<16 | minor<<8 | patch)"),
+    HeaderField("crc32", 0x4C, 4, "I", "IEEE 802.3 CRC32 over header[0x00:0x4C] + payload"),
 )
 
 HOST_API_SPEC: tuple[ApiEntry, ...] = (
@@ -188,3 +189,13 @@ def min_api_size_for_caps(required_caps: int) -> int:
         if entry.cap == 0 or (required_caps & entry.cap):
             max_end = max(max_end, entry.offset + 4)
     return max_end
+
+
+def format_app_ver(ver: int) -> str:
+    """Format a packed 0x00MMmmpp version integer as ``vM.m.p`` (or ``---`` if 0)."""
+    if ver == 0:
+        return "---"
+    major = (ver >> 16) & 0xFF
+    minor = (ver >> 8) & 0xFF
+    patch = ver & 0xFF
+    return f"v{major}.{minor}.{patch}"

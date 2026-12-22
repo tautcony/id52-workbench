@@ -10,7 +10,7 @@
 
 | 地址区间 | 大小 | 用途 | 访问约束 |
 | :--- | :--- | :--- | :--- |
-| `0x0005FD40..0x00063D3F` | 16 KiB (`0x4000`) | **App Execution Arena**（`APP_LOAD_BASE`） | 浏览态暂存 32 × 80 B `ENTRY_TABLE`；运行态由 `.APP` 独占，依次存放 `[code(swapped) \| rodata(raw) \| .bss(zeroed)]` |
+| `0x0005FD40..0x00063D3F` | 16 KiB (`0x4000`) | **App Execution Arena**（`APP_LOAD_BASE`） | 浏览态暂存 32 × 84 B `ENTRY_TABLE`；运行态由 `.APP` 独占，依次存放 `[code(swapped) \| rodata(raw) \| .bss(zeroed)]` |
 | `0x00063D40..0x0006653F` | 10 KiB (`320×16×2`) | `LCD_BUF`（RGB565 条带缓冲） | **仅允许在 `on_render` 执行期间按条带借用**（供 `fill_strip`/`blit_strip` 或进度条等自绘条带使用）；不得假定跨帧保留内容，且禁止在 `on_render` 之外或越界写入 |
 | `0x00066600..0x000669FF` | 1 KiB | `HDR_BUF` / `PATH_BUF` / `LINE_BUF` / GRP_FS 缓冲 | Loader 内部使用，应用严禁读写 |
 | Zone 2 RAM（动态分配） | 128 B | Loader 状态机与托管句柄表（`SL_STATE_SIZE`） | 保存状态、错误码、4 个文件槽、2 个目录槽、`S_INFLIGHT` 计数与 4 个应用入口地址 |
@@ -32,7 +32,7 @@
     4. 若 `S_INFLIGHT != 0`，拒绝释放 Arena 并进入 `ST_CLEANUP_FAILED` 提示重启电台；否则清空入口指针并恢复目录浏览（或在 `on_enter` 失败时保留原始 `S_RC` 进入 `ST_ERR`）。
 - **目录扫描规则**：
   - 扫描 `C:\ID-52\Apps\`（PC 上对应 SD 卡根目录 `ID-52/Apps/`），仅收集扩展名为 `.APP`（不区分大小写，支持 FAT 长文件名 LFN）的普通文件。
-  - 单条目录项步长 80 字节（最大文件名 75 字节 ASCII），最多 32 个；超出 32 个在副标题显示 `+MORE`，文件名超过 75 字节或被截断则跳过并显示 `!LONG`（绝不拿截断名去打开文件）。
+  - 单条目录项步长 84 字节（`file_size` + `app_ver` + 最大文件名 75 字节 ASCII），最多 32 个；扫描结束后自动预读各 `.APP` 的 80 B 头部并在浏览列表中展示 `vM.m.p`（无效或不可读显示 `---`）；超出 32 个在副标题显示 `+MORE`，文件名超过 75 字节或被截断则跳过并显示 `!LONG`（绝不拿截断名去打开文件）。
   - 仅将确认的 `GRP_FS_EOF`（`0xFFFFB97E`）视为目录结束，其它负返回码保留原始 `S_RC` 并上报 `ERR_READDIR`。
 
 ## 2. `.APP` 二进制容器规范（冻结 ABI v1）
@@ -67,8 +67,8 @@
 | `0x30` | `u32` | `asset_size` | 可选资源字节数（无资源时为 `0`） |
 | `0x34` | `u32` | `asset_crc32` | 可选资源的 IEEE 802.3 CRC32（无资源时必须为 `0`） |
 | `0x38` | `char[16]` | `title` | ASCII 标题（不足 16 B 补 `\0`） |
-| `0x48` | `u32` | `crc32` | 标准 IEEE 802.3 CRC32（`zlib.crc32`），覆盖 `header[0x00:0x48] + payload` |
-| `0x4C` | `u32` | `reserved` | 保留字段，置 `0` |
+| `0x48` | `u32` | `app_ver` | 应用版本号（`0x00MMmmpp` = `major<<16 \| minor<<8 \| patch`，默认 `0x00010000` 即 `v1.0.0`），供浏览列表与工具链展示 |
+| `0x4C` | `u32` | `crc32` | 标准 IEEE 802.3 CRC32（`zlib.crc32`），覆盖 `header[0x00:0x4C] + payload` |
 
 ### 2.3 加载与运行错误码对照（`ST_ERR` / `ST_CLEANUP_FAILED`）
 
@@ -183,6 +183,7 @@ app_bytes = pack_sd_app(
     bss_size=MY_BSS_SIZE,
     required_caps=CAP_CORE_UI | CAP_FS_READ,
     assets=optional_assets_bytes,
+    app_ver=0x00010000,  # v1.0.0
 )
 ```
 

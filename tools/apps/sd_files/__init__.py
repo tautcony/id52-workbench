@@ -79,6 +79,7 @@ APP_TITLE = "SD_FILES"
 APP_VER = 0x00020000  # v2.0.0 (SD .APP)
 
 MAX_ENTRIES = 128
+MAX_NAV_DEPTH = 16       # max saved (sel, top) frames when navigating subdirectories
 ENTRY_STRIDE = 76        # +0: is_dir (u8), +1: name_len (u8), +2: pad (u16), +4: size (u32), +8: name (68 B)
 ENTRY_NAME_MAX = 67      # max chars stored per entry name (excl. NUL)
 DIRENT_NAME_CAP = 70     # 0x46: native GRP_FS dirent name buffer size
@@ -136,6 +137,7 @@ OFF_S_OUT = 0x001C
 OFF_S_RC = 0x0020
 OFF_S_DIR_CNT = 0x0024
 OFF_S_VNEXT = 0x0026
+OFF_S_DEPTH = 0x0028
 
 OFF_CUR_PATH = 0x0040       # 256 B
 OFF_TMP_PATH = 0x0140       # 256 B
@@ -146,7 +148,8 @@ OFF_LFN_BUF = 0x0340        # 128 B
 OFF_LINE_BUF = 0x03C0       # 128 B
 OFF_VIEW_BUF = 0x0440       # 256 B
 OFF_ENTRY_TABLE = 0x0540    # 128 * 76 B = 9,728 B (0x2600)
-BSS_SIZE = OFF_ENTRY_TABLE + MAX_ENTRIES * ENTRY_STRIDE  # 0x2B40 (11,072 B)
+OFF_NAV_STACK = OFF_ENTRY_TABLE + MAX_ENTRIES * ENTRY_STRIDE  # 16 * 4 B = 64 B
+BSS_SIZE = OFF_NAV_STACK + MAX_NAV_DEPTH * 4                  # 0x2B80 (11,136 B)
 
 
 def _pad4(n: int) -> int:
@@ -201,6 +204,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_RC = bss_base + OFF_S_RC
     S_DIR_CNT = bss_base + OFF_S_DIR_CNT
     S_VNEXT = bss_base + OFF_S_VNEXT
+    S_DEPTH = bss_base + OFF_S_DEPTH
 
     CUR_PATH = bss_base + OFF_CUR_PATH
     TMP_PATH = bss_base + OFF_TMP_PATH
@@ -211,6 +215,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     LINE_BUF = bss_base + OFF_LINE_BUF
     VIEW_BUF = bss_base + OFF_VIEW_BUF
     ENTRY_TABLE = bss_base + OFF_ENTRY_TABLE
+    NAV_STACK = bss_base + OFF_NAV_STACK
 
     buf = bytearray(0x2000)
     c = RxAsm(buf, 0)
@@ -238,6 +243,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_b(VMODE_HEX, ind(R14))
     c.mov_l(S_ERR_KIND, R14)
     c.mov_b(ERR_NONE, ind(R14))
+    c.mov_l(S_DEPTH, R14)
+    c.mov_w(0, ind(R14))
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_LOAD_DIR, ind(R14))
     c.mov_l(0, R1)
@@ -1319,15 +1326,31 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.bra("ok_exit", wide=True)
 
     c.label("kb_chk_left")
-    c.btst(1, R4)                            # [LEFT] -> parent dir
+    c.btst(1, R4)                            # [LEFT] -> parent dir (restore saved sel/top)
     c.beq("kb_chk_up")
     c.call(parent_pc)
     c.cmp(0, R1)
     c.beq("ok_noop", wide=True)
+    c.mov_l(0, R2)                           # default sel = 0
+    c.mov_l(0, R3)                           # default top = 0
+    c.mov_l(S_DEPTH, R5)
+    c.movu_w(ind(R5), R4)
+    c.cmp(0, R4)
+    c.beq("kb_left_apply")
+    c.sub(1, R4)
+    c.mov_w(R4, ind(R5))
+    c.cmp(MAX_NAV_DEPTH, R4)
+    c.bgeu("kb_left_apply")
+    c.shll(2, R4)
+    c.mov_l(NAV_STACK, R5)
+    c.add(R4, R5)
+    c.movu_w(ind(R5), R2)
+    c.movu_w(disp(R5, 2), R3)
+    c.label("kb_left_apply")
     c.mov_l(S_SEL, R5)
-    c.mov_w(0, ind(R5))
+    c.mov_w(R2, ind(R5))
     c.mov_l(S_TOP, R5)
-    c.mov_w(0, ind(R5))
+    c.mov_w(R3, ind(R5))
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_LOAD_DIR, ind(R5))
     c.bra("ok_redraw", wide=True)
@@ -1380,7 +1403,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.btst(1, R1)                            # [ENT]
     c.bne("kb_do_open")
     c.btst(1, R3)                            # [RIGHT]
-    c.beq("kb_chk_menu")
+    c.beq("kb_chk_menu", wide=True)
     c.label("kb_do_open")
     c.call(build_path_pc)
     c.mov_l(S_SEL, R1)
@@ -1389,6 +1412,24 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.movu_b(ind(R1), R2)                    # is_dir
     c.cmp(0, R2)
     c.beq("kb_open_file")
+    # Push current (S_SEL, S_TOP) onto NAV_STACK before entering subdirectory
+    c.mov_l(S_DEPTH, R5)
+    c.movu_w(ind(R5), R2)
+    c.cmp(MAX_NAV_DEPTH, R2)
+    c.bgeu("kb_dir_push_done")
+    c.mov_l(R2, R3)
+    c.shll(2, R3)
+    c.mov_l(NAV_STACK, R4)
+    c.add(R3, R4)
+    c.mov_l(S_SEL, R14)
+    c.movu_w(ind(R14), R3)
+    c.mov_w(R3, ind(R4))
+    c.mov_l(S_TOP, R14)
+    c.movu_w(ind(R14), R3)
+    c.mov_w(R3, disp(R4, 2))
+    c.label("kb_dir_push_done")
+    c.add(1, R2)
+    c.mov_w(R2, ind(R5))
     c.mov_l(CUR_PATH, R1)
     c.mov_l(TMP_PATH, R2)
     c.mov_l(256, R3)
@@ -1625,6 +1666,7 @@ def build_sd_files_app_with_info() -> tuple[bytes, dict[str, int]]:
         off_on_render=info["off_on_render"],
         off_on_exit=info["off_on_exit"],
         required_caps=CAP_CORE_UI | CAP_FS_READ | CAP_FS_WRITE,
+        app_ver=APP_VER,
     )
     return blob, info
 

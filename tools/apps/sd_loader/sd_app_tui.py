@@ -62,6 +62,7 @@ class SdAppReport:
     asset_size: int
     crc32: int
     disasm_checked: bool
+    app_ver: int = 0
     required_caps: int = 0
     min_api_size: int = 0
     unknown_opcodes: tuple[tuple[str, str], ...] = ()
@@ -69,6 +70,10 @@ class SdAppReport:
     @property
     def abi_ver(self) -> int:
         return self.abi_major
+
+    @property
+    def version_str(self) -> str:
+        return app_fmt.format_app_ver(self.app_ver)
 
     @property
     def arena_used(self) -> int:
@@ -179,6 +184,7 @@ def inspect_sd_app(
         asset_size=hdr.asset_size,
         crc32=hdr.crc32,
         disasm_checked=check_disasm,
+        app_ver=hdr.app_ver,
         required_caps=hdr.required_caps,
         min_api_size=hdr.min_api_size,
         unknown_opcodes=tuple(unknown),
@@ -371,7 +377,7 @@ def render_sd_app_report(
 
     lines.append("")
     lines.append(bundle_tui._c("产物明细", bundle_tui._BOLD, color=color))
-    headers = ["文件", "标题", "总大小", "Code+RO", ".bss", "CRC32", "反汇编"]
+    headers = ["文件", "标题", "版本", "总大小", "Code+RO", ".bss", "CRC32", "反汇编"]
     rows: list[list[str]] = []
     for r in reports:
         if not r.disasm_checked:
@@ -383,6 +389,7 @@ def render_sd_app_report(
         rows.append([
             bundle_tui._c(r.path.name, bundle_tui._BOLD, color=color),
             r.title,
+            r.version_str,
             f"{r.file_size} B",
             f"{r.code_size} B",
             f"{r.bss_size} B",
@@ -393,7 +400,7 @@ def render_sd_app_report(
         bundle_tui._draw_table(
             headers,
             rows,
-            aligns=["left", "left", "right", "right", "right", "left", "center"],
+            aligns=["left", "left", "left", "right", "right", "right", "left", "center"],
             color=color,
         )
     )

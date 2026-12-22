@@ -29,7 +29,7 @@ Create, package, and verify native RX71M `.APP` binaries (**frozen ABI v1**, mag
 
 Read these files first to stay aligned with the single source of truth:
 
-- `tools/apps/sd_loader/abi_spec.py` & `format.py` (80 B `SdAppHeader`, magic `ID52SD1\0`, 34-slot 136 B `HostApiTable` v1, capability flags, `pack_sd_app`, `unpack_sd_app`, `validate_app_for_host`)
+- `tools/apps/sd_loader/abi_spec.py` & `format.py` (80 B `SdAppHeader` with `app_ver` at `0x48` and `crc32` at `0x4C`, magic `ID52SD1\0`, 34-slot 136 B `HostApiTable` v1, capability flags, `pack_sd_app`, `unpack_sd_app`, `validate_app_for_host`)
 - `tools/apps/sd_loader/demo_app.py` (minimal `HELLO.APP` template with `on_exit` and two-pass linking)
 - `tools/apps/sd_files/__init__.py` & `tools/apps/storage_dump/__init__.py` (full managed FS, `request_tick`, and `on_exit` hardware cleanup examples)
 - `docs/sd-app-dev-guide.md` (full memory map, error codes `ERR_NO_SD..ERR_CLEANUP_FAIL`, and lifecycle rules)
@@ -59,9 +59,9 @@ Use two-pass assembly with `RxAsm` so 32-bit immediate lengths stay identical be
 1. Pass 1: Assemble with placeholder RAM addresses (`APP_LOAD_BASE + 0x200`, `APP_LOAD_BASE + 0x400`) to measure `code_padded_len = (len(probe_code) + 3) & ~3`.
 2. Compute `rodata_va = APP_LOAD_BASE + code_padded_len` and `bss_va = rodata_va + len(rodata)`.
 3. Pass 2: Assemble with exact `rodata_va` and `bss_va`, asserting `((len(final_code) + 3) & ~3) == code_padded_len`.
-4. Call `pack_sd_app(title=..., rx_code=final_code, off_on_enter=..., off_on_key=..., off_on_render=..., off_on_exit=..., rodata=bytes(rodata), bss_size=..., required_caps=..., assets=...)`.
+4. Call `pack_sd_app(title=..., rx_code=final_code, off_on_enter=..., off_on_key=..., off_on_render=..., off_on_exit=..., rodata=bytes(rodata), bss_size=..., required_caps=..., assets=..., app_ver=0x00MMmmpp)` (defaults to `0x00010000` / `v1.0.0`; `sd_loader` peeks `app_ver` at offset `0x48` to render `vM.m.p` in the browser list).
 
-Do not manually `word_swap` `rx_code` before calling `pack_sd_app`, because `pack_sd_app` swaps `rx_code`, keeps `rodata` unswapped, computes `min_api_size` from `required_caps`, and fills both header CRC32 and `asset_crc32`.
+Do not manually `word_swap` `rx_code` before calling `pack_sd_app`, because `pack_sd_app` swaps `rx_code`, keeps `rodata` unswapped, computes `min_api_size` from `required_caps`, and fills both header CRC32 (at `0x4C`, covering `header[0x00:0x4C] + payload`) and `asset_crc32`.
 
 ### 4. Validate Statically and with Unit Tests
 
