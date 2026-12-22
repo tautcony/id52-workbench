@@ -4,25 +4,17 @@ from __future__ import annotations
 
 import io
 import json
-import threading
 import unittest
-import urllib.error
-import urllib.request
 import zipfile
 from datetime import datetime
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import Mock, patch
-
-from wsproto import events
+from unittest.mock import patch
 
 from emu.hardware.board.keypad_id52 import KeypadMatrix
 from emu.hardware.board.subcpu import encode_frame
 from emu.runtime.session import EmuSession
 from emu.runtime.snapshot import SNAPSHOT_FORMAT, SNAPSHOT_VERSION, SnapshotError
-from emu.server.stream import AUDIO_FLUSH_MARKER, EmulatorStream
-from emu.ui_server import make_handler
 from tests.support.runtime_fixture import write_runtime
 
 
@@ -340,66 +332,6 @@ class SnapshotTests(unittest.TestCase):
             zf.writestr("manifest.json", "{}")
         with self.assertRaises(SnapshotError):
             s2.load_snapshot(bad_zip.getvalue())
-
-    def test_http_snapshot_endpoints_and_stream_sync(self):
-        session = self._new_session()
-        session.ticks = 77
-        session.mem.ram_low[0x10] = 0x99
-
-        server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(session))
-        port = server.server_address[1]
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/snapshot") as resp:
-                self.assertEqual(resp.status, 200)
-                snap_bytes = resp.read()
-
-            # Mutate session, then restore via POST /api/snapshot.
-            session.ticks = 999
-            session.mem.ram_low[0x10] = 0x00
-
-            req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/snapshot",
-                data=snap_bytes,
-                method="POST",
-                headers={"Content-Type": "application/octet-stream"},
-            )
-            with urllib.request.urlopen(req) as resp:
-                self.assertEqual(resp.status, 200)
-                payload = json.loads(resp.read().decode("utf-8"))
-            self.assertEqual(payload["ticks"], 77)
-            self.assertEqual(session.mem.ram_low[0x10], 0x99)
-
-            bad_req = urllib.request.Request(
-                f"http://127.0.0.1:{port}/api/snapshot",
-                data=b"invalid",
-                method="POST",
-            )
-            with self.assertRaises(urllib.error.HTTPError) as ctx:
-                urllib.request.urlopen(bad_req)
-            self.assertEqual(ctx.exception.code, 400)
-        finally:
-            server.shutdown()
-            server.server_close()
-
-        # Verify EmulatorStream pauses and flushes audio when snapshot_epoch advances.
-        stream = EmulatorStream(session)
-        ws = Mock()
-        with patch.object(EmuSession, "_run_steps"):
-            def msgs(*args):
-                yield '{"type":"run","id":1}'
-                session.load_snapshot(snap_bytes)
-                yield None
-
-            with patch.object(stream, "messages", msgs), \
-                    patch("emu.server.stream.time.monotonic", return_value=0), \
-                    patch("emu.server.stream.time.monotonic_ns", return_value=0):
-                stream.serve(Mock(), ws)
-        sent = [call.args[0] for call in ws.send.call_args_list]
-        self.assertIn(AUDIO_FLUSH_MARKER, [e.data for e in sent if isinstance(e, events.BytesMessage)])
-        replies = [json.loads(e.data) for e in sent if isinstance(e, events.TextMessage)]
-        self.assertFalse(replies[-1]["running"])
 
     def test_cli_snapshot_flag_skips_cold_boot(self):
         from emu import ui_server

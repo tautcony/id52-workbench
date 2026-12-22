@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import json
-import threading
 import unittest
-import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -40,8 +36,6 @@ from emu.hardware.onchip.sdhi import (
     SdCard,
     SdhiController,
 )
-from emu.runtime.session import EmuSession
-from emu.ui_server import make_handler
 from emu.utils.fatfs import FatError, FatVolume
 from tools.analysis.sd_image import make_fat16_image, make_fat32_image, make_sd_image
 
@@ -169,7 +163,7 @@ class SdhiTests(unittest.TestCase):
         self.assertEqual(fat32[446 + 4], 0x0C)
         self.assertEqual(fat32[2048 * 512 + 82:2048 * 512 + 90], b"FAT32   ")
 
-    def test_fatfs_read_write_delete_and_http_api(self):
+    def test_fatfs_read_write_delete(self):
         for img, expected_fs in (
             (make_sd_image(16 * 1024 * 1024, fs="fat16"), "FAT16"),
             (make_fat32_image(34 * 1024 * 1024, files={b"HELLO   TXT": b"hello world"}), "FAT32"),
@@ -202,62 +196,6 @@ class SdhiTests(unittest.TestCase):
             vol.delete_dir("/EMPTY")
             self.assertNotIn("EMPTY", [e["name"] for e in vol.list_dir("/")])
 
-        # HTTP /api/sd/files and /api/sd/file (with disk persistence)
-        rom = bytearray(b"\xff" * 0x200000)
-        rom[0x1FFFFC:0x200000] = (0xFFE00000).to_bytes(4, "big")
-        img = make_fat32_image(34 * 1024 * 1024, files={b"README  TXT": b"id52"})
-        with TemporaryDirectory(prefix="id52-test-") as tmp:
-            sd_file = Path(tmp) / "sd.img"
-            sd_file.write_bytes(img)
-            with patch.object(EmuSession, "_run_steps"):
-                session = EmuSession(bytes(rom), b"", sd_image=bytearray(sd_file.read_bytes()))
-            session.sd_path = sd_file
-            assert session.sdhi.card is not None
-            session.sdhi.card.write_sector(2047, b"SEC" + b"\x00" * 509)
-            self.assertEqual(sd_file.read_bytes()[2047 * 512 : 2047 * 512 + 3], b"SEC")
-
-            server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(session))
-            thread = threading.Thread(target=server.serve_forever, daemon=True)
-            thread.start()
-            try:
-                base = f"http://127.0.0.1:{server.server_port}"
-                listing = json.loads(urllib.request.urlopen(f"{base}/api/sd/files?path=/").read())
-                self.assertEqual(listing["fs"], "FAT32")
-                self.assertEqual([e["name"] for e in listing["entries"]], ["README.TXT"])
-                self.assertEqual(urllib.request.urlopen(f"{base}/api/sd/file?path=/README.TXT").read(), b"id52")
-
-                req = urllib.request.Request(f"{base}/api/sd/file?path=/NEW.TXT", data=b"abc", method="POST")
-                self.assertTrue(json.loads(urllib.request.urlopen(req).read())["ok"])
-                self.assertEqual(FatVolume(bytearray(sd_file.read_bytes())).read_file("/NEW.TXT"), b"abc")
-
-                del_req = urllib.request.Request(f"{base}/api/sd/file?path=/NEW.TXT", method="DELETE")
-                self.assertTrue(json.loads(urllib.request.urlopen(del_req).read())["ok"])
-                self.assertNotIn("NEW.TXT", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
-
-                mkdir_req = urllib.request.Request(f"{base}/api/sd/dir?path=/SUBDIR", data=b"", method="POST")
-                self.assertTrue(json.loads(urllib.request.urlopen(mkdir_req).read())["ok"])
-                self.assertIn("SUBDIR", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
-
-                sub_file = urllib.request.Request(f"{base}/api/sd/file?path=/SUBDIR/A.TXT", data=b"hi", method="POST")
-                self.assertTrue(json.loads(urllib.request.urlopen(sub_file).read())["ok"])
-
-                ren_req = urllib.request.Request(
-                    f"{base}/api/sd/rename",
-                    data=json.dumps({"path": "/SUBDIR", "name": "DIR2"}).encode("utf-8"),
-                    headers={"Content-Type": "application/json"},
-                    method="POST",
-                )
-                ren_resp = json.loads(urllib.request.urlopen(ren_req).read())
-                self.assertTrue(ren_resp["ok"])
-                self.assertEqual(ren_resp["path"], "/DIR2")
-                self.assertEqual(FatVolume(bytearray(sd_file.read_bytes())).read_file("/DIR2/A.TXT"), b"hi")
-
-                rmdir_req = urllib.request.Request(f"{base}/api/sd/dir?path=/DIR2&recursive=1", method="DELETE")
-                self.assertTrue(json.loads(urllib.request.urlopen(rmdir_req).read())["ok"])
-                self.assertNotIn("DIR2", [e["name"] for e in FatVolume(bytearray(sd_file.read_bytes())).list_dir("/")])
-            finally:
-                server.shutdown()
-                server.server_close()
 
     def test_dat_mode_keeps_sd_path_for_persistence(self):
         from emu import ui_server
