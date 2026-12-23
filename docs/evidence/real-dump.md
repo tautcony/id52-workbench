@@ -1,16 +1,22 @@
-# ID-52 原厂存储布局与实机全存储转储（`Dump/`）核查记录
+# ID-52 原厂存储布局与实机全存储转储（`Dump/`、`Dump2/`）核查记录
 
-本文件以原厂 `52E127.dat`（`header_versions=['4.01', '3.02-E00', '3.61-000', '1.80', '3.31', '1.00', '1.00']`）与日版 ICF 夹具（`52_JPN_250909.icf` → `build/tests/fixtures/eeprom.bin`）为基准，结合 `Dump/` 下 8 份实机非易失存储转储文件与原厂 1.27 启动探针，整理 ID-52 各存储器的原厂分区、完整空白擦除块、运行时映射与关键数据语义。
+本文件以原厂 `52E127.dat`（`header_versions=['4.01', '3.02-E00', '3.61-000', '1.80', '3.31', '1.00', '1.00']`）与日版 ICF 夹具（`52_JPN_250909.icf` → `build/tests/fixtures/eeprom.bin`）为基准，结合首次 `Dump/`（v1.0，8 份 NVM）与最新 `Dump2/`（v1.3.0 NVM+RAM + v1.3.2 NVM 复测，13 份文件）实机转储及原厂 1.27 启动探针，整理 ID-52 各存储器的原厂分区、完整空白擦除块、运行时映射、RAM 快照与关键数据语义。
 
 ## 当前转储工具与历史证据边界
 
-本文件中的实机统计来自历史 8 文件转储。当前 `SD_DUMP.APP` v1.2.0 增加了诊断和 FCU 镜像，尚无本次版本的实机转储结果。历史文件的哈希、空白比例及实机结论保持原有口径。
+本文件中的分区基线统计沿用首次 8 文件转储（`Dump/`，v1.0），并在各节同步纳入 `Dump2/` 全面复核结果。五次实机采集脉络如下：
 
-默认输出为 `CODE_LO.BIN`、`CODE_HI.BIN`、`DATAFLSH.BIN`、`OPT_MEM.BIN`、`NOR_P0.BIN`、`NOR_P1.BIN`、`SPI_NOR.BIN`、`EEPROM.BIN`、`DIAG.BIN`（192 B）及 `FCU_FW.BIN`（4 KiB），共 38,605,056 B。确认页 [UP/DN] 可额外选择 `RX_RAM.BIN`（512 KiB）、`ECCRAM.BIN`（32 KiB）、`EXT_SRAM.BIN`（2 MiB），合计 41,259,264 B。RAM 是运行中采样，不能视作同一时刻的完整快照。
+1. **`Dump/`（v1.0，8 份 NVM）**：首次全非易失转储（38,600,768 B），`SPI_NOR.BIN` 未校验 `R1` 返回码而落盘 512 KiB 全 `0xFF`。
+2. **v1.2.0 实机测试**：在 `SPI_NOR.BIN` 触发 `ERR: SPI READ TIMEOUT`（`OP=00000001`）中止，证实运行期 DSP 总线竞争。
+3. **`Dump2/` 首轮（v1.3.0 NVM+RAM 模式，2026-12-22 22:38）**：完成全部 13 项采集，产出 3 份运行期 RAM 快照（`RX_RAM.BIN`、`ECCRAM.BIN`、`EXT_SRAM.BIN`）。
+4. **`Dump2/` 二轮（v1.3.1 NVM 模式，2026-12-22 22:53–22:55）**：验证 `SPI_NOR.BIN` 超时删除与 `SPI_NOR.ERR` 落盘，定位 Data Flash 缺少 `0xB3` Forced Stop 复位导致 `DF=03`。
+5. **`Dump2/` 最新复测（v1.3.2 NVM 模式）**：覆盖更新 9 份非易失镜像与诊断文件（`DIAG.BIN` 版本 `0x00010302`），**Data Flash 硬件 Blank Check 首次在真机全部通过（`DF_RC=0`、`NONBLANK=0`、`BLK=1024`、`FASTAT=0x00`、`FSTATR=0x00008000`、`FPCKAR=0x003C`）**，未生成 `DF_DIAG.ERR`；`SPI_NOR.BIN` 预期跳过并落盘 `SPI_NOR.ERR`（`DF=00`）。当前 `Dump2/` 中 9 份 NVM + `SPI_NOR.ERR` 来自 v1.3.2，3 份 RAM 快照保留自同机 v1.3.0 采集。
 
-`DIAG.BIN` 由当前程序生成，包含 `ID52DIAG` 标识、应用版本、SPCC、两页 NOR Autoselect ID、SPI JEDEC ID、Data Flash Blank Check 返回状态、非空块数及 128 B 位图。位图每位对应一个 64 B 块，置位表示硬件判为非空。检查返回状态后才解释位图，失败时不能将未设置位当作空白。完成页的 `DIAG WARN: SPI=… DF=…` 提示诊断异常，需保留文件核查。
+`SD_DUMP.APP` **v1.3.2** 延续安全队列顺序——先转储快速诊断与无总线竞争区域，将 `SPI_NOR.BIN` 置于 NVM 队列末尾：依次为 `DIAG.BIN`（192 B）、`OPT_MEM.BIN`、`FCU_FW.BIN`（4 KiB）、`DATAFLSH.BIN`、`EEPROM.BIN`、`CODE_LO.BIN`、`CODE_HI.BIN`、`NOR_P0.BIN`、`NOR_P1.BIN`、`SPI_NOR.BIN`，共 38,605,056 B；确认页 [UP/DN] 可额外选择 `RX_RAM.BIN`（512 KiB）、`ECCRAM.BIN`（32 KiB）、`EXT_SRAM.BIN`（2 MiB），合计 41,259,264 B。RAM 是运行中采样，不能视作同一时刻的完整快照。
 
-转储 `SPI_NOR.BIN` 时，原生接口报告[忙轮询超时](../sd-app-dev-guide.md)会中止转储。EEPROM 读取失败也会中止转储。读取、打开、写入或关闭失败时请记录屏幕上的返回码。写入返回成功但实际字节数与请求不符时，程序显示 `ERR: SD WRITE FAILED` 和 `OP=FFFFFFFF`。中止或失败留下的文件可能不完整，应核对大小。
+`DIAG.BIN` 由当前程序生成，包含 `ID52DIAG` 标识、应用版本、SPCC、两页 NOR Autoselect ID、SPI JEDEC ID、Data Flash Blank Check 返回状态与非空块数、FACI 寄存器快照（`FSTATR`/`FASTAT`/`FENTRYR`/`FPCKAR`/`BLK`）及 128 B 位图。位图每位对应一个 64 B 块，置位表示硬件判为非空。v1.3.2 对齐原厂 1.27 FACI 初始化流程（`FCURAME` 拷贝后进入 P/E 模式、清 `FASTAT` 并发送 `0xB3` Forced Stop 等待 `FRDY`），在真机取得 `DF_RC=0`、1,024 / 1,024 块全空实证；仅当 `DF_RC != 0` 时才会额外生成 `DF_DIAG.ERR`。
+
+自 v1.3.1 起，转储 `SPI_NOR.BIN` 若原生接口报告[忙轮询超时](../sd-app-dev-guide.md)（如运行期 DSP 占用共享 SPI 总线返回 `R1=1`），程序会关闭并删除不完整的 `SPI_NOR.BIN`，在同目录生成 `SPI_NOR.ERR` 写入可读错误原因、返回码、偏移、`JEDEC` 3 字节与状态、`SD`/`DF` 状态码，随后继续完成剩余目标；完成页不再刷出十六进制 `WARN:` 行，有跳过区块时仅显示 `DONE (WITH SKIPS)` 与 `SKIPPED: <区块名>`（如 `SKIPPED: SPI_NOR`）。EEPROM 读取、文件打开/写入/关闭失败仍会中止并显示返回码；写入返回成功但实际字节数与请求不符时显示 `ERR: SD WRITE FAILED` 和 `OP=FFFFFFFF`。
 
 从仓库根目录构建测试卡上的应用。
 
@@ -35,11 +41,11 @@ uv run --locked python -m tools.apps.storage_dump
 
 ### 本轮关键结论
 
-- **原厂可利用完整空白擦除块集中在 Code Flash 高区与 NOR Page 0 Bank 1**：按硬件擦除粒度统计，原厂 1.27 镜像在 Code Flash 高区拥有 **432 KiB**（12 × 32 KiB + 6 × 8 KiB）完整空白块，在 NOR Page 0 Bank 1 拥有 **1,664 KiB**（13 × 128 KiB）完整空白扇区；当前实机因运行期写入与非原厂改动，剩余完整空白块分别为 **336 KiB** 与 **1,024 KiB**。完整空白块仅表示数据与擦除边界满足条件，不代表固件升级后能够永久保留。
+- **原厂可利用完整空白擦除块集中在 Code Flash 高区与 NOR Page 0 Bank 1**：按硬件擦除粒度统计，原厂 1.27 镜像在 Code Flash 高区拥有 **432 KiB**（12 × 32 KiB + 6 × 8 KiB）完整空白块，在 NOR Page 0 Bank 1 拥有 **1,664 KiB**（13 × 128 KiB）完整空白扇区；`Dump/` 实机剩余完整空白块分别为 **336 KiB** 与 **1,024 KiB**，`Dump2/`（`DX3867 V3.31.5b6`）剩余分别为 **336 KiB** 与 **1,280 KiB**（Bank 1 释放 2 个 128 KiB 扇区）。完整空白块仅表示数据与擦除边界满足条件，不代表固件升级后能够永久保留。
 - **副控辅助代码传输路径已闭环（A 级）**：`CODE_HI.BIN` 尾部的 `0xFFFFD800..0xFFFFDB57`（856 B ARM Thumb-2 片段）已在主控 1.27 固件中定位到完整发送链（`0xFFE658DB` 设长度 `0x358` → `0xFFE65603` 载入 `0xFFFFD800` → `0xFFE65AF6` → `0xFFE96EC3` 通过副控 GPIO 握手发送）。
-- **EEPROM 运行时 RAM 镜像映射已确认（A 级）**：实机 EEPROM 与 ICF 夹具两组冷启动均观察到连续 428 次读取，将 `EEPROM 0x3AF40..0x3E4B2`（13,683 B）整体镜像至 `RAM 0x3BBD4..0x3F146`，满足 `RAM 地址 = EEPROM 地址 + 0xC94`。
-- **EEPROM 全片 256 KiB 已完成分区拆解**：结合原厂 ROM 克隆范围表（`0xFFE25860..0xFFE258C0`）、ICF 对照与记录步长分析，补齐了呼叫频道、频道状态位图、25 对程序扫描边界、26 组存储库、50 槽接收历史、300 条 GPS 记忆、VFO 波段与活动呼号区、以及 187 项射频校准表（`0x3FA80..0x3FDFB`）的精确边界。
-- **Data Flash、`NOR_P1.BIN` 与 `SPI_NOR.BIN` 仍属 D 级边界**：Data Flash 呈现 64 B 硬件擦除边界同步的 `FF/00/FF` 读出偏置，未采集 FACI Blank Check 前禁止盲写；`NOR_P1.BIN` 与 `SPI_NOR.BIN` 全为 `0xFF`，需实机读器件 ID 区分物理空白与读取路径问题。
+- **EEPROM 运行时 RAM 镜像与校准表已在真机 RAM 零差异实证（A 级）**：模拟冷启动预测的 `EEPROM 0x3AF40..0x3E4B2`（13,683 B）→ `RAM 0x3BBD4..0x3F146` 镜像（`RAM = EEPROM + 0xC94`）、射频校准工作表（`0x41BF0..0x41F6B`，892 B）、校准缓存（`0x42810..0x42B8B`，892 B）以及 Bootloader RAM 自刷写器（`0x7D300..0x7D6B3`，948 B）均与 `Dump2/RX_RAM.BIN` **0 B 差异**逐字节吻合。
+- **EEPROM 全片 256 KiB 已完成分区拆解**：结合原厂 ROM 克隆范围表（`0xFFE25860..0xFFE258C0`）、ICF 对照与记录步长分析，补齐了呼叫频道、频道状态位图、25 对程序扫描边界、26 组存储库、50 槽接收历史、300 条 GPS 记忆、VFO 波段与活动呼号区、以及 187 项射频校准表（`0x3FA80..0x3FDFB`）的精确边界；`Dump2/EEPROM.BIN` 相对 `Dump/` 仅变动 113 B（全部位于运行设置、VFO/DV 状态与非克隆机内状态区），校准表与设备标识区完全不变。
+- **`NOR_P1.BIN`（16 MiB）与片内 `Data Flash`（64 KiB）物理空白、以及 `SPI_NOR.BIN` 总线竞争已全部 A 级实证闭环**：`Dump2/DIAG.BIN`（v1.3.2，`ver = 0x00010302`）测得 NOR Page 0/Page 1 Autoselect ID 均为 `009D 227E 2222 2201`（ISSI `IS29GL256`，32 MiB），实证 `NOR_P1.BIN` 全部 16 MiB 物理空白；补齐原厂 `0xB3` Forced Stop 初始化后，Data Flash FACI Blank Check 扫完全部 **1,024 × 64 B 块零错误通过**（`DF_RC=0`、`NONBLANK=0`、`BLK=1024`、`FASTAT=0x00`、`FSTATR=0x00008000`、`FPCKAR=0x003C`、位图 `0 / 1,024`），彻底证实 64 KiB Data Flash 全片物理空白（五次普通读取互异系未编程浮栅亚稳态特征）；`SPI_NOR.ERR` 实机验证超时跳过生效（`RC=00000001 OFF=00000000 JEDEC=FF FF FF ST=00 SD=04 DF=00`）。
 
 ### 复现与口径
 
@@ -72,20 +78,40 @@ uv run --locked python -m tools.analysis.calibration_fields | diff -u docs/evide
 
 总大小：38,600,768 B（36.81 MiB）。
 
-### 2.2 各存储器空余空间总表
+### 2.2 `Dump2/` 13 份转储文件完整校验与变更对照
+
+| 文件名 | 大小 | 采集版本 | 非 `0xFF` 字节（占比） | 非 `0x00` 字节 | 相对 `Dump/` 差异 | SHA-256 |
+| --- | ---: | --- | ---: | ---: | --- | --- |
+| `DIAG.BIN` | 192 B | v1.3.2 | 186 B (96.9%) | 36 B | 新增（`DF_RC=0`） | `840c7a3e0362bfe2dcc28da43162ecd3b2630057bcd2d1e853152f56fb4828b5` |
+| `OPT_MEM.BIN` | 64 B | v1.3.2 | 10 B (15.6%) | 64 B | 0 B（一致） | `73b96b0e2b6b1956f451d856b4d9b4b460410943bc2b7491f5db8accee414f18` |
+| `FCU_FW.BIN` | 4,096 B | v1.3.2 | 1,645 B (40.2%) | 4,068 B | 新增 | `29811f19ac277a147f04c6aeb1eb41543da37876146200a4a83458bb0e63b676` |
+| `DATAFLSH.BIN` | 65,536 B | v1.3.2 | 36,050 B (55.0%) | 39,079 B | 2,264 B / 2,446 bit | `0da3d54dcc0ef0bfaeb7a0498a6c18fd9620bd86300d6c29b92e21d0b0ddb3eb` |
+| `EEPROM.BIN` | 262,144 B | v1.3.2 | 190,178 B (72.5%) | 251,929 B | 113 B / 313 bit | `39a99c318d058f02db2ff84c72d2f7e34796e7d419d2605e66c7a417ed1d9849` |
+| `CODE_LO.BIN` | 2,097,152 B | v1.3.2 | 1,644,355 B (78.4%) | 1,905,904 B | 26,977 B（固件更新） | `255c2ec997267cd4b119485c1147a4bf5a3ef1798df701e7905f95f64dce4f8b` |
+| `CODE_HI.BIN` | 2,097,152 B | v1.3.2 | 1,651,721 B (78.8%) | 1,905,636 B | 26,977 B（固件更新） | `328156ac21fbf8184d1d745881476cbb0d27a045ea7292ba4a8b9b1c3dd7c953` |
+| `NOR_P0.BIN` | 16,777,216 B | v1.3.2 | 11,403,349 B (68.0%) | 14,133,208 B | 467,178 B（`V3.31.5b6`） | `ec8f51eba06059d027edeb322d6afb49262167af090fd26a69a97f1f2abffb6c` |
+| `NOR_P1.BIN` | 16,777,216 B | v1.3.2 | 0 B (0.0%) | 16,777,216 B | 0 B（一致） | `dffab0dd410657cb30c7b2fd7f2586a4792e8472e58882b3532581f8111a646d` |
+| `SPI_NOR.ERR` | 128 B | v1.3.2 | 128 B (100.0%) | 128 B | 替代 `SPI_NOR.BIN` | `6cdabd1af65e585cd41a0a28c8fc4e824de9963b093041ec1a50c9abf623450d` |
+| `RX_RAM.BIN` | 524,288 B | v1.3.0 | 497,324 B (94.9%) | 400,873 B | 新增（运行期快照） | `0f91f63e1746c46e7e5f43bb6796670b5d8a520958ece008196fa426008a3504` |
+| `ECCRAM.BIN` | 32,768 B | v1.3.0 | 32,666 B (99.7%) | 22,631 B | 新增（运行期快照） | `86d92c40e0282700d75006cda8a9e1f7019881a82e7a42f435c1e99dd4fd5f98` |
+| `EXT_SRAM.BIN` | 2,097,152 B | v1.3.0 | 1,899,104 B (90.6%) | 1,719,771 B | 新增（运行期快照） | `2a44ac3cc73d48225ec2791372c00319895557cccd78101d082cd32b16ad28d7` |
+
+总大小：40,735,104 B（38.85 MiB，不含被跳过删除的 512 KiB `SPI_NOR.BIN`）。
+
+### 2.3 各存储器空余空间总表
 
 | 存储器 | 容量 | 擦除/写入粒度 | 原生用途 | 原厂 1.27 完整空白块 | 当前实机完整空白块 | 证据等级 |
 | --- | ---: | --- | --- | ---: | ---: | --- |
-| Code Flash 高区 | 2 MiB | 32 KiB / 末 64 KiB 为 8 KiB | 主固件、常量、副控载荷、Bootloader | **432 KiB** | **336 KiB** | A / B |
+| Code Flash 高区 | 2 MiB | 32 KiB / 末 64 KiB 为 8 KiB | 主固件、常量、副控载荷、Bootloader | **432 KiB** | **336 KiB**（`Dump/` 与 `Dump2/` 一致） | A / B |
 | Code Flash 低区 | 2 MiB | 32 KiB | 固件升级暂存区 | — | 升级流程占用 | A / B |
-| Data Flash | 64 KiB | 64 B 擦 / 4 B 写 | 未发现原厂业务读写 | 未确认 | 未确认 | A / D |
+| Data Flash | 64 KiB | 64 B 擦 / 4 B 写 | 未发现原厂业务读写 | — | **64 KiB**（1,024 × 64 B，FACI Blank Check 全空实证） | A |
 | NOR Page 0 Bank 0 | 128 KiB | 128 KiB 扇区 | 界面及频率字形 | 0 | 0 | B |
-| NOR Page 0 Bank 1 | 14.875 MiB | 128 KiB 扇区 | 图像、字库、菜单资源 | **1,664 KiB** | **1,024 KiB** | B |
+| NOR Page 0 Bank 1 | 14.875 MiB | 128 KiB 扇区 | 图像、字库、菜单资源 | **1,664 KiB** | **1,024 KiB**（`Dump/`）/ **1,280 KiB**（`Dump2/`） | B |
 | NOR Page 0 Bank 2 | 640 KiB | 128 KiB 扇区 | ADPCM 语音 | 0 | 0 | B |
 | NOR Page 0 Bank 3 | 128 KiB | 128 KiB 扇区 | 仅末尾 16 B 版本标记 | 0 | 0 | B |
 | NOR Page 0 尾部 | 256 KiB | 128 KiB 扇区 | 用户开机图（更换时整区擦除） | 原厂全 FF（256 KiB） | 已使用（剩 82,928 B 尾部 FF） | A / B |
-| NOR Page 1 | 16 MiB | 128 KiB 扇区 | 尚未发现原厂用途 | — | 全 FF，读取有效性待确认 | D |
-| SPI NOR | 512 KiB | 4 KiB / 64 KiB | DSP 引导及固件（`component3` 占低 256 KiB） | 见注 | 全 FF，读取有效性待确认 | B / D |
+| NOR Page 1 | 16 MiB | 128 KiB 扇区 | 尚未发现原厂用途 | — | **16 MiB**（全 FF，Autoselect ID 实证） | A |
+| SPI NOR | 512 KiB | 4 KiB / 64 KiB | DSP 引导及固件（`component3` 占低 256 KiB） | 见注 | 运行期 DSP 占线不可读（需离线/复位窗口） | A / B |
 | EEPROM | 256 KiB | 字节写（64 B 页交织） | 频道、台站、设置、校准、设备标识 | — | 有大量空槽与 3,840 B 连续全 FF | A / B / C |
 | Option Memory | 64 B | 芯片配置区 | 端序、串行保护与认证 ID | 不适用 | 不适用 | B |
 
@@ -122,8 +148,9 @@ Code Flash 高区 (2 MiB, VA 0xFFE00000..0xFFFFFFFF, 文件偏移 0x000000..0x1F
 | 当前实机完整空白块 | `0x1B0000..0x1EFFFF` | 256 KiB | 8 个完整 32 KiB 擦除块 |
 | 当前实机完整空白块 | `0x1F0000..0x1FBFFF` | 48 KiB | 6 个完整 8 KiB 擦除块 |
 
-- **最后两个 8 KiB 块必须保留**：`0x1FC000..0x1FDFFF`（尾部含副控辅助代码）与 `0x1FE000..0x1FFFFF`（原厂 Bootloader）均与原厂 1.27 逐字节一致。
-- **低区（`CODE_LO.BIN`）**：在 `0x000000..0x1FD7FF` 与 `CODE_HI.BIN` 完全一致；最后 10,240 B（`0x1FD800..0x1FFFFF`）全 FF，符合原厂升级完成后擦除 `0xFFDF8000` 清除升级标记且不复制尾段的行为。
+- **最后两个 8 KiB 块必须保留**：`0x1FC000..0x1FDFFF`（尾部含副控辅助代码）与 `0x1FE000..0x1FFFFF`（原厂 Bootloader）在 `Dump/` 与 `Dump2/` 中均与原厂 1.27 逐字节一致。
+- **低区（`CODE_LO.BIN`）**：在 `Dump/` 与 `Dump2/` 中均于 `0x000000..0x1FD7FF` 与对应 `CODE_HI.BIN` 完全一致，末 10,240 B（`0x1FD800..0x1FFFFF`）全 FF，符合原厂升级完成后擦除 `0xFFDF8000` 清除升级标记且不复制尾段的行为。
+- **`Dump2/` 固件更新复核**：`Dump2/CODE_HI.BIN`（配套 Bank 1 版本 `DX3867 V3.31.5b6`）相对原厂 1.27 在主代码段差 18,539 B、在原厂空白段占 46,800 B（相对 `Dump/` 共变动 26,977 B，主要集中在 `0x190000..0x19FFFF` 与 `0x1A8000..0x1AFFFF`），完整空白块位置与总容量保持 **336 KiB** 不变。
 
 ### 3.3 副控辅助代码（`0xFFFFD800`）传输路径（A 级）
 
@@ -181,16 +208,17 @@ NOR Page 0 (16 MiB, VA 0x05000000..0x05FFFFFF, 128 × 128 KiB 扇区)
 | --- | --- | ---: | --- |
 | 原厂 1.27 Bank 1 完整空白扇区 | `0xD40000..0xEDFFFF` | 1,664 KiB | 13 个完整 128 KiB 擦除扇区 |
 | 当前实机 Bank 1 完整空白扇区 | `0xD80000..0xDBFFFF` | 256 KiB | 2 个完整 128 KiB 擦除扇区 |
-| 当前实机 Bank 1 完整空白扇区 | `0xE20000..0xEDFFFF` | 768 KiB | 6 个完整 128 KiB 擦除扇区（合计 1,024 KiB） |
+| `Dump/` 实机 Bank 1 完整空白扇区 | `0xE20000..0xEDFFFF` | 768 KiB | 6 个完整 128 KiB 擦除扇区（合计 1,024 KiB） |
+| `Dump2/` 实机 Bank 1 完整空白扇区 | `0xD80000..0xDBFFFF`、`0xDE0000..0xEDFFFF` | 256 + 1,024 KiB | 10 个完整 128 KiB 擦除扇区（合计 **1,280 KiB**，`DX3867 V3.31.5b6`，相对原厂总差异 476,994 B） |
 | Bank 0 / 2 / 3 尾部空白 | `0x003CD8..0x01FFEF`、`0xF8A5AE..0xF9FFEF`、`0xFA0000..0xFBFFEF` | 115,480 / 88,642 / 131,056 B | 末尾 16 B 均存有版本标记，不含完整 128 KiB 空白扇区 |
 
 - **Bank 3 五版核查（B 级）**：在原厂 **1.22、1.23、1.25、1.26、1.27** 五个版本的 `component4.bin` 中，`0xFA0000..0xFBFFEF` 均全为 `0xFF`，仅末 16 B 存有 `DX3867 V1.00    `。
 - **尾部开机图（`0xFC0000..0xFEBBFF`，A / B 级）**：长度 `0x2BC00 = 179,200 B`（`320 × 280 × 2`）。相邻像素三通道绝对差均值在步长 319、320、321 下，大端 RGB565 为 `5.880 / 4.639 / 6.181`，小端为 `13.895 / 12.503 / 14.341`，确认大端行宽 320。[probe_dump_layout.py](../../tools/analysis/probe_dump_layout.py) 将 `NOR_P0.BIN` 尾 256 KiB 挂载至原厂 1.27 模拟器后，冷启动在 `0xFFF2D0E2` 将该区域完整拷入显示缓冲 `0xB8DC` 并在 LCD 上输出一致帧。
 
-### 4.3 `NOR_P1.BIN`（Page 1，16 MiB）与 `SPI_NOR.BIN`（512 KiB）
+### 4.3 `NOR_P1.BIN`（Page 1，16 MiB）与 `SPI_NOR.ERR`（`IC20` 总线竞争实证）
 
-- `NOR_P1.BIN`（16 MiB）与 `SPI_NOR.BIN`（512 KiB）转储结果均全为 `0xFF`（D 级）。
-- 当前不能区分“芯片物理为空”与“转储读取路径/片选未命中有效内容”（`storage_dump` 切换 `PG4=1` 后无同步屏障，SPI 读路径需核对 `CS#` 与器件响应）。需在实机读取 `IS29GL256` / `EN25Q40B` 器件 ID 后再定性。
+- **`NOR_P1.BIN`（16 MiB，A 级物理空片已实证）**：五次实机转储（`Dump/` v1.0、v1.2.0、`Dump2/` v1.3.0、v1.3.1 与 v1.3.2）均全为 `0xFF`（SHA-256 同为 `dffab0dd410657cb…`）。`Dump2/DIAG.BIN`（v1.3.2，`magic = ID52DIAG`，`ver = 0x00010302`）对 Page 0 与 Page 1 分别执行 CFI/Autoselect 命令后均返回完全一致的 4 字芯片 ID **`009D 227E 2222 2201`**（ISSI **`IS29GL256`**，256 Mbit = 32 MiB），直接证明 `PG4=1` 切页与外部总线选通完全有效，且 `IC27` 高 16 MiB 当前整片处于物理擦除空白态。
+- **`SPI_NOR.ERR`（128 B，A 级根因双重实证）**：`Dump2/DIAG.BIN`（v1.3.2）中 `SPI JEDEC` 读回 **`FF FF FF`**（`st = 00`，表示 `SCIFA10` 同步移位未超时，但 MISO 线上未收到有效器件应答），随后 `fn_spi_read`（`0xFFE8F452`）在偏移 `0x00000000` 即因状态寄存器 `0x05`（RDSR）返回 `0xFF`（WIP=1）超过 5 轮而超时（`RC=00000001`）。v1.3.2 在真机上按预期自动删除不完整的 `SPI_NOR.BIN` 并落盘 `SPI_NOR.ERR`（`TARGET: SPI_NOR.BIN / ERROR: SPI READ TIMEOUT (DSP BUS CONTENTION) / RC=00000001 OFF=00000000 / JEDEC=FF FF FF ST=00 / SD=04 DF=00`）。结合原厂 1.27 反汇编（仅在冷启动 DSP 上电前 `0xFFEB80AC → 0xFFE8F565` 与固件升级 DSP 复位窗口 `0xFFEAD325 → 0xFFE8F60B` 访问 `IC20`），双重证实运行期 DSP 占线导致 `IC20` 不可直读；若需真实 `IC20` 镜像须在 DSP 复位窗口或离线夹具采集。
 
 ## 5. 外部 I²C EEPROM（`EEPROM.BIN`，256 KiB）
 
@@ -262,7 +290,9 @@ RAM     0x3BBD4..0x3F146
 RAM 地址 = EEPROM 地址 + 0xC94
 ```
 
-该映射覆盖全部主系统设置区，后续核对配置字节时须区分 EEPROM 逻辑偏移与 RAM 运行地址，不能混用。
+该映射覆盖全部主系统设置区，后续核对配置字节时须区分 EEPROM 逻辑偏移与 RAM 运行地址，不能混用。**真机 RAM 核验**：将 `Dump2/EEPROM.BIN` `0x3AF40..0x3E4B2`（13,683 B）与 `Dump2/RX_RAM.BIN` `0x3BBD4..0x3F146` 逐字节比对，差异为 **0 B**，在真机运行态直接闭环该映射。
+
+**`Dump2/EEPROM.BIN` 相对 `Dump/` 变动核查**：两次实机转储仅相差 **113 B（313 bit）**，全部集中在主系统运行设置（`0x3C9F9..0x3CF11`，48 B）、VFO/DV/DR 活动状态（`0x3E4C1..0x3E9A5`，39 B）及非克隆机内状态区（`0x3F95F..0x3F981`，26 B）；全部频道表、广播表、2,500 条中继台站、射频校准表（`0x3FA00..0x3FDFB`）及设备标识区（`0x3FF00..0x3FF1F`）均为 **0 B 差异**。
 
 ### 5.3 频道、广播与台站记录解码
 
@@ -352,8 +382,9 @@ RAM 地址 = EEPROM 地址 + 0xC94
 
 错开 32 B 比较有 502,939 / 524,032 位不同（95.97%），错开 64 B 降至 21,039 / 523,776（4.02%）；1,024 行含 1,022 种不同内容，四个 16 KiB 切片偏离位数依次为 2,639 / 2,680 / 2,797 / 2,656，排除简单重复拷贝。
 
-- **硬件规范与驱动核查（A / D 级）**：[瑞萨 RX64M/RX71M Flash 手册](https://www.renesas.com/en/document/mah/rx64m-group-rx71m-group-flash-memory-users-manual-hardware-interface-rev121)第 4.5 节与第 6.3.14 节明确规定 Data Flash 擦除单位为 64 B，**擦除后未编程单元普通读值未定义，判空必须使用 Blank Check 命令**。原厂 1.27 的 FACI 底层库（`0xFFECA29A` 切换 `FENTRYR`、`0xFFEC9DA6/DA2` 参数检查、`0xFFECA359` 擦除循环、`0xFFECA45C` 编程循环）虽支持 Data Flash 地址段，但公开跳板的直接上层调用（`0xFFEADA2B`）仅指向低区 Code Flash（`0xFFC00000`）升级路径，未发现写 Data Flash 的原厂业务调用。
-- **结论与下一步判据**：当前最符合证据的解释是未编程单元在普通读取下呈现与 64 B 硬件块同步的偏置，但尚不能排除历史写入。下一步须在实机对 1,024 个 64 B 块逐块采集硬件 Blank Check 状态后再判定是否可分配。
+- **硬件规范与驱动核查（A 级）**：[瑞萨 RX64M/RX71M Flash 手册](https://www.renesas.com/en/document/mah/rx64m-group-rx71m-group-flash-memory-users-manual-hardware-interface-rev121)第 4.5 节与第 6.3.14 节明确规定 Data Flash 擦除单位为 64 B，**擦除后未编程单元普通读值未定义，判空必须使用 Blank Check 命令**。原厂 1.27 的 FACI 底层库（`0xFFECA29A` 切换 `FENTRYR`、`0xFFEC9DA6/DA2` 参数检查、`0xFFECA359` 擦除循环、`0xFFECA45C` 编程循环）虽支持 Data Flash 地址段，但公开跳板的直接上层调用（`0xFFEADA2B`）仅指向低区 Code Flash（`0xFFC00000`）升级路径，未发现写 Data Flash 的原厂业务调用。
+- **五次实机普通读取交叉验证（`Dump/` 至 `Dump2/` v1.3.2）**：五次独立实机转储在未发生任何 Data Flash 写操作的情况下均互不相同——首次 `Dump/`（SHA-256 `877d58f4…`，非 FF 35,981 B）、二次 v1.2.0（`aaec7163…`，非 FF 36,021 B，较首次差 2,285 B / 2,469 bit）、三次 v1.3.0（`ef3947c9…`，非 FF 35,986 B，较首次差 2,291 B / 2,454 bit）、四次 v1.3.1（`e265a332…`，非 FF 35,930 B，较首次差 2,239 B / 2,419 bit）、五次最新 `Dump2/` v1.3.2（`0da3d54d…`，非 FF 36,050 B，相对 64 B `FF/00/FF` 模板偏离 10,980 / 524,288 位即 97.91% 吻合，含 1,021 种唯一行，较首次差 **2,264 B / 2,446 bit**，分布在 **811 / 1,024 行**）。
+- **FACI Blank Check 全片空白实证闭环（A 级，v1.3.2）**：v1.3.0/v1.3.1 因缺少原厂 `0xFFECA193..0xFFECA1BE` 在拷贝 `FCU_FW` 后向 `0x007E0000` 发送的 **`0xB3`（Forced Stop）** 序列器复位，导致首条命令触发 `DF=03`（`FASTAT.CMDLK`）。v1.3.2 补齐 `FASTAT = 0` + `0xB3` Forced Stop + 等待 `FRDY` 及寄存器快照后，实机 `Dump2/DIAG.BIN`（`ver = 0x00010302`）取得干净通过结果：**`DF_RC = 0`、`NONBLANK = 0`、`BLK = 1024`、`FASTAT = 0x00`、`FSTATR = 0x00008000`（仅 `FRDY = 1`，零错误位）、`FENTRYR = 0x0080`、`FPCKAR = 0x003C`（60 MHz FCLK），128 B 位图 `0 / 1,024` 置位**，且未生成 `DF_DIAG.ERR`。至此 **64 KiB 片内 Data Flash（1,024 × 64 B）已 A 级实证全片物理空白**，普通读取时的 `FF/00/FF` 周期与跨次位翻转完全由擦除态浮栅亚稳态读出解释。
 
 ## 7. Option-Setting Memory（`OPT_MEM.BIN`，64 B）
 
@@ -386,3 +417,38 @@ RAM 地址 = EEPROM 地址 + 0xC94
 - **`0xFFFFF493` 核心搬运循环**：源 `R7 = 0xFFC00000`、目的 `R8 = 0xFFE00000`。`R8 < 0xFFFF0000` 步长 `0x8000`（32 KiB），`R8 >= 0xFFFF0000` 切换为 `0x2000`（8 KiB）；逐块比对 `0xFFFFF463`，仅存在差异时擦除（`0xFFFFF522`）并编程（`0xFFFFF557`），期间翻转绿灯 `0x8C02F.bit5`。
 - **循环与擦除边界**：`0xFFFFF4F8` 比较 `R8` 与 `0xFFE00000` 并在 `BGEU` 下继续直至 32 位回绕退出（62 × 32 KiB + 8 × 8 KiB，末块覆盖 `0xFFFFE000`）；`0xFFFFF529` 检查 `R1 + 0x400000 > 0x3FE000`，等号仍允许擦除启动块。全部一致后调用 `0xFFFFF522(0xFFDF8000)` 擦除低区末 32 KiB 清除升级标记，并写 `SWRR`（`0x000800C2 = 0xA501`）软复位。
 - **双入口**：ROM `0xFFFFF3E0`（RAM `0x0007D300`）供主固件主动发起升级调用；ROM `0xFFFFF428`（RAM `0x0007D348`）供 Bootloader 掉电续传调用。
+
+## 9. `Dump2/` 新增 FCU 固件与运行期 RAM 快照分析
+
+### 9.1 片内 FCU 固件（`FCU_FW.BIN`，4 KiB，v1.3.2）
+
+置位 `FCURAME = 0xC403` 后自 `0xFEFFF000..0xFEFFFFFF` 读出 4,096 B（SHA-256 `29811f19…`，v1.3.0/v1.3.1/v1.3.2 逐字节一致），共 1,645 B 非 `0xFF`，由两段有效数据组成：`0x000..0x667`（1,640 B 瑞萨片内 FCU 固件主体与跳转表）与末尾 `0xFF8..0xFFF`（8 B 尾部元数据 `00 00 01 9a 01 85 e2 02`），中间 `0x668..0xFF7` 全为 `0xFF`。
+
+### 9.2 片内主 SRAM 快照（`RX_RAM.BIN`，512 KiB，v1.3.0）
+
+`RX_RAM.BIN` 对应 RX71M `0x00000000..0x0007FFFF`（运行期非原子采样），在真机上直接实证了六处关键运行态内存布局（A 级）：
+
+| RX 地址范围（含两端） | 大小 | 实机观测与核验结果 |
+| --- | ---: | --- |
+| `0x00B8DC..0x0374DB` | 179,200 B | LCD 帧缓冲（`320 × 280 × 2` 大端 RGB565），高频色值精确命中 `SD_DUMP.APP` 界面色板（`0x1082` 背景 74,346 px、`0x1928` 顶栏 4,158 px、`0xAD55`/`0x07E0`/`0xFFFF`） |
+| `0x03BBD4..0x03F146` | 13,683 B | EEPROM 主系统设置与中继索引镜像，与 `Dump2/EEPROM.BIN` `0x3AF40..0x3E4B2` **0 B 差异** |
+| `0x041BF0..0x041F6B` | 892 B | 射频校准运行工作表，与 `Dump2/EEPROM.BIN` `0x3FA80..0x3FDFB` **0 B 差异** |
+| `0x042810..0x042B8B` | 892 B | 射频校准读入/编辑缓存，与 `Dump2/EEPROM.BIN` `0x3FA80..0x3FDFB` **0 B 差异** |
+| `0x05FD40..0x063D3F` | 16,384 B | SD App Loader 运行 Arena，内含运行中的 `ID-52 STORAGE DUMP v1.3` 代码、只读字符串与 BSS；`0x066600` 残留 `ID52SD1` 文件头与 `SD_DUMP` 加载缓冲 |
+| `0x07D300..0x07D6B3` | 948 B | Bootloader RAM 自刷写器，与 `CODE_HI.BIN` `0x1FF3E0..0x1FF793`（`0xFFFFF3E0`）**0 B 差异**，证实常规运行期该段仍完整保留在 RAM 尾部 |
+
+### 9.3 片内 ECCRAM 快照（`ECCRAM.BIN`，32 KiB，v1.3.0）
+
+`ECCRAM.BIN` 对应 RX71M `0x00FF8000..0x00FFFFFF`，按内容可明确划分为三段：
+
+- **`0x00FF8000..0x00FF946F`（5,232 B，双副本结构）**：由 `0x00FF8000..0x00FF8A37` 与 `0x00FF8A38..0x00FF946F` 两份 **2,616 B（`0xA38`）逐字节完全相同（0 B 差异）** 的结构体组成，偏移 `+0x230` / `+0xC68` 存有采样当日日期字节 `1a 0c 16`（2026-12-22）。
+- **`0x00FF9470..0x00FFA7BF`（4,944 B）**：除首字节 `0x00FF9470 = 0x21` 外全零。
+- **`0x00FFA7C0..0x00FFFFFF`（22,592 B）**：近均匀分布的高熵字节（最大单字节频次 115 / 22,592），符合未初始化 SRAM 或高熵缓冲区特征。
+
+### 9.4 外部 SRAM 快照（`EXT_SRAM.BIN`，2 MiB，v1.3.0）
+
+`EXT_SRAM.BIN` 对应 `IC28` 外部 SRAM `0x07000000..0x071FFFFF`：
+
+- **空闲与上电底噪**：全片约 42.6% 字节呈典型上电未初始化 SRAM 交替态（`0x55` 占 27.0%、`0xAA` 占 15.6%），`0x07120000..0x0715FFFF`（256 KiB）近似清零（`0x07120000..0x0713FFFF` 100% 为 `0x00`）。
+- **运行期外设缓存**：`0x07088615` 存在 microSD FAT32 卷引导扇区缓存（`NO NAME    FAT32   `）；`0x070C53E1` 存有蓝牙设备名缓冲（`ICOM BT(ID-52E)`）。
+- **固件升级残留**：`0x071FEAC0..0x071FEFCF` 残留原厂 Bootloader 版本标记 `DX3867 V0.10-000` 及紧随其后的完整 1,280 B 中断/固定向量表（与 `CODE_HI.BIN` `0x1FFB00..0x1FFFFF` 逐字节一致），实证固件升级/解包流程使用外部 SRAM 尾部区域。

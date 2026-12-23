@@ -991,8 +991,8 @@ class SdLoaderTests(unittest.TestCase):
             c.mov_l(disp(R6, app_fmt.API_FN_FS_OPEN), R5)
             c.jsr(R5)
             c.mov_l(app_fmt.APP_LOAD_BASE + 0x200, R14)  # scratch in arena/bss? use BSS at known offset
-            # Better: store in fixed scratch at LINE_BUF? No, use BSS via stack-saved R14? We'll read from RAM @ 0x60100
-            c.mov_l(0x00060100, R14)
+            # Store diagnostics in app BSS region inside the dedicated Arena (APP_LOAD_BASE + 0x300)
+            c.mov_l(app_fmt.APP_LOAD_BASE + 0x300, R14)
             c.mov_l(R1, disp(R14, 0))  # rc_full
             # Close the 4th fd (stored at [R0+8]), then double-close it -> FS_ERR_BAD_HANDLE
             c.mov_l(disp(R0, 8), R7)
@@ -1002,7 +1002,7 @@ class SdLoaderTests(unittest.TestCase):
             c.mov_l(R7, R1)
             c.mov_l(disp(R6, app_fmt.API_FN_FS_CLOSE), R5)
             c.jsr(R5)
-            c.mov_l(0x00060100, R14)
+            c.mov_l(app_fmt.APP_LOAD_BASE + 0x300, R14)
             c.mov_l(R1, disp(R14, 4))  # rc_double_close
             # Open 1 dir handle and leak it (now 3 leaked files + 1 leaked dir = 4 leaked handles)
             c.mov_l(R0, R1)
@@ -1017,7 +1017,7 @@ class SdLoaderTests(unittest.TestCase):
             c.rts()
 
         def emit_leaker_exit(c: RxAsm) -> None:
-            c.mov_l(0x00060100, R14)
+            c.mov_l(app_fmt.APP_LOAD_BASE + 0x300, R14)
             c.mov_l(R2, disp(R14, 8))  # exit_reason
             c.mov_l(disp(R14, 12), R3)
             c.add(1, R3)
@@ -1040,8 +1040,9 @@ class SdLoaderTests(unittest.TestCase):
         h.call("load_app_pc")
 
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_STATE), sd_loader.ST_RUNNING)
-        self.assertEqual(h.mem.read_u32(0x00060100), app_fmt.FS_ERR_HANDLE_FULL)
-        self.assertEqual(h.mem.read_u32(0x00060104), app_fmt.FS_ERR_BAD_HANDLE)
+        diag_base = app_fmt.APP_LOAD_BASE + 0x300
+        self.assertEqual(h.mem.read_u32(diag_base), app_fmt.FS_ERR_HANDLE_FULL)
+        self.assertEqual(h.mem.read_u32(diag_base + 4), app_fmt.FS_ERR_BAD_HANDLE)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_ACTIVE_FILES), 3)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_ACTIVE_DIRS), 1)
 
@@ -1051,8 +1052,8 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_STATE), sd_loader.ST_EXIT_REQUESTED)
         h.run_frame()
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_STATE), sd_loader.ST_BROWSE)
-        self.assertEqual(h.mem.read_u32(0x00060108), app_fmt.EXIT_REASON_CHORD)
-        self.assertEqual(h.mem.read_u32(0x0006010C), 1)
+        self.assertEqual(h.mem.read_u32(diag_base + 8), app_fmt.EXIT_REASON_CHORD)
+        self.assertEqual(h.mem.read_u32(diag_base + 12), 1)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_CLEANUP_CLOSED), 4)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_ACTIVE_FILES), 0)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_ACTIVE_DIRS), 0)
@@ -1098,8 +1099,8 @@ class SdLoaderTests(unittest.TestCase):
         self.assertEqual(h2.mem.read_u8(h2.ram_base + sd_loader.OFF_S_STATE), sd_loader.ST_ERR)
         self.assertEqual(h2.mem.read_u8(h2.ram_base + sd_loader.OFF_S_ERR_KIND), app_fmt.ERR_ENTER_FAIL)
         self.assertEqual(h2.mem.read_u32(h2.ram_base + sd_loader.OFF_S_RC), 0xDEAD0001)
-        self.assertEqual(h2.mem.read_u32(0x00060108), app_fmt.EXIT_REASON_ENTER_FAIL)
-        self.assertEqual(h2.mem.read_u32(0x0006010C), 1)
+        self.assertEqual(h2.mem.read_u32(diag_base + 8), app_fmt.EXIT_REASON_ENTER_FAIL)
+        self.assertEqual(h2.mem.read_u32(diag_base + 12), 1)
         self.assertEqual(h2.mem.read_u8(h2.ram_base + sd_loader.OFF_S_CLEANUP_CLOSED), 1)
         self.assertEqual(h2.mem.read_u8(h2.ram_base + sd_loader.OFF_S_TICK_REQ), 0)
         self.assertEqual(len(h2._open_files), 0)
@@ -1328,7 +1329,7 @@ class SdLoaderTests(unittest.TestCase):
         h_ver.call("render_pc")
         self.assertIn("v1.0.0", h_ver.drawn[2][0])
         self.assertIn("v2.0.0", h_ver.drawn[3][0])
-        self.assertIn("v1.2.0", h_ver.drawn[4][0])
+        self.assertIn("v1.3.2", h_ver.drawn[4][0])
         self.assertIn("---", h_ver.drawn[5][0])
 
         # 3. Try launching BADCRC.APP -> ST_ERR (ERR_BAD_CRC), then [VFO] returns to ST_LOAD_DIR
@@ -1372,7 +1373,7 @@ class SdLoaderTests(unittest.TestCase):
         h.call_addr(app_render_va, r1=h.sym["host_api"])
         lines = [txt for txt, _, _, _ in h.drawn]
         self.assertEqual(lines[0], "HELLO FROM MICROSD RAM!")
-        self.assertEqual(lines[1], "EXEC @ 0x0005FD40 (ABI V1)")
+        self.assertEqual(lines[1], "EXEC @ 0x00068000 (ABI V1)")
         self.assertEqual(lines[2], "COUNTER: 0")
         self.assertEqual(h.drawn[2][2], demo_app.COL_CYAN)
 

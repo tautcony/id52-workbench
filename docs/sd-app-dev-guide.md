@@ -4,18 +4,20 @@
 
 ## 1. 架构概览与内存布局
 
-### 1.1 运行期内存分区（Zone 3 Scratchpad 二分）
+### 1.1 运行期内存分区（Zone 3 缓冲 + 独立 32 KiB App Arena）
 
-`sd_loader` 独占 App Hub 分配的 32 KiB 前台共享草稿区（`0x0005FD40..0x00067D3F`），将其严格切分为上下两半：
+App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00070000`（给原厂 `sbrk` 保留 `0x00070000..0x0007D2FF` = 52.75 KiB），把 **`0x00068000..0x0006FFFF`（32 KiB，32 KiB 对齐）** 划为 `sd_loader` / `.APP` 独占的 **App Execution Arena**，与 Zone 3（`0x0005FD40..0x00067D3F`）物理隔离：
 
 | 地址区间 | 大小 | 用途 | 访问约束 |
 | :--- | :--- | :--- | :--- |
-| `0x0005FD40..0x00063D3F` | 16 KiB (`0x4000`) | **App Execution Arena**（`APP_LOAD_BASE`） | 浏览态暂存 32 × 84 B `ENTRY_TABLE`；运行态由 `.APP` 独占，依次存放 `[code(swapped) \| rodata(raw) \| .bss(zeroed)]` |
-| `0x00063D40..0x0006653F` | 10 KiB (`320×16×2`) | `LCD_BUF`（RGB565 条带缓冲） | **仅允许在 `on_render` 执行期间按条带借用**（供 `fill_strip`/`blit_strip` 或进度条等自绘条带使用）；不得假定跨帧保留内容，且禁止在 `on_render` 之外或越界写入 |
-| `0x00066600..0x000669FF` | 1 KiB | `HDR_BUF` / `PATH_BUF` / `LINE_BUF` / GRP_FS 缓冲 | Loader 内部使用，应用严禁读写 |
+| `0x00068000..0x0006FFFF` | 32 KiB (`0x8000`) | **App Execution Arena**（`APP_LOAD_BASE`） | 运行态由 `.APP` 独占，依次存放 `[code(swapped) \| rodata(raw) \| .bss(zeroed)]` |
+| `0x0005FD40..0x000607BF` | 2,688 B | `ENTRY_TABLE`（32 × 84 B） | 浏览态由 Loader 存放目录项，与应用 Arena 物理隔离 |
+| `0x00064D40..0x0006753F` | 10 KiB (`320×16×2`) | `LCD_BUF`（RGB565 条带缓冲） | **仅允许在 `on_render` 执行期间按条带借用**（供 `fill_strip`/`blit_strip` 或进度条等自绘条带使用）；不得假定跨帧保留内容，且禁止在 `on_render` 之外或越界写入 |
+| `0x00067600..0x000679FF` | 1 KiB | `HDR_BUF` / `PATH_BUF` / `LINE_BUF` / GRP_FS 缓冲 | Loader 内部使用，应用严禁读写 |
+| `0x00067D40..0x00067FFF` | 704 B | 对齐保留间隙 | Zone 3 与独立 Arena 之间的 32 KiB 对齐填充 |
 | Zone 2 RAM（动态分配） | 128 B | Loader 状态机与托管句柄表（`SL_STATE_SIZE`） | 保存状态、错误码、4 个文件槽、2 个目录槽、`S_INFLIGHT` 计数与 4 个应用入口地址 |
 
-> 关键约束：`code_size + bss_size <= 0x4000`（16,384 字节）。超过 16 KiB 的图形、音频或查表数据应作为可选尾部 `assets` 打包进 `.APP`（在头部显式声明 `asset_offset`、`asset_size` 与 `asset_crc32`），运行时通过托管的 `API_FN_FS_*` 接口按需流式读取。
+> 关键约束：`code_size + bss_size <= 0x8000`（32,768 字节）。超过 32 KiB 的图形、音频或查表数据应作为可选尾部 `assets` 打包进 `.APP`（在头部显式声明 `asset_offset`、`asset_size` 与 `asset_crc32`），运行时通过托管的 `API_FN_FS_*` 接口按需流式读取。
 
 ### 1.2 加载器状态机、统一生命周期与资源回收
 
@@ -58,7 +60,7 @@
 | `0x0E` | `u16` | `min_api_size` | 应用所需的最小 `HostApiTable` 字节数（4 字节对齐，范围 `0x24..0x88`） |
 | `0x10` | `u32` | `required_caps` | 所需宿主能力位掩码（`CAP_CORE_UI..CAP_SPI_FLASH`），必须是 `HOST_CAPS_V1` 子集 |
 | `0x14` | `u32` | `code_size` | Payload 总长度（含 4 字节对齐的 `rx_code` 与 `rodata`），须 `> 0` 且为 4 的倍数 |
-| `0x18` | `u32` | `bss_size` | 紧随 Payload 之后的 `.bss` 字节数，加载时由 Loader 自动清零；须 `code_size + bss_size <= 0x4000` |
+| `0x18` | `u32` | `bss_size` | 紧随 Payload 之后的 `.bss` 字节数，加载时由 Loader 自动清零；须 `code_size + bss_size <= 0x8000` |
 | `0x1C` | `u32` | `off_on_enter` | `on_enter` 相对 `APP_LOAD_BASE` 的字节偏移（须 `< code_size`） |
 | `0x20` | `u32` | `off_on_key` | `on_key` 相对 `APP_LOAD_BASE` 的字节偏移（须 `< code_size`） |
 | `0x24` | `u32` | `off_on_render` | `on_render` 相对 `APP_LOAD_BASE` 的字节偏移（须 `< code_size`） |
@@ -81,7 +83,7 @@
 | `5` | `ERR_BAD_MAGIC` | `ERR: INVALID .APP HEADER` | 魔数非 `ID52SD1\0`（含旧开发包）、`header_size != 80`、入口偏移或资源元数据非法 |
 | `6` | `ERR_BAD_ABI` | `ERR: UNSUPPORTED ABI VERSION` | `abi_major != 1`、非法 `flags` 或 `min_api_size` 超出宿主范围 |
 | `7` | `ERR_MISSING_CAPS` | `ERR: MISSING HOST CAPABILITY` | `required_caps` 包含宿主不支持的能力位（`RC=` 显示缺失位掩码） |
-| `8` | `ERR_TOO_LARGE` | `ERR: APP EXCEEDS 16KB ARENA` | `code_size` 为 0、非 4 对齐或 `code_size + bss_size > 16384` |
+| `8` | `ERR_TOO_LARGE` | `ERR: APP EXCEEDS 32KB ARENA` | `code_size` 为 0、非 4 对齐或 `code_size + bss_size > 32768` |
 | `9` | `ERR_BAD_CRC` | `ERR: CRC32 CHECKSUM MISMATCH` | 文件损坏或 CRC32 不匹配（`RC=` 显示实算 CRC） |
 | `10` | `ERR_ENTER_FAIL` | `ERR: APP ON_ENTER FAILED` | 应用 `on_enter` 返回非 `0` 状态码（`RC=` 保留原值，且已执行 `on_exit` 与清理） |
 | `11` | `ERR_CLEANUP_FAIL` | `ERR: CLEANUP FAILED - REBOOT` | 退出清理时仍有未完成 I/O（`S_INFLIGHT != 0`），已锁定 Arena 防止内存破坏 |
@@ -115,10 +117,10 @@
 | `0x04` | `API_SIZE` | `u32` 表总字节数（`0x88` = 136 B） |
 | `0x08` | `API_CAPS` | `u32` 宿主能力位掩码（`HOST_CAPS_V1 = 0x3F`） |
 | `0x0C` | `API_LOADER_VERSION` | `u32` 加载器版本（仅诊断展示，不作兼容性判断） |
-| `0x10` | `API_LOAD_BASE` | `u32` 加载基址（`0x0005FD40`） |
-| `0x14` | `API_ARENA_SIZE` | `u32` 竞技场容量（`0x00004000`） |
+| `0x10` | `API_LOAD_BASE` | `u32` 加载基址（`0x00068000`） |
+| `0x14` | `API_ARENA_SIZE` | `u32` 竞技场容量（`0x00008000`） |
 | `0x18` | `API_THEME_ADDR` | `u32` 指向 `u8` 实时主题标志的地址（`0` = 亮色，`1` = 暗色） |
-| `0x1C` | `API_LCD_BUF_ADDR` | `u32` 条带缓冲区 `LCD_BUF` 基址（`0x00063D40`，仅 `on_render` 期间借用） |
+| `0x1C` | `API_LCD_BUF_ADDR` | `u32` 条带缓冲区 `LCD_BUF` 基址（`0x00064D40`，仅 `on_render` 期间借用） |
 | `0x20` | `API_SD_STATE_ADDR` | `u32` 指向 `u8` SD 挂载状态字节地址（`ram_sd_state`，已挂载通常为 `4`） |
 | `0x24` | `API_FN_LCD_BLIT` | 原生 `lcd_blit(R1=h, R2=w, R3=&{u16 x, u16 y}, R4=rgb565_be_ptr)` |
 | `0x28` | `API_FN_LCD_FILL` | 原生 `lcd_fill(R1=color_id, R2=rect_ptr)` |
@@ -173,7 +175,7 @@
 
 ### Step 3：调用 `pack_sd_app()` 生成 `.APP`
 
-`pack_sd_app()` 自动完成 `rx_code` 4 字节补齐与 32-bit `word_swap`、自动推导 `min_api_size`、校验 16 KiB Arena 上限、拼接 80 字节冻结头部并计算主 CRC32 与 `asset_crc32`：
+`pack_sd_app()` 自动完成 `rx_code` 4 字节补齐与 32-bit `word_swap`、自动推导 `min_api_size`、校验 32 KiB Arena 上限、拼接 80 字节冻结头部并计算主 CRC32 与 `asset_crc32`：
 
 ```python
 app_bytes = pack_sd_app(
@@ -222,7 +224,7 @@ python3 -m tools.apps.sd_loader.sd_app_tui --all --plain
 
 1. **不要手工对 `rx_code` 做 `word_swap`**：`pack_sd_app()` 内部已对 `rx_code` 执行 `dat.word_swap`，字符串等常量必须放入 `rodata` 参数。
 2. **保护 callee-saved 寄存器**：四个入口中若修改 `R6..R13`，必须成对 `pushm`/`popm`。
-3. **严格遵守 `LCD_BUF` 借用边界**：仅在 `on_render` 执行期间读写 `0x00063D40..0x0006653F`，禁止越界触碰 `0x00066600+` 的 Loader 缓冲区。
+3. **严格遵守 `LCD_BUF` 借用边界**：仅在 `on_render` 执行期间读写 `0x00064D40..0x0006753F`，禁止越界触碰 `0x00067600+` 的 Loader 缓冲区。
 4. **托管句柄配额与防重复关闭**：单应用最多同时打开 4 个文件句柄与 2 个目录句柄；请用标志位跟踪已开句柄并在 `on_exit` 中主动清理，避免重复关闭返回 `FS_ERR_BAD_HANDLE`。
 5. **保持仓库测试隔离**：默认将独立应用放入 `build/sd_apps/`、合包放入 `build/bundles/`。专项实验使用 `build/probes/<fw>/` 或临时目录，不覆盖 `build/radio`、`build/<ver>`、`build/zh` 或根目录 `52_eeprom.bin`。
 6. **真机硬件验证边界**：当前冻结 ABI v1 `sd_loader` 及全部 3 个存量 `.APP` 已在单元测试与 RxCpu 仿真环境中完成全量验证，**真机 RX71M 物理硅片的 SRAM 取指/预取特性、物理 microSD 卡 SDHI 时序与实机刷写行为仍需在真机上最终确认**。

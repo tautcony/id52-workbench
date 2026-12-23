@@ -1,0 +1,180 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 748" width="1200" height="748" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="16" y="14" width="1168" height="720" rx="10" fill="#fafbfc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="50" y="46" font-size="18" font-weight="700" fill="#0f172a">ID-52E (v1.22–v1.27) 全设备 ROM 资源规划条带状分布图</text>
+<text x="50" y="66" font-size="11.5" fill="#475569">按实际字节地址严格等比例绘制 · 统一“原厂增长缓冲 + 大边界对齐 + 固定元数据在前 + 统一可扩展池在后”</text>
+<text x="50" y="98" font-size="13" font-weight="700" fill="#1e293b">1. IC1 Code Flash 高 2 MiB 全景：component1.bin（VA 0xFFE00000–0xFFFFFFFF）</text>
+<rect x="50" y="122" width="1100" height="48" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="122" width="859.11" height="48" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="479.55" y="144.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂主固件（v1.22–v1.27 最高止于 0x18FDD4）</text>
+<text x="479.55" y="158.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">1,599.50 KiB (78.1%)</text>
+<rect x="909.11" y="122" width="34.64" height="48" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="926.43" y="144.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">缓冲</text>
+<text x="926.43" y="158.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">64.5K</text>
+<rect x="943.75" y="122" width="34.38" height="48" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<text x="960.94" y="144.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">固定表</text>
+<text x="960.94" y="158.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">64K</text>
+<rect x="978.12" y="122" width="34.38" height="48" fill="#93c5fd" stroke="#2563eb" stroke-width="0.6"/>
+<text x="995.31" y="144.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">数据池</text>
+<text x="995.31" y="158.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">64K</text>
+<rect x="1012.50" y="122" width="128.91" height="48" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.6"/>
+<text x="1076.95" y="144.00" text-anchor="middle" font-size="9.8" font-weight="600" fill="#ffffff">统一 RX 代码池</text>
+<text x="1076.95" y="158.00" text-anchor="middle" font-size="8.8" fill="#ffffff" opacity="0.92">240 KiB</text>
+<rect x="1141.41" y="122" width="8.59" height="48" fill="#fca5a5" stroke="#dc2626" stroke-width="0.6"/>
+<polyline points="1145.70,122 1145.70,115 1150.00,115" fill="none" stroke="#dc2626" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1145.70" cy="122" r="2" fill="#dc2626"/>
+<text x="1150.00" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#dc2626">Bootloader 16K</text>
+<line x1="50" y1="176" x2="1150" y2="176" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="176" x2="50.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="193" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x000000</text>
+<line x1="187.50" y1="176" x2="187.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="187.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x040000</text>
+<line x1="325.00" y1="176" x2="325.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="325.00" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x080000</text>
+<line x1="462.50" y1="176" x2="462.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="462.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x0C0000</text>
+<line x1="600.00" y1="176" x2="600.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x100000</text>
+<line x1="737.50" y1="176" x2="737.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="737.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x140000</text>
+<line x1="909.11" y1="176" x2="909.11" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="909.11" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x18FE00</text>
+<line x1="1012.50" y1="176" x2="1012.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="1012.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1C0000</text>
+<line x1="1150.00" y1="176" x2="1150.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="193" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x200000</text>
+<text x="50" y="228" font-size="13" font-weight="700" fill="#1e293b">2. Code Flash 尾区特写：原厂缓冲 64.5K + 固定元数据 64K + 统一数据池 64K + 统一代码池 240K（480 KiB）</text>
+<rect x="50" y="258" width="1100" height="56" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="258" width="72.19" height="56" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="86.09" y="284.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">固件尾</text>
+<text x="86.09" y="298.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">31.5K</text>
+<rect x="122.19" y="258" width="147.81" height="56" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="196.09" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂增长安全缓冲</text>
+<text x="196.09" y="298.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">64.50 KiB</text>
+<rect x="270.00" y="258" width="9.17" height="56" fill="#7c3aed" stroke="#4c1d95" stroke-width="0.6"/>
+<rect x="279.17" y="258" width="9.17" height="56" fill="#a78bfa" stroke="#6d28d9" stroke-width="0.6"/>
+<rect x="288.33" y="258" width="128.33" height="56" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<text x="352.50" y="284.00" text-anchor="middle" font-size="9.8" font-weight="600" fill="#0f172a">重定位设置表</text>
+<text x="352.50" y="298.00" text-anchor="middle" font-size="8.8" fill="#0f172a" opacity="0.92">56 KiB</text>
+<rect x="416.67" y="258" width="146.67" height="56" fill="#93c5fd" stroke="#2563eb" stroke-width="0.6"/>
+<text x="490.00" y="284.00" text-anchor="middle" font-size="9.8" font-weight="600" fill="#0f172a">统一数据/字符串池</text>
+<text x="490.00" y="298.00" text-anchor="middle" font-size="8.8" fill="#0f172a" opacity="0.92">64 KiB</text>
+<rect x="563.33" y="258" width="550.00" height="56" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.6"/>
+<text x="838.33" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#ffffff">统一 RX Code Pool（常驻模块代码）</text>
+<text x="838.33" y="298.00" text-anchor="middle" font-size="9.0" fill="#ffffff" opacity="0.92">240 KiB (0x1C0000–0x1FBFFF)</text>
+<rect x="1113.33" y="258" width="36.67" height="56" fill="#fca5a5" stroke="#dc2626" stroke-width="0.6"/>
+<text x="1131.67" y="284.00" text-anchor="middle" font-size="9.0" font-weight="600" fill="#0f172a">BL</text>
+<text x="1131.67" y="298.00" text-anchor="middle" font-size="8.2" fill="#0f172a" opacity="0.92">16K</text>
+<polyline points="274.58,258 274.58,250 256.58,250" fill="none" stroke="#4c1d95" stroke-width="0.9" opacity="0.82"/>
+<circle cx="274.58" cy="258" r="2" fill="#4c1d95"/>
+<text x="256.58" y="245" text-anchor="end" font-size="10" font-weight="600" fill="#4c1d95">App Table 4K</text>
+<polyline points="283.75,258 283.75,250 301.75,250" fill="none" stroke="#6d28d9" stroke-width="0.9" opacity="0.82"/>
+<circle cx="283.75" cy="258" r="2" fill="#6d28d9"/>
+<text x="301.75" y="245" text-anchor="start" font-size="10" font-weight="600" fill="#6d28d9">Hub Data 4K</text>
+<line x1="50" y1="320" x2="1150" y2="320" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="320" x2="50.00" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="337" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x188000</text>
+<line x1="122.19" y1="320" x2="122.19" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="122.19" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x18FE00</text>
+<line x1="270.00" y1="320" x2="270.00" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="270.00" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1A0000</text>
+<line x1="416.67" y1="320" x2="416.67" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="416.67" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1B0000</text>
+<line x1="563.33" y1="320" x2="563.33" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="563.33" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1C0000</text>
+<line x1="856.67" y1="320" x2="856.67" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="856.67" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1E0000</text>
+<line x1="1113.33" y1="320" x2="1113.33" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="1113.33" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1FC000</text>
+<line x1="1150.00" y1="320" x2="1150.00" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="337" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x200000</text>
+<text x="50" y="368" font-size="13" font-weight="700" fill="#1e293b">3. IC27 并行 NOR 第 0 页全景：component4.bin（16.00 MiB，VA 0x05000000–0x05FFFFFF）</text>
+<rect x="50" y="392" width="1100" height="48" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="392" width="908.80" height="48" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="504.40" y="414.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂资源：RGB565 图片 + 9 套字库点阵 + 描述符表（止于 IMG_TABLE_HIGH 0xD3808C）</text>
+<text x="504.40" y="428.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">13.22 MiB (82.6%)</text>
+<rect x="958.80" y="392" width="2.14" height="48" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<rect x="960.94" y="392" width="120.31" height="48" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="1021.09" y="414.00" text-anchor="middle" font-size="9.6" font-weight="600" fill="#0f172a">统一 NOR 资源池（1.75 MiB）</text>
+<text x="1021.09" y="428.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">含 zh_cn 字库与全部模块资源</text>
+<rect x="1081.25" y="392" width="0.80" height="48" fill="#0f172a" stroke="#0f172a" stroke-width="0.6"/>
+<rect x="1081.25" y="392" width="68.75" height="48" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
+<text x="1115.62" y="414.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">尾区</text>
+<text x="1115.62" y="428.00" text-anchor="middle" font-size="8.4" fill="#0f172a" opacity="0.92">1 MiB</text>
+<polyline points="959.87,392 959.87,385 935.87,385" fill="none" stroke="#a16207" stroke-width="0.9" opacity="0.82"/>
+<circle cx="959.87" cy="392" r="2" fill="#a16207"/>
+<text x="935.87" y="380" text-anchor="end" font-size="10" font-weight="600" fill="#a16207">缓冲 31.86K</text>
+<polyline points="1081.25,392 1081.25,385 1081.25,385" fill="none" stroke="#0f172a" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1081.25" cy="392" r="2" fill="#0f172a"/>
+<text x="1081.25" y="380" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">标记 16B</text>
+<line x1="50" y1="446" x2="1150" y2="446" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="446" x2="50.00" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="463" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x000000</text>
+<line x1="325.00" y1="446" x2="325.00" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="325.00" y="463" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x400000</text>
+<line x1="600.00" y1="446" x2="600.00" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="463" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x800000</text>
+<line x1="875.00" y1="446" x2="875.00" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="875.00" y="463" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xC00000</text>
+<line x1="960.94" y1="446" x2="960.94" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="960.94" y="463" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xD40000</text>
+<line x1="1081.25" y1="446" x2="1081.25" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="1081.25" y="463" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xF00000</text>
+<line x1="1150.00" y1="446" x2="1150.00" y2="451" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="463" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1000000</text>
+<text x="50" y="496" font-size="13" font-weight="700" fill="#1e293b">4. 并行 NOR 尾区特写：原厂缓冲 31.86K + 统一可扩展 NOR 资源池 1.75 MiB（0xD20000–0x1000000）</text>
+<rect x="50" y="524" width="1100" height="52" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="524" width="35.92" height="52" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="67.96" y="548.00" text-anchor="middle" font-size="9.0" font-weight="600" fill="#0f172a">描述符表</text>
+<text x="67.96" y="562.00" text-anchor="middle" font-size="8.2" fill="#0f172a" opacity="0.92">96K</text>
+<rect x="85.92" y="524" width="11.91" height="52" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<rect x="97.83" y="524" width="669.56" height="52" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="432.61" y="548.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">统一可扩展 NOR Resource Pool（4 KiB 扇区对齐 · 纳管中文字库与全部模块精灵/资源）</text>
+<text x="432.61" y="562.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">1,791.98 KiB / 1.75 MiB (0xD40000–0xEFFFEF)</text>
+<rect x="767.39" y="524" width="0.80" height="52" fill="#0f172a" stroke="#0f172a" stroke-width="0.6"/>
+<rect x="767.39" y="524" width="382.61" height="52" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
+<text x="958.70" y="548.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">其余 Bank 尾区 / 空白</text>
+<text x="958.70" y="562.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">1,024 KiB (1 MiB)</text>
+<polyline points="91.87,524 91.87,517 103.87,517" fill="none" stroke="#a16207" stroke-width="0.9" opacity="0.82"/>
+<circle cx="91.87" cy="524" r="2" fill="#a16207"/>
+<text x="103.87" y="512" text-anchor="start" font-size="10" font-weight="600" fill="#a16207">原厂增长缓冲 31.86K</text>
+<polyline points="767.39,524 767.39,517 767.39,517" fill="none" stroke="#0f172a" stroke-width="0.9" opacity="0.82"/>
+<circle cx="767.39" cy="524" r="2" fill="#0f172a"/>
+<text x="767.39" y="512" text-anchor="middle" font-size="10" font-weight="600" fill="#0f172a">Bank 1 标记 0xEFFFF0 (16B)</text>
+<line x1="50" y1="582" x2="1150" y2="582" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="582" x2="50.00" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="599" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xD20000</text>
+<line x1="85.92" y1="582" x2="85.92" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="85.92" y="599" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xD3808C</text>
+<line x1="97.83" y1="582" x2="97.83" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="97.83" y="599" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xD40000</text>
+<line x1="289.13" y1="582" x2="289.13" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="289.13" y="599" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xDC0000</text>
+<line x1="480.43" y1="582" x2="480.43" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="480.43" y="599" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xE40000</text>
+<line x1="767.39" y1="582" x2="767.39" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="767.39" y="599" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0xF00000</text>
+<line x1="1150.00" y1="582" x2="1150.00" y2="587" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="599" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x1000000</text>
+<line x1="50" y1="614" x2="1150" y2="614" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="50" y="628" width="14" height="12" rx="2" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.8"/>
+<text x="71" y="638" font-size="11" fill="#334155">原厂主固件 / 原厂资源（图片、字库、描述符表）</text>
+<rect x="422" y="628" width="14" height="12" rx="2" fill="#fef08a" stroke="#ca8a04" stroke-width="0.8"/>
+<text x="443" y="638" font-size="11" fill="#334155">原厂增长安全缓冲（对齐前的连续留白）</text>
+<rect x="794" y="628" width="14" height="12" rx="2" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.8"/>
+<text x="815" y="638" font-size="11" fill="#334155">Code Flash 固定元数据（App Table / Hub Data / 设置表）</text>
+<rect x="50" y="650" width="14" height="12" rx="2" fill="#93c5fd" stroke="#2563eb" stroke-width="0.8"/>
+<text x="71" y="660" font-size="11" fill="#334155">统一 Data / String Pool（64 KiB @ 0x1B0000）</text>
+<rect x="422" y="650" width="14" height="12" rx="2" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.8"/>
+<text x="443" y="660" font-size="11" fill="#334155">统一 RX Code Pool（240 KiB @ 0x1C0000）</text>
+<rect x="794" y="650" width="14" height="12" rx="2" fill="#fca5a5" stroke="#dc2626" stroke-width="0.8"/>
+<text x="815" y="660" font-size="11" fill="#334155">原厂 Bootloader（16 KiB @ 0x1FC000，禁区）</text>
+<rect x="50" y="672" width="14" height="12" rx="2" fill="#22c55e" stroke="#15803d" stroke-width="0.8"/>
+<text x="71" y="682" font-size="11" fill="#334155">统一 NOR Resource Pool（1.75 MiB @ 0xD40000）</text>
+<rect x="422" y="672" width="14" height="12" rx="2" fill="#0f172a" stroke="#0f172a" stroke-width="0.8"/>
+<text x="443" y="682" font-size="11" fill="#334155">Bank 1 启动版本校验标记（16 B @ 0xEFFFF0）</text>
+<rect x="794" y="672" width="14" height="12" rx="2" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.8"/>
+<text x="815" y="682" font-size="11" fill="#334155">NOR Bank 尾区其余空白（1 MiB @ 0xF00000）</text>
+<text x="50" y="708" font-size="10.2" fill="#64748b">注：本图为统一对齐后的目标规划布局（与当前实装偏移的迁移对照见 storage.md）；IC1 低 2 MiB Code Flash 与 Data Flash (64 KiB) 暂不规划写入。</text>
+<text x="50" y="726" font-size="10.2" fill="#64748b">IC20 SPI NOR（DSP 固件）与 IC31/IC32 EEPROM（校准/设置）严禁写入应用数据；业务应用与大资源优先存放于 microSD 卡。</text>
+</svg>

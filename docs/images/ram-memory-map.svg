@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 770" width="1200" height="770" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<rect x="16" y="14" width="1168" height="742" rx="10" fill="#fafbfc" stroke="#e2e8f0" stroke-width="1"/>
+<text x="50" y="46" font-size="18" font-weight="700" fill="#0f172a">ID-52E (v1.22–v1.27) 全设备 RAM 资源规划条带状分布图</text>
+<text x="50" y="66" font-size="11.5" fill="#475569">按实际字节地址严格等比例绘制 · 原厂留足安全增长缓冲 + 大边界对齐 · 统一可扩展 Zone 2 状态池紧贴弹性 sbrk 堆</text>
+<text x="50" y="98" font-size="13" font-weight="700" fill="#1e293b">1. IC1 片内主 SRAM 全景（512 KiB，0x000000–0x080000）</text>
+<rect x="50" y="122" width="1100" height="48" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="122" width="818.02" height="48" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="459.01" y="144.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂静态段 / 栈 / RTOS（.bss 止于 0x05E7E8）</text>
+<text x="459.01" y="158.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">380.75 KiB (74.4%)</text>
+<rect x="868.02" y="122" width="41.36" height="48" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<rect x="909.38" y="122" width="68.75" height="48" fill="#93c5fd" stroke="#2563eb" stroke-width="0.6"/>
+<text x="943.75" y="144.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0f172a">Zone 3</text>
+<text x="943.75" y="158.00" text-anchor="middle" font-size="8.8" fill="#0f172a" opacity="0.92">32K</text>
+<rect x="978.12" y="122" width="68.75" height="48" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.6"/>
+<text x="1012.50" y="144.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#ffffff">Arena</text>
+<text x="1012.50" y="158.00" text-anchor="middle" font-size="8.8" fill="#ffffff" opacity="0.92">32K</text>
+<rect x="1046.88" y="122" width="0.80" height="48" fill="#7c3aed" stroke="#4c1d95" stroke-width="0.6"/>
+<rect x="1047.41" y="122" width="16.65" height="48" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<rect x="1064.06" y="122" width="61.77" height="48" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="1094.95" y="144.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">sbrk</text>
+<text x="1094.95" y="158.00" text-anchor="middle" font-size="8.5" fill="#0f172a" opacity="0.92">28.75K</text>
+<rect x="1125.83" y="122" width="6.98" height="48" fill="#fb923c" stroke="#c2410c" stroke-width="0.6"/>
+<rect x="1132.81" y="122" width="17.19" height="48" fill="#fdba74" stroke="#ea580c" stroke-width="0.6"/>
+<polyline points="888.70,122 888.70,115 870.70,115" fill="none" stroke="#a16207" stroke-width="0.9" opacity="0.82"/>
+<circle cx="888.70" cy="122" r="2" fill="#a16207"/>
+<text x="870.70" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#a16207">原厂缓冲 19.25K</text>
+<polyline points="1055.74,122 1055.74,115 1055.74,115" fill="none" stroke="#6d28d9" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1055.74" cy="122" r="2" fill="#6d28d9"/>
+<text x="1055.74" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#6d28d9">Z1+Z2 8K</text>
+<polyline points="1137.92,122 1137.92,115 1150.00,115" fill="none" stroke="#c2410c" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1137.92" cy="122" r="2" fill="#c2410c"/>
+<text x="1150.00" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#c2410c">BL/DMA 11.25K</text>
+<line x1="50" y1="176" x2="1150" y2="176" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="176" x2="50.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="193" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x000000</text>
+<line x1="187.50" y1="176" x2="187.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="187.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x010000</text>
+<line x1="325.00" y1="176" x2="325.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="325.00" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x020000</text>
+<line x1="462.50" y1="176" x2="462.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="462.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x030000</text>
+<line x1="600.00" y1="176" x2="600.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x040000</text>
+<line x1="737.50" y1="176" x2="737.50" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="737.50" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x050000</text>
+<line x1="909.38" y1="176" x2="909.38" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="909.38" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x064000</text>
+<line x1="1046.88" y1="176" x2="1046.88" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="1046.88" y="193" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x074000</text>
+<line x1="1150.00" y1="176" x2="1150.00" y2="181" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="193" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x080000</text>
+<text x="50" y="228" font-size="13" font-weight="700" fill="#1e293b">2. 主 SRAM 高区特写：原厂缓冲 19.25K + 固定大块 + 统一可扩展 Zone 2（136 KiB，0x05E000–0x080000）</text>
+<rect x="50" y="258" width="1100" height="56" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="258" width="38.42" height="56" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="88.42" y="258" width="155.70" height="56" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="166.27" y="284.00" text-anchor="middle" font-size="10.0" font-weight="600" fill="#0f172a">原厂增长缓冲</text>
+<text x="166.27" y="298.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">19.25 KiB</text>
+<rect x="244.12" y="258" width="258.82" height="56" fill="#93c5fd" stroke="#2563eb" stroke-width="0.6"/>
+<text x="373.53" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">Zone 3 共享草稿区（固定）</text>
+<text x="373.53" y="298.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">32 KiB (0x064000–0x06BFFF)</text>
+<rect x="502.94" y="258" width="258.82" height="56" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.6"/>
+<text x="632.35" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#ffffff">SD App Execution Arena（独占）</text>
+<text x="632.35" y="298.00" text-anchor="middle" font-size="9.0" fill="#ffffff" opacity="0.92">32 KiB (0x06C000–0x073FFF)</text>
+<rect x="761.76" y="258" width="2.02" height="56" fill="#7c3aed" stroke="#4c1d95" stroke-width="0.6"/>
+<rect x="763.79" y="258" width="62.68" height="56" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.6"/>
+<text x="795.13" y="284.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0f172a">Zone 2</text>
+<text x="795.13" y="298.00" text-anchor="middle" font-size="8.8" fill="#0f172a" opacity="0.92">7.75 KiB</text>
+<rect x="826.47" y="258" width="232.54" height="56" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
+<text x="942.74" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂 sbrk 弹性堆（实测已用 0 B）</text>
+<text x="942.74" y="298.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">28.75 KiB (0x076000–0x07D2FF)</text>
+<rect x="1059.01" y="258" width="26.29" height="56" fill="#fb923c" stroke="#c2410c" stroke-width="0.6"/>
+<rect x="1085.29" y="258" width="64.71" height="56" fill="#fdba74" stroke="#ea580c" stroke-width="0.6"/>
+<text x="1117.65" y="284.00" text-anchor="middle" font-size="9.2" font-weight="600" fill="#0f172a">DMAC1</text>
+<text x="1117.65" y="298.00" text-anchor="middle" font-size="8.5" fill="#0f172a" opacity="0.92">8K</text>
+<polyline points="69.21,258 69.21,250 50.00,250" fill="none" stroke="#475569" stroke-width="0.9" opacity="0.82"/>
+<circle cx="69.21" cy="258" r="2" fill="#475569"/>
+<text x="50.00" y="245" text-anchor="start" font-size="10" font-weight="600" fill="#475569">静态段尾</text>
+<polyline points="762.78,258 762.78,250 738.78,250" fill="none" stroke="#5b21b6" stroke-width="0.9" opacity="0.82"/>
+<circle cx="762.78" cy="258" r="2" fill="#5b21b6"/>
+<text x="738.78" y="245" text-anchor="end" font-size="10" font-weight="600" fill="#5b21b6">Zone 1 控制块 256B</text>
+<polyline points="1072.15,258 1072.15,250 1054.15,250" fill="none" stroke="#c2410c" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1072.15" cy="258" r="2" fill="#c2410c"/>
+<text x="1054.15" y="245" text-anchor="end" font-size="10" font-weight="600" fill="#c2410c">BL/FACI 3.25K</text>
+<line x1="50" y1="320" x2="1150" y2="320" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="320" x2="50.00" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="337" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x05E000</text>
+<line x1="88.42" y1="320" x2="88.42" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="88.42" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x05F300</text>
+<line x1="244.12" y1="320" x2="244.12" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="244.12" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x064000</text>
+<line x1="502.94" y1="320" x2="502.94" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="502.94" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x06C000</text>
+<line x1="761.76" y1="320" x2="761.76" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="761.76" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x074000</text>
+<line x1="826.47" y1="320" x2="826.47" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="826.47" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x076000</text>
+<line x1="1059.01" y1="320" x2="1059.01" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="1059.01" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07D300</text>
+<line x1="1150.00" y1="320" x2="1150.00" y2="325" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="337" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x080000</text>
+<text x="50" y="368" font-size="13" font-weight="700" fill="#1e293b">3. IC1 片内 ECCRAM（32 KiB，0x00FF8000–0x01000000 · 原厂缓冲 6.06 KiB，16 KiB 对齐）</text>
+<rect x="50" y="392" width="1100" height="46" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="392" width="341.74" height="46" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="220.87" y="413.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂静态双 2,616 B 镜像结构体与状态</text>
+<text x="220.87" y="427.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">9.94 KiB (最高引用 0x00FFA7C3)</text>
+<rect x="391.74" y="392" width="208.26" height="46" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<text x="495.87" y="413.00" text-anchor="middle" font-size="9.8" font-weight="600" fill="#0f172a">原厂缓冲</text>
+<text x="495.87" y="427.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">6.06 KiB</text>
+<rect x="600.00" y="392" width="550.00" height="46" fill="#86efac" stroke="#16a34a" stroke-width="0.6"/>
+<text x="875.00" y="413.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">候选高速 ECC 扩展区（带硬件 ECC，未引用）</text>
+<text x="875.00" y="427.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">16.00 KiB (0x00FFC000–0x00FFFFFF)</text>
+<line x1="50" y1="444" x2="1150" y2="444" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="444" x2="50.00" y2="449" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="461" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x00FF8000</text>
+<line x1="391.74" y1="444" x2="391.74" y2="449" stroke="#64748b" stroke-width="1"/>
+<text x="391.74" y="461" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x00FFA7C4</text>
+<line x1="600.00" y1="444" x2="600.00" y2="449" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="461" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x00FFC000</text>
+<line x1="875.00" y1="444" x2="875.00" y2="449" stroke="#64748b" stroke-width="1"/>
+<text x="875.00" y="461" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x00FFE000</text>
+<line x1="1150.00" y1="444" x2="1150.00" y2="449" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="461" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x01000000</text>
+<text x="50" y="496" font-size="13" font-weight="700" fill="#1e293b">4. IC28 外部 SRAM：IS66WVE1M16EBLL（2.00 MiB，0x07000000–0x07200000 · 原厂缓冲 18.18 KiB，256 KiB 对齐）</text>
+<rect x="50" y="524" width="1100" height="48" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
+<rect x="50.00" y="524" width="593.11" height="48" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
+<text x="346.56" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">FAT32 / SDHI / 蓝牙 / 音频 / D-STAR 静态缓冲</text>
+<text x="346.56" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">~1.08 MiB (53.9%)</text>
+<rect x="643.11" y="524" width="161.13" height="48" fill="#fcd34d" stroke="#b45309" stroke-width="0.6"/>
+<text x="723.68" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">离屏 FB ×2</text>
+<text x="723.68" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">300 KiB</text>
+<rect x="804.24" y="524" width="10.50" height="48" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="0.6"/>
+<rect x="814.75" y="524" width="187.99" height="48" fill="#fdba74" stroke="#ea580c" stroke-width="0.6"/>
+<text x="908.74" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">全屏 FB ×2</text>
+<text x="908.74" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">350 KiB</text>
+<rect x="1002.73" y="524" width="9.77" height="48" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
+<rect x="1012.50" y="524" width="116.02" height="48" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
+<text x="1070.51" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">候选大缓冲</text>
+<text x="1070.51" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">216 KiB</text>
+<rect x="1128.52" y="524" width="1.31" height="48" fill="#f1f5f9" stroke="#94a3b8" stroke-width="0.6"/>
+<rect x="1129.82" y="524" width="20.18" height="48" fill="#fca5a5" stroke="#dc2626" stroke-width="0.6"/>
+<polyline points="1007.63,524 1007.63,517 983.63,517" fill="none" stroke="#a16207" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1007.63" cy="524" r="2" fill="#a16207"/>
+<text x="983.63" y="512" text-anchor="end" font-size="10" font-weight="600" fill="#a16207">缓冲 18.2K</text>
+<polyline points="1139.91,524 1139.91,517 1150.00,517" fill="none" stroke="#dc2626" stroke-width="0.9" opacity="0.82"/>
+<circle cx="1139.91" cy="524" r="2" fill="#dc2626"/>
+<text x="1150.00" y="512" text-anchor="end" font-size="10" font-weight="600" fill="#dc2626">升级暂存 37.6K</text>
+<line x1="50" y1="578" x2="1150" y2="578" stroke="#94a3b8" stroke-width="1"/>
+<line x1="50.00" y1="578" x2="50.00" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="50.00" y="595" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07000000</text>
+<line x1="187.50" y1="578" x2="187.50" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="187.50" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07040000</text>
+<line x1="325.00" y1="578" x2="325.00" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="325.00" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07080000</text>
+<line x1="462.50" y1="578" x2="462.50" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="462.50" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x070C0000</text>
+<line x1="600.00" y1="578" x2="600.00" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="600.00" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07100000</text>
+<line x1="737.50" y1="578" x2="737.50" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="737.50" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07140000</text>
+<line x1="875.00" y1="578" x2="875.00" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="875.00" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07180000</text>
+<line x1="1012.50" y1="578" x2="1012.50" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="1012.50" y="595" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x071C0000</text>
+<line x1="1150.00" y1="578" x2="1150.00" y2="583" stroke="#64748b" stroke-width="1"/>
+<text x="1150.00" y="595" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x07200000</text>
+<line x1="50" y1="612" x2="1150" y2="612" stroke="#e2e8f0" stroke-width="1"/>
+<rect x="50" y="626" width="14" height="12" rx="2" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.8"/>
+<text x="71" y="636" font-size="11" fill="#334155">原厂静态段 / 栈 / RTOS / 通信缓冲（严禁触碰）</text>
+<rect x="422" y="626" width="14" height="12" rx="2" fill="#fef08a" stroke="#ca8a04" stroke-width="0.8"/>
+<text x="443" y="636" font-size="11" fill="#334155">原厂增长安全缓冲（对齐前的连续留白）</text>
+<rect x="794" y="626" width="14" height="12" rx="2" fill="#93c5fd" stroke="#2563eb" stroke-width="0.8"/>
+<text x="815" y="636" font-size="11" fill="#334155">Zone 3 前台共享草稿区（32 KiB @ 0x064000）</text>
+<rect x="50" y="648" width="14" height="12" rx="2" fill="#2563eb" stroke="#1e3a8a" stroke-width="0.8"/>
+<text x="71" y="658" font-size="11" fill="#334155">SD App Execution Arena（32 KiB @ 0x06C000）</text>
+<rect x="422" y="648" width="14" height="12" rx="2" fill="#7c3aed" stroke="#4c1d95" stroke-width="0.8"/>
+<text x="443" y="658" font-size="11" fill="#334155">Zone 1 App Hub 控制块（预留 256 B @ 0x074000）</text>
+<rect x="794" y="648" width="14" height="12" rx="2" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.8"/>
+<text x="815" y="658" font-size="11" fill="#334155">Zone 2 统一常驻状态池（7.75 KiB @ 0x074100）</text>
+<rect x="50" y="670" width="14" height="12" rx="2" fill="#22c55e" stroke="#15803d" stroke-width="0.8"/>
+<text x="71" y="680" font-size="11" fill="#334155">原厂 sbrk 弹性堆（28.75 KiB @ 0x076000）</text>
+<rect x="422" y="670" width="14" height="12" rx="2" fill="#86efac" stroke="#16a34a" stroke-width="0.8"/>
+<text x="443" y="680" font-size="11" fill="#334155">ECCRAM 候选高速扩展区（16 KiB @ 0x00FFC000）</text>
+<rect x="794" y="670" width="14" height="12" rx="2" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.8"/>
+<text x="815" y="680" font-size="11" fill="#334155">EXT_SRAM 候选低速大缓冲（216 KiB @ 0x071C0000）</text>
+<rect x="50" y="692" width="14" height="12" rx="2" fill="#fcd34d" stroke="#b45309" stroke-width="0.8"/>
+<text x="71" y="702" font-size="11" fill="#334155">EXT_SRAM 离屏 RGB565 FB ×2（300 KiB）</text>
+<rect x="422" y="692" width="14" height="12" rx="2" fill="#fdba74" stroke="#ea580c" stroke-width="0.8"/>
+<text x="443" y="702" font-size="11" fill="#334155">全屏 RGB565 FB ×2 (350 KiB) / DMAC1 (8 KiB)</text>
+<rect x="794" y="692" width="14" height="12" rx="2" fill="#fca5a5" stroke="#dc2626" stroke-width="0.8"/>
+<text x="815" y="702" font-size="11" fill="#334155">固件升级解包/校验暂存尾区（37.6 KiB）</text>
+<text x="50" y="728" font-size="10.2" fill="#64748b">注：已取消独立 512 B 固定预留区死边界；屏保 (16 B)、频谱 (496 B)、sd_loader (128 B)、2048 (36 B) 及未来模块统一从 Zone 2 (0x074100) 向高地址分配，当前共仅用 676 B。</text>
+<text x="50" y="746" font-size="10.2" fill="#64748b">若未来常驻状态超 7.75 KiB，只需继续后移右侧 sbrk 弹性堆起点（0x076000+），无需搬动 Zone 1 / Zone 3 / Arena。</text>
+</svg>

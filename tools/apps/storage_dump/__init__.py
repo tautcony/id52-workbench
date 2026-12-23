@@ -13,16 +13,16 @@ Launch path on the radio:
     SET -> Others -> Information -> App Hub -> SD App Loader -> SD_DUMP.APP -> [ENT]
 
 Dumped files (default NVM mode: 10 files, ~36.82 MiB; optional NVM+RAM mode via [UP/DN]: 13 files, ~39.35 MiB):
-    1. CODE_LO.BIN   (2 MiB)   0xFFC00000..0xFFDFFFFF  RX71M Code Flash lower half
-    2. CODE_HI.BIN   (2 MiB)   0xFFE00000..0xFFFFFFFF  RX71M Code Flash upper half
-    3. DATAFLSH.BIN  (64 KiB)  0x00100000..0x0010FFFF  RX71M Data Flash (sets DFLCTL=1)
-    4. OPT_MEM.BIN   (64 B)    0x00120040..0x0012007F  RX71M Option-Setting Memory
-    5. NOR_P0.BIN    (16 MiB)  0x05000000..0x05FFFFFF  IC27 Parallel NOR Page 0 (PG4=0)
-    6. NOR_P1.BIN    (16 MiB)  0x05000000..0x05FFFFFF  IC27 Parallel NOR Page 1 (PG4=1, IRQ-safe + sync barrier)
-    7. SPI_NOR.BIN   (512 KiB) IC20 EN25Q40B via SCIFA10 (with full pin release teardown)
-    8. EEPROM.BIN    (256 KiB) IC31+IC32 via native eeprom_read
-    9. DIAG.BIN      (192 B)   SPCC + NOR P0/P1 Autoselect ID + SPI JEDEC ID + Data Flash Blank Check bitmap
-   10. FCU_FW.BIN    (4 KiB)   0xFEFFF000..0xFEFFFFFF  RX71M FCU firmware (sets FCURAME=0xC403)
+    1. DIAG.BIN      (192 B)   SPCC + NOR P0/P1 Autoselect ID + SPI JEDEC ID + Data Flash Blank Check bitmap
+    2. OPT_MEM.BIN   (64 B)    0x00120040..0x0012007F  RX71M Option-Setting Memory
+    3. FCU_FW.BIN    (4 KiB)   0xFEFFF000..0xFEFFFFFF  RX71M FCU firmware (sets FCURAME=0xC403)
+    4. DATAFLSH.BIN  (64 KiB)  0x00100000..0x0010FFFF  RX71M Data Flash (sets DFLCTL=1)
+    5. EEPROM.BIN    (256 KiB) IC31+IC32 via native eeprom_read
+    6. CODE_LO.BIN   (2 MiB)   0xFFC00000..0xFFDFFFFF  RX71M Code Flash lower half
+    7. CODE_HI.BIN   (2 MiB)   0xFFE00000..0xFFFFFFFF  RX71M Code Flash upper half
+    8. NOR_P0.BIN    (16 MiB)  0x05000000..0x05FFFFFF  IC27 Parallel NOR Page 0 (PG4=0)
+    9. NOR_P1.BIN    (16 MiB)  0x05000000..0x05FFFFFF  IC27 Parallel NOR Page 1 (PG4=1, IRQ-safe + sync barrier)
+   10. SPI_NOR.BIN   (512 KiB) IC20 EN25Q40B via SCIFA10 (non-fatal skip on runtime DSP bus timeout)
    11. RX_RAM.BIN    (512 KiB) 0x00000000..0x0007FFFF  RX71M internal SRAM (optional, direct write)
    12. ECCRAM.BIN    (32 KiB)  0x00FF8000..0x00FFFFFF  RX71M ECC RAM (optional)
    13. EXT_SRAM.BIN  (2 MiB)   0x07000000..0x071FFFFF  IC28 external SRAM (optional)
@@ -66,6 +66,7 @@ from tools.apps.sd_loader.format import (
     API_FN_FS_CLOSE,
     API_FN_FS_MKDIR,
     API_FN_FS_OPEN,
+    API_FN_FS_UNLINK,
     API_FN_FS_WRITE,
     API_FN_REQUEST_TICK,
     API_FN_SPI_INIT,
@@ -86,7 +87,7 @@ from tools.apps.sd_loader.format import (
 )
 
 APP_TITLE = "SD_DUMP"
-APP_VER = 0x00010200  # v1.2.0
+APP_VER = 0x00010302  # v1.3.2
 
 # 8 KiB copy chunk buffer inside .bss (32 chunks/tick = 256 KiB per UI refresh)
 CHUNK_SIZE = 0x2000
@@ -99,10 +100,11 @@ REG_PORT1_PODR = 0x0008C021 # bit 6 = SPI CS# output
 REG_PORTG_PDR = 0x0008C010  # bit 4 = YOBI1 (IC27 A23) direction
 REG_PORTF_PODR = 0x0008C02F # bit 5 = green LED
 REG_PORTG_PODR = 0x0008C030 # bit 4 = YOBI1 (IC27 A23: 0=Page 0, 1=Page 1)
+REG_FWEPROR = 0x0008C296    # Flash P/E Protect Register (0x01=enable, 0x02=disable)
 REG_SCIFA10_SCR = 0x000D0044
 REG_DFLCTL = 0x007FC090     # bit 0 = DFLEN (Data Flash read enable)
 FACI_CMD_AREA = 0x007E0000  # RX71M FACI command issue area
-FACI_BASE = 0x007FE010      # FASTAT (+0x00), FSADDR (+0x20), FEADDR (+0x24), FCURAME (+0x44), FSTATR (+0x70), FENTRYR (+0x74), FBCCNT (+0xC0), FBCSTAT (+0xC4)
+FACI_BASE = 0x007FE010      # FASTAT (+0x00), FSADDR (+0x20), FEADDR (+0x24), FCURAME (+0x44), FSTATR (+0x70), FENTRYR (+0x74), FBCCNT (+0xC0), FBCSTAT (+0xC4), FPCKAR (+0xD4)
 FCU_FW_SRC = 0xFEFFF000
 FCU_FW_DST = 0x007F8000
 NOR_BASE = 0x05000000
@@ -168,6 +170,13 @@ OFF_S_MK_RC = 0x001C
 OFF_S_OP_RC = 0x0020
 OFF_S_DIAG_SPI = 0x0024
 OFF_S_DIAG_DF = 0x0025
+OFF_S_SPI_ERR = 0x0026
+OFF_S_DIAG_JEDEC = 0x0028
+OFF_S_DF_FSTATR = 0x002C
+OFF_S_DF_FASTAT = 0x0030
+OFF_S_DF_FENTRYR = 0x0032
+OFF_S_DF_FPCKAR = 0x0034
+OFF_S_DF_BLK = 0x0036
 OFF_COPY_BUF = 0x0040
 BSS_SIZE = OFF_COPY_BUF + CHUNK_SIZE  # 0x2040 (8,256 B)
 
@@ -182,16 +191,16 @@ class DumpTarget:
 
 
 DUMP_TARGETS: tuple[DumpTarget, ...] = (
+    DumpTarget("DIAG.BIN", 0x00000000, DIAG_SIZE, MODE_DIAG),
+    DumpTarget("OPT_MEM.BIN", 0x00120040, 0x00000040, MODE_MEM),
+    DumpTarget("FCU_FW.BIN", FCU_FW_SRC, 0x00001000, MODE_FCU),
+    DumpTarget("DATAFLSH.BIN", 0x00100000, 0x00010000, MODE_MEM, FLAG_SET_DFLCTL),
+    DumpTarget("EEPROM.BIN", 0x00000000, 0x00040000, MODE_EEPROM),
     DumpTarget("CODE_LO.BIN", 0xFFC00000, 0x00200000, MODE_MEM),
     DumpTarget("CODE_HI.BIN", 0xFFE00000, 0x00200000, MODE_MEM),
-    DumpTarget("DATAFLSH.BIN", 0x00100000, 0x00010000, MODE_MEM, FLAG_SET_DFLCTL),
-    DumpTarget("OPT_MEM.BIN", 0x00120040, 0x00000040, MODE_MEM),
     DumpTarget("NOR_P0.BIN", 0x05000000, 0x01000000, MODE_MEM),
     DumpTarget("NOR_P1.BIN", 0x05000000, 0x01000000, MODE_NOR_P1),
     DumpTarget("SPI_NOR.BIN", 0x00000000, 0x00080000, MODE_SPI),
-    DumpTarget("EEPROM.BIN", 0x00000000, 0x00040000, MODE_EEPROM),
-    DumpTarget("DIAG.BIN", 0x00000000, DIAG_SIZE, MODE_DIAG),
-    DumpTarget("FCU_FW.BIN", FCU_FW_SRC, 0x00001000, MODE_FCU),
     # Optional volatile RAM targets (enabled via [UP/DN] on confirm screen)
     DumpTarget("RX_RAM.BIN", 0x00000000, 0x00080000, MODE_DIRECT),
     DumpTarget("ECCRAM.BIN", 0x00FF8000, 0x00008000, MODE_MEM),
@@ -222,13 +231,15 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
 
     add_cstr("dir_root", "C:\\ID-52")
     add_cstr("dir_dump", "C:\\ID-52\\Dump")
+    add_cstr("path_spi_err", "C:\\ID-52\\Dump\\SPI_NOR.ERR")
+    add_cstr("path_df_err", "C:\\ID-52\\Dump\\DF_DIAG.ERR")
 
     path_vas: list[int] = []
     for i, tgt in enumerate(DUMP_TARGETS):
         path_vas.append(add_cstr(f"path_{i}", f"C:\\ID-52\\Dump\\{tgt.filename}"))
         add_cstr(f"label_{i}", f"[{i + 1:02d}] {tgt.filename}")
 
-    add_cstr("title", "ID-52 STORAGE DUMP v1.2")
+    add_cstr("title", "ID-52 STORAGE DUMP v1.3.2")
     add_cstr("dest", "DIR: SD:/ID-52/Dump")
     add_cstr("mode_nvm", f"MODE: NVM ({NVM_TARGET_COUNT} FILES, {TOTAL_NVM_BYTES // 1024} KB)")
     add_cstr("mode_all", f"MODE: NVM+RAM ({len(DUMP_TARGETS)} FILES, {TOTAL_DUMP_BYTES // 1024} KB)")
@@ -238,6 +249,7 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("confirm", "[ENT] START     [VFO] EXIT")
     add_cstr("running", "DUMPING...      [VFO] STOP")
     add_cstr("done", "ALL FILES SAVED TO SD!")
+    add_cstr("done_skip", "DONE (WITH SKIPS)")
     add_cstr("err_open", "ERR: OPEN FAILED")
     add_cstr("err_write", "ERR: SD WRITE FAILED")
     add_cstr("err_abort", "STOPPED BY USER")
@@ -286,6 +298,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_OP_RC = bss_base + OFF_S_OP_RC
     S_DIAG_SPI = bss_base + OFF_S_DIAG_SPI
     S_DIAG_DF = bss_base + OFF_S_DIAG_DF
+    S_SPI_ERR = bss_base + OFF_S_SPI_ERR
+    S_DIAG_JEDEC = bss_base + OFF_S_DIAG_JEDEC
+    S_DF_FSTATR = bss_base + OFF_S_DF_FSTATR
+    S_DF_FASTAT = bss_base + OFF_S_DF_FASTAT
+    S_DF_FENTRYR = bss_base + OFF_S_DF_FENTRYR
+    S_DF_FPCKAR = bss_base + OFF_S_DF_FPCKAR
+    S_DF_BLK = bss_base + OFF_S_DF_BLK
     COPY_BUF = bss_base + OFF_COPY_BUF
 
     buf = bytearray(0x2000)
@@ -359,6 +378,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     hex8_pc = c.pc
     c.shll(24, R2)
     c.mov_l(2, R3)
+    c.bra("fh_loop")
+    c.label("fmt_hex16")
+    hex16_pc = c.pc
+    c.shll(16, R2)
+    c.mov_l(4, R3)
     c.bra("fh_loop")
     c.label("fmt_hex32")
     hex32_pc = c.pc
@@ -501,12 +525,12 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     call_api(API_FN_BLIT_STRIP)
 
     c.mov_l(sym["title"], R1)
-    c.mov_l(0x0C, R2)
+    c.mov_l(0, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.mov_l(sym["dest"], R1)
-    c.mov_l(0x26, R2)
+    c.mov_l(0x1C, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -529,7 +553,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("ru_mode_hi")
     c.mov_l(COL_YELLOW, R3)
     c.label("ru_mode_draw")
-    c.mov_l(0x3C, R2)
+    c.mov_l(0x32, R2)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.call(osis_pc)
@@ -591,7 +615,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     c.label("ru_confirm")
     c.mov_l(sym["mode_hint"], R1)
-    c.mov_l(0x52, R2)
+    c.mov_l(0x48, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -603,26 +627,40 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.bra("ru_ret", wide=True)
 
     c.label("ru_done")
-    c.mov_l(sym["done"], R1)
-    c.mov_l(0x6C, R2)
-    c.mov_l(COL_GREEN, R3)
-    c.mov_l(COL_BG, R4)
-    call_api(API_FN_DRAW_TEXT)
-    c.mov_l(S_DIAG_SPI, R14)
-    c.movu_b(ind(R14), R7)
+    c.mov_l(S_SPI_ERR, R14)
+    c.movu_b(ind(R14), R9)
     c.mov_l(S_DIAG_DF, R14)
     c.movu_b(ind(R14), R8)
-    c.mov_l(R7, R1)
+    c.mov_l(R9, R1)
+    c.or_(R8, R1)
+    c.cmp(0, R1)
+    c.bne("ru_done_skip")
+    c.mov_l(sym["done"], R1)
+    c.mov_l(COL_GREEN, R3)
+    c.bra("ru_done_title")
+    c.label("ru_done_skip")
+    c.mov_l(sym["done_skip"], R1)
+    c.mov_l(COL_YELLOW, R3)
+    c.label("ru_done_title")
+    c.mov_l(0x6C, R2)
+    c.mov_l(COL_BG, R4)
+    call_api(API_FN_DRAW_TEXT)
+    c.mov_l(R9, R1)
     c.or_(R8, R1)
     c.cmp(0, R1)
     c.beq("ru_done_hint", wide=True)
     c.mov_l(COPY_BUF, R1)
-    c.store_ascii(R1, R4, "DIAG WARN: SPI=")
-    c.mov_l(R7, R2)
-    c.call(hex8_pc)
-    c.store_ascii(R1, R4, " DF=")
-    c.mov_l(R8, R2)
-    c.call(hex8_pc)
+    c.store_ascii(R1, R4, "SKIPPED: ")
+    c.cmp(0, R9)
+    c.beq("ru_skip_df_only")
+    c.store_ascii(R1, R4, "SPI_NOR")
+    c.cmp(0, R8)
+    c.beq("ru_skip_draw")
+    c.store_ascii(R1, R4, ", DF_DIAG")
+    c.bra("ru_skip_draw")
+    c.label("ru_skip_df_only")
+    c.store_ascii(R1, R4, "DF_DIAG")
+    c.label("ru_skip_draw")
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(COPY_BUF, R1)
@@ -856,6 +894,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     # =========================================================================
     # 6d. probe_df_blank(R1 = dst_bitmap_128B) -> R1 = rc, R2 = nonblank_cnt
+    #     Follows stock 1.27 FACI init (0xFFECA193..0xFFECA1BE) + 0xB3 Forced
+    #     Stop handshake, and snapshots FASTAT/FSTATR/FENTRYR/FPCKAR/BLK.
     # =========================================================================
     c.label("probe_df_blank")
     df_bc_pc = c.pc
@@ -863,8 +903,22 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(R1, R9)
     c.mov_l(FACI_BASE, R7)
     c.mov_l(FACI_CMD_AREA, R10)
+    c.mov_l(0, R6)
     c.mov_l(0, R8)
     c.mov_l(0, R11)
+    c.mov_l(REG_DFLCTL, R14)
+    c.mov_b(1, ind(R14))
+    c.mov_l(REG_FWEPROR, R14)
+    c.mov_b(1, ind(R14))
+    c.mov_l(0x1E3C, R3)
+    c.mov_w(R3, disp(R7, 0xD4))
+    # Ensure Read mode before copying FCU firmware (matches 0xFFECA1C2)
+    c.movu_w(disp(R7, 0x74), R3)
+    c.cmp(0, R3)
+    c.beq("pfb_fcu_copy")
+    c.mov_l(0xAA00, R3)
+    c.mov_w(R3, disp(R7, 0x74))
+    c.label("pfb_fcu_copy")
     c.mov_l(0xC403, R3)
     c.mov_w(R3, disp(R7, 0x44))
     c.mov_l(FCU_FW_DST, R1)
@@ -873,14 +927,37 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.smovf()
     c.mov_l(0xC400, R3)
     c.mov_w(R3, disp(R7, 0x44))
+    # Enter Data Flash P/E mode
     c.mov_l(0xAA80, R3)
     c.mov_w(R3, disp(R7, 0x74))
     c.movu_w(disp(R7, 0x74), R3)
     c.cmp(0x80, R3)
     c.beq("pfb_in_pe")
     c.mov_l(1, R11)
-    c.bra("pfb_exit", wide=True)
+    c.bra("pfb_snap", wide=True)
+    # Stock 0xFFECA323 handshake: clear FASTAT.DFAE/CFAE + issue 0xB3 Forced Stop & wait FRDY
     c.label("pfb_in_pe")
+    c.mov_l(0, R3)
+    c.mov_b(R3, ind(R7))
+    c.mov_l(0xB3, R3)
+    c.mov_b(R3, ind(R10))
+    c.mov_l(0x4000, R4)
+    c.label("pfb_init_wait")
+    c.mov_l(disp(R7, 0x70), R3)
+    c.btst(15, R3)
+    c.bne("pfb_init_rdy")
+    c.sub(1, R4)
+    c.cmp(0, R4)
+    c.bne("pfb_init_wait")
+    c.mov_l(4, R11)
+    c.bra("pfb_snap", wide=True)
+    c.label("pfb_init_rdy")
+    c.movu_b(ind(R7), R3)
+    c.btst(4, R3)
+    c.beq("pfb_clr_ok")
+    c.mov_l(5, R11)
+    c.bra("pfb_snap", wide=True)
+    c.label("pfb_clr_ok")
     c.mov_l(0, R3)
     c.mov_b(R3, disp(R7, 0xC0))
     c.mov_l(0, R6)
@@ -896,7 +973,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_b(R3, ind(R10))
     c.mov_l(0xD0, R3)
     c.mov_b(R3, ind(R10))
-    c.mov_l(0x4000, R4)
+    c.mov_l(0x10000, R4)
     c.label("pfb_wait")
     c.mov_l(disp(R7, 0x70), R3)
     c.btst(15, R3)
@@ -904,18 +981,14 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.sub(1, R4)
     c.cmp(0, R4)
     c.bne("pfb_wait")
-    c.mov_l(0xB3, R3)
-    c.mov_b(R3, ind(R10))
     c.mov_l(2, R11)
-    c.bra("pfb_exit", wide=True)
+    c.bra("pfb_snap", wide=True)
     c.label("pfb_rdy")
     c.movu_b(ind(R7), R3)
     c.btst(4, R3)
     c.beq("pfb_chk_bc")
-    c.mov_l(0x50, R3)
-    c.mov_b(R3, ind(R10))
     c.mov_l(3, R11)
-    c.bra("pfb_exit", wide=True)
+    c.bra("pfb_snap", wide=True)
     c.label("pfb_chk_bc")
     c.movu_b(disp(R7, 0xC4), R3)
     c.btst(0, R3)
@@ -936,6 +1009,29 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(1024, R1)
     c.cmp(R1, R6)
     c.bne("pfb_loop", wide=True)
+    # Snapshot raw FACI status registers before clearing/exiting P/E mode
+    c.label("pfb_snap")
+    c.mov_l(disp(R7, 0x70), R3)
+    c.mov_l(S_DF_FSTATR, R14)
+    c.mov_l(R3, ind(R14))
+    c.movu_b(ind(R7), R3)
+    c.mov_l(S_DF_FASTAT, R14)
+    c.mov_b(R3, ind(R14))
+    c.movu_w(disp(R7, 0x74), R3)
+    c.mov_l(S_DF_FENTRYR, R14)
+    c.mov_w(R3, ind(R14))
+    c.movu_w(disp(R7, 0xD4), R3)
+    c.mov_l(S_DF_FPCKAR, R14)
+    c.mov_w(R3, ind(R14))
+    c.mov_l(S_DF_BLK, R14)
+    c.mov_w(R6, ind(R14))
+    c.cmp(0, R11)
+    c.beq("pfb_exit")
+    # Recover sequencer via Forced Stop 0xB3 if locked/timed out
+    c.mov_l(0, R3)
+    c.mov_b(R3, ind(R7))
+    c.mov_l(0xB3, R3)
+    c.mov_b(R3, ind(R10))
     c.label("pfb_exit")
     c.mov_l(0xAA00, R3)
     c.mov_w(R3, disp(R7, 0x74))
@@ -948,6 +1044,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.cmp(0, R4)
     c.bne("pfb_exw")
     c.label("pfb_ret")
+    c.mov_l(REG_FWEPROR, R14)
+    c.mov_b(2, ind(R14))
     c.mov_l(R11, R1)
     c.mov_l(R8, R2)
     c.popm(R6, R11)
@@ -981,12 +1079,31 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.call(nor_id_pc)
     c.add(0x20, R6, R1)
     c.call(spi_id_pc)
+    c.mov_l(disp(R6, 0x20), R1)
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.mov_l(R1, ind(R14))
     c.add(0x40, R6, R1)
     c.call(df_bc_pc)
     c.mov_l(R1, disp(R6, 0x24))
     c.mov_l(R2, disp(R6, 0x28))
     c.mov_l(S_DIAG_DF, R14)
     c.mov_b(R1, ind(R14))
+    # Store FACI snapshot at 0x2C..0x37 in DIAG.BIN header
+    c.mov_l(S_DF_FSTATR, R14)
+    c.mov_l(ind(R14), R1)
+    c.mov_l(R1, disp(R6, 0x2C))
+    c.mov_l(S_DF_FASTAT, R14)
+    c.movu_b(ind(R14), R1)
+    c.mov_b(R1, disp(R6, 0x30))
+    c.mov_l(S_DF_FENTRYR, R14)
+    c.movu_w(ind(R14), R1)
+    c.mov_w(R1, disp(R6, 0x32))
+    c.mov_l(S_DF_FPCKAR, R14)
+    c.movu_w(ind(R14), R1)
+    c.mov_w(R1, disp(R6, 0x34))
+    c.mov_l(S_DF_BLK, R14)
+    c.movu_w(ind(R14), R1)
+    c.mov_w(R1, disp(R6, 0x36))
     c.movu_b(disp(R6, 0x23), R1)
     c.mov_l(S_DIAG_SPI, R14)
     c.mov_b(R1, ind(R14))
@@ -1033,9 +1150,12 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_OP_RC, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
-    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI, S_FD_OPEN, S_DIAG_SPI, S_DIAG_DF):
+    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI, S_FD_OPEN, S_DIAG_SPI, S_DIAG_DF, S_SPI_ERR):
         c.mov_l(addr, R14)
         c.mov_b(0, ind(R14))
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
     c.mov_l(S_OFF, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
@@ -1202,7 +1322,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mvtc(R7, PSW)
     c.bra("st_write_sd", wide=True)
 
-    # MODE_SPI
+    # MODE_SPI (non-fatal skip + write SPI_NOR.ERR on runtime DSP bus contention / timeout)
     c.label("st_rd_spi")
     c.mov_l(R9, R1)
     c.mov_l(R11, R2)
@@ -1212,8 +1332,80 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.beq("st_write_sd", wide=True)
     c.mov_l(S_OP_RC, R14)
     c.mov_l(R1, ind(R14))
-    c.mov_l(ERR_SPI_READ, R7)
-    c.bra("st_close_err", wide=True)
+    c.mov_l(S_SPI_ERR, R14)
+    c.mov_b(R1, ind(R14))
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    call_api(API_FN_FS_CLOSE)
+    c.mov_l(S_FD_OPEN, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(disp(R8, 8), R1)
+    c.mov_l(0, R2)
+    call_api(API_FN_FS_UNLINK)
+    c.call(spi_td_pc)
+    # Format ASCII error diagnostics into COPY_BUF and save to C:\ID-52\Dump\SPI_NOR.ERR
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "TARGET: SPI_NOR.BIN\r\nERROR: SPI READ TIMEOUT (DSP BUS CONTENTION)\r\nRC=")
+    c.mov_l(S_OP_RC, R14)
+    c.mov_l(ind(R14), R2)
+    c.call(hex32_pc)
+    c.store_ascii(R1, R4, " OFF=")
+    c.mov_l(R9, R2)
+    c.call(hex32_pc)
+    c.store_ascii(R1, R4, "\r\nJEDEC=")
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.movu_b(ind(R14), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " ")
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.movu_b(disp(R14, 1), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " ")
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.movu_b(disp(R14, 2), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " ST=")
+    c.mov_l(S_DIAG_JEDEC, R14)
+    c.movu_b(disp(R14, 3), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, "\r\nSD=")
+    c.mov_l(S_API, R14)
+    c.mov_l(ind(R14), R14)
+    c.mov_l(disp(R14, API_SD_STATE_ADDR), R14)
+    c.movu_b(ind(R14), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " DF=")
+    c.mov_l(S_DIAG_DF, R14)
+    c.movu_b(ind(R14), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, "\r\n")
+    c.mov_l(R1, R7)
+    c.mov_l(COPY_BUF, R2)
+    c.sub(R2, R7)
+    c.mov_l(sym["path_spi_err"], R1)
+    c.mov_l(0x0601, R2)
+    c.mov_l(S_FD, R3)
+    c.mov_l(0, R4)
+    call_api(API_FN_FS_OPEN)
+    c.cmp(0, R1)
+    c.bne("st_spi_err_done")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    c.mov_l(COPY_BUF, R2)
+    c.mov_l(R7, R3)
+    c.mov_l(S_OUT, R4)
+    call_api(API_FN_FS_WRITE)
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    call_api(API_FN_FS_CLOSE)
+    c.label("st_spi_err_done")
+    c.mov_l(R10, R1)
+    c.sub(R9, R1)
+    c.mov_l(S_DONE, R14)
+    c.mov_l(ind(R14), R2)
+    c.add(R2, R1)
+    c.mov_l(R1, ind(R14))
+    c.bra("st_next_file", wide=True)
 
     # MODE_EEPROM
     c.label("st_rd_eeprom")
@@ -1329,6 +1521,61 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("st_close_ok")
     c.mov_l(S_FD_OPEN, R14)
     c.mov_b(0, ind(R14))
+    # If DIAG.BIN (fidx==0) had a Data Flash Blank Check error, write C:\ID-52\Dump\DF_DIAG.ERR
+    c.mov_l(S_FIDX, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.bne("st_chk_spi_td", wide=True)
+    c.mov_l(S_DIAG_DF, R14)
+    c.movu_b(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("st_chk_spi_td", wide=True)
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "TARGET: DIAG.BIN (DATA FLASH BLANK CHECK)\r\nERROR: FACI BLANK CHECK FAILED\r\nRC=")
+    c.mov_l(S_DIAG_DF, R14)
+    c.movu_b(ind(R14), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " BLK=")
+    c.mov_l(S_DF_BLK, R14)
+    c.movu_w(ind(R14), R2)
+    c.call(hex16_pc)
+    c.store_ascii(R1, R4, "\r\nFASTAT=")
+    c.mov_l(S_DF_FASTAT, R14)
+    c.movu_b(ind(R14), R2)
+    c.call(hex8_pc)
+    c.store_ascii(R1, R4, " FSTATR=")
+    c.mov_l(S_DF_FSTATR, R14)
+    c.mov_l(ind(R14), R2)
+    c.call(hex32_pc)
+    c.store_ascii(R1, R4, "\r\nFENTRYR=")
+    c.mov_l(S_DF_FENTRYR, R14)
+    c.movu_w(ind(R14), R2)
+    c.call(hex16_pc)
+    c.store_ascii(R1, R4, " FPCKAR=")
+    c.mov_l(S_DF_FPCKAR, R14)
+    c.movu_w(ind(R14), R2)
+    c.call(hex16_pc)
+    c.store_ascii(R1, R4, "\r\n")
+    c.mov_l(R1, R7)
+    c.mov_l(COPY_BUF, R2)
+    c.sub(R2, R7)
+    c.mov_l(sym["path_df_err"], R1)
+    c.mov_l(0x0601, R2)
+    c.mov_l(S_FD, R3)
+    c.mov_l(0, R4)
+    call_api(API_FN_FS_OPEN)
+    c.cmp(0, R1)
+    c.bne("st_chk_spi_td")
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    c.mov_l(COPY_BUF, R2)
+    c.mov_l(R7, R3)
+    c.mov_l(S_OUT, R4)
+    call_api(API_FN_FS_WRITE)
+    c.mov_l(S_FD, R14)
+    c.mov_l(ind(R14), R1)
+    call_api(API_FN_FS_CLOSE)
+    c.label("st_chk_spi_td")
     c.mov_l(S_SPI, R14)
     c.movu_b(ind(R14), R1)
     c.cmp(0, R1)

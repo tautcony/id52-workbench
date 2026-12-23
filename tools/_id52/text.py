@@ -9,7 +9,7 @@ from emu.utils import glyph_map
 from . import dat as core
 from .dat import GLYPH_RECORD, RESOURCE_BASE
 
-GLYPH_ALLOC = 0xD3808C                # IMAGE_TABLE.stop，紧跟图片表后的 0xFF 空洞
+GLYPH_ALLOC = 0xD40000                # Unified NOR Pool 起点（64 KiB 对齐，前留 31.86 KiB 原厂安全缓冲）
 USER_AREA = 0xE040                    # JIS 外字区起点，也是字体记录里的第三段区间
 
 

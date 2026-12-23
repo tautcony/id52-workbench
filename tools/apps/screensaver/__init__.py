@@ -37,15 +37,15 @@ from tools.apps.rx_asm import (
 )
 from tools.apps.screensaver.extract_assets import ASSETS_DIR, image_to_rgb565_be
 
-TABLE = 0x190000
-MENU = 0x196000
+TABLE = 0x1A2000
+MENU = 0x1A8000
 OPTIONS = MENU + 0x80
 TICKS = MENU + 0x100
-LOGOS = 0x198000
-LOGOS_NOR_TABLE = 0x197800  # 64 B descriptor table when pixel data lives in component4 NOR
+LOGOS = 0x1B0000
+LOGOS_NOR_TABLE = 0x1A9800  # 64 B descriptor table when pixel data lives in component4 NOR
 MODEL = 0x4504A
 THEME = 0xFFA7C3
-STATE = 0x5F300
+STATE = 0x74100
 IDLE, SHIFT, ACTIVE, PENDING, SEED = (STATE + n for n in (0, 2, 4, 5, 6))
 SETTING = 0x3BBD4 + 6984
 ROM_HASH = "75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad"
@@ -71,20 +71,20 @@ def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     # Backlight activity and the 200 ms counter each displace one MOV.L.
     c.hook(p.ss_backlight)
     c.pushm(R1, R2)
-    c.call(0x197300)
+    c.call(0x1A9300)
     c.popm(R1, R2)
     c.mov_l(p.ss_backlight_ram, R14)
     c.bra_a(p.ss_backlight + 6)
 
     c.hook(p.ss_200ms)
     c.pushm(R1, R5)
-    c.call(0x197100)
+    c.call(0x1A9100)
     c.popm(R1, R5)
     c.mov_l(p.ss_200ms_ram, R1)
     c.bra_a(p.ss_200ms + 6)
 
     # Timer: reject invalid settings before indexing, suppress PTT and menus.
-    c.pc = 0x197100
+    c.pc = 0x1A9100
     c.mov_l(ss_setting, R1)
     c.movu_b(ind(R1), R2)
     c.cmp(6, R2)
@@ -102,7 +102,7 @@ def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     c.cmp(0, R3)
     c.beq("enabled")
     c.label("reset")
-    c.bra_a(0x197300)
+    c.bra_a(0x1A9300)
     c.label("enabled")
     c.mov_l(ACTIVE, R1)
     c.movu_b(ind(R1), R3)
@@ -155,7 +155,7 @@ def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     c.label("done")
     c.rts()
 
-    c.pc = 0x197300
+    c.pc = 0x1A9300
     c.mov_l(IDLE, R1)
     c.mov_l(0, R2)
     c.mov_l(R2, ind(R1))
@@ -171,7 +171,7 @@ def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     c.rts()
 
     # Include saver transitions in the LCD task's message equality check.
-    c.pc = 0x197380
+    c.pc = 0x1A9380
     c.image[p.ss_lcd_cmp : p.ss_lcd_cmp + 4] = branch(p.ss_lcd_cmp, c.pc, 5)
     c.mov_l(ACTIVE, R14)
     c.movu_b(ind(R14), R15)
@@ -191,7 +191,7 @@ def install(code: RxAsm, *, logos_table=LOGOS, profile=None):
     c.rts()
 
     # Restore all dirty regions on wake. While active, skip ordinary overlays.
-    c.pc = 0x197400
+    c.pc = 0x1A9400
     c.hook(p.ss_lcd_draw)
     c.mov_l(ACTIVE, R15)
     c.movu_b(ind(R15), R15)
@@ -307,10 +307,10 @@ def load_logos_from_assets(assets_dir: Path = ASSETS_DIR) -> tuple[bytes, list[t
 
 
 def install_logos(image, *, assets_dir: Path = ASSETS_DIR):
-    """Place local PNG logos into component1.bin @ 0x198000 (standalone mode)."""
+    """Place local PNG logos into component1.bin @ 0x1B0000 (standalone mode)."""
     pixel_blob, entries = load_logos_from_assets(assets_dir)
     pixel_start = LOGOS + 64
-    if pixel_start + len(pixel_blob) > 0x1A8000:
+    if pixel_start + len(pixel_blob) > 0x1C0000:
         raise ValueError("Screen Saver logos overflow comp1 area")
     image[pixel_start : pixel_start + len(pixel_blob)] = pixel_blob
     for idx, (w, h, rel_off) in enumerate(entries):
@@ -362,7 +362,7 @@ def _apply_common(image, *, logos_table=LOGOS, profile=None, translations=None):
         second = pos
         if source in translations:
             label = translations[source] + b"\0"
-            if translated_pos + len(label) > 0x197000:
+            if translated_pos + len(label) > 0x1A9000:
                 raise ValueError("Screen Saver options exceed reserved space")
             second = translated_pos
             image[second : second + len(label)] = label
@@ -381,7 +381,7 @@ def _apply_common(image, *, logos_table=LOGOS, profile=None, translations=None):
         if rx[pc - 2] != 0xFB or rx[pc - 1] & 15 != 2:
             raise ValueError(f"Unexpected descriptor reference at {pc:#x}")
         pack_into("<I", rx, pc, BASE + TABLE)
-    install(RxAsm(rx, 0x197000), logos_table=logos_table, profile=p)
+    install(RxAsm(rx, 0x1A9000), logos_table=logos_table, profile=p)
     return dat.word_swap(rx)
 
 
@@ -390,8 +390,9 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     from tools.apps import app_hub as hub
 
     p = ctx.profile
-    ctx.reserve_comp1(TABLE, 0x198000, "screensaver")
+    ctx.reserve_comp1(TABLE, 0x1AA000, "screensaver")
     ctx.reserve_ram(STATE, STATE + 16, "screensaver")
+    ctx.ram_cursor = max(ctx.ram_cursor, STATE + 16)
 
     app_id = ctx.alloc_app_id()
     pixel_blob, entries = load_logos_from_assets(assets_dir)
@@ -407,10 +408,10 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     ctx.settings_table_relocated = True
     ctx.next_setting_idx = p.settings_count + 1
     # Register generic hook-chain targets for downstream apps
-    ctx.startup_next = 0x197000
-    ctx.lcd_cmp_next = 0x197380
-    ctx.lcd_draw_next = 0x197400
-    ctx.on_activity_fns.append(0x197300)
+    ctx.startup_next = 0x1A9000
+    ctx.lcd_cmp_next = 0x1A9380
+    ctx.lcd_draw_next = 0x1A9400
+    ctx.on_activity_fns.append(0x1A9300)
     ctx.register_app(
         hub.AppDescriptor(
             app_id=app_id,
@@ -424,7 +425,7 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
             ram_state_addr=STATE,
             ram_state_size=16,
             eeprom_slot=0,
-            fn_on_render=BASE + 0x197400,
+            fn_on_render=BASE + 0x1A9400,
         )
     )
     print(
@@ -437,7 +438,7 @@ def patch(original, *, assets_dir: Path = ASSETS_DIR):
     if sha256(original).hexdigest() != ROM_HASH:
         raise ValueError("Expected factory 52E127 component1")
     image = bytearray(original)
-    if image[TABLE:0x1A8000].strip(b"\xff"):
+    if image[TABLE:0x1AA000].strip(b"\xff"):
         raise ValueError("Injection area occupied")
     install_logos(image, assets_dir=assets_dir)
     image[0x51FF0:0x51FF4] = pack(">I", STATE + 16)

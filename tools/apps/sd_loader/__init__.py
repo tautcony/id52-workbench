@@ -3,7 +3,7 @@
 Scans ``C:\\ID-52\\Apps\\`` for ``.APP`` binaries, validates the frozen 80-byte
 header (magic ``ID52SD1\\0``, ``abi_major=1``, ``header_size=80``, ``min_api_size``,
 ``required_caps``, bounds, asset layout, and IEEE CRC32), loads pre-word-swapped
-RX71M machine code into the lower 16 KiB of Zone 3 SRAM (``0x0005FD40..0x00063D3F``),
+RX71M machine code into the dedicated 32 KiB SRAM Arena (``0x0006C000..0x00073FFF``),
 zeros ``.bss``, tracks managed file/dir handles and in-flight I/O, and executes the
 app through a unified lifecycle (``on_enter``, ``on_key``, ``on_render``, ``on_exit``).
 
@@ -97,22 +97,21 @@ APP_VER = 0x00010001  # v1.0.1
 RES_VER = 1
 CODE_RESERVE = 0x1800  # 6 KiB slot in component1 Code Pool
 
-# Zone 3 Scratchpad Split (32 KiB: 0x5FD40..0x67D3F)
-# Lower 16 KiB: App Execution Arena (shared with ENTRY_TABLE during browse)
-ENTRY_TABLE = APP_LOAD_BASE                   # 32 * 84 B = 2,688 B during browse
+# Zone 3 Scratchpad (32 KiB: 0x64000..0x6BFFF) — Loader Runtime Buffers (isolated from App Arena)
+ENTRY_TABLE = hub.SCRATCHPAD_ADDR             # 0x64000..0x64A7F (32 * 84 B = 2,688 B during browse)
 MAX_APPS = 32
 ENTRY_STRIDE = 84                             # +0: file_size (u32), +4: app_ver (u32), +8: name (76 B)
 ENTRY_NAME_MAX = 75                           # max ASCII bytes stored per entry (excl. NUL)
 
-# Upper 16 KiB: Loader Runtime Buffers (never overwritten by running .app!)
-LCD_BUF = hub.SCRATCHPAD_ADDR + 0x4000        # 0x63D40..0x6653F (10,240 B: 320x16 RGB565, borrowed in on_render)
-HDR_BUF = hub.SCRATCHPAD_ADDR + 0x68C0        # 0x66600 (256 B slot; holds 80 B .app header)
-PATH_BUF = hub.SCRATCHPAD_ADDR + 0x69C0       # 0x66700 (256 B: "C:\ID-52\Apps\<name>")
-LINE_BUF = hub.SCRATCHPAD_ADDR + 0x6AC0       # 0x66800 (128 B: formatted ASCII line)
-FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x6B40    # 0x66880 (64 B: zeroed grp_fs_attr_t)
-FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x6B80  # 0x668C0 (64 B: grp_fs_dirent_t)
-FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x6BC0    # 0x66900 (128 B: readdir name buf)
-LFN_BUF = hub.SCRATCHPAD_ADDR + 0x6C40        # 0x66980 (128 B: pending LFN; 0xFF sentinel = truncated)
+# Dedicated App Execution Arena: 0x6C000..0x73FFF (32 KiB, APP_LOAD_BASE)
+LCD_BUF = hub.SCRATCHPAD_ADDR + 0x5000        # 0x69000..0x6B7FF (10,240 B: 320x16 RGB565, borrowed in on_render)
+HDR_BUF = hub.SCRATCHPAD_ADDR + 0x78C0        # 0x678C0 (256 B slot; holds 80 B .app header)
+PATH_BUF = hub.SCRATCHPAD_ADDR + 0x79C0       # 0x679C0 (256 B: "C:\ID-52\Apps\<name>")
+LINE_BUF = hub.SCRATCHPAD_ADDR + 0x7AC0       # 0x67AC0 (128 B: formatted ASCII line)
+FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x7B40    # 0x67B40 (64 B: zeroed grp_fs_attr_t)
+FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x7B80  # 0x67B80 (64 B: grp_fs_dirent_t)
+FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x7BC0    # 0x67BC0 (128 B: readdir name buf)
+LFN_BUF = hub.SCRATCHPAD_ADDR + 0x7C40        # 0x67C40 (128 B: pending LFN; 0xFF sentinel = truncated)
 
 DIRENT_NAME_CAP = 76                          # matches ENTRY_NAME_MAX + 1; >=76 indicates truncation
 VISIBLE_ROWS = 11
@@ -216,7 +215,7 @@ def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("err_bad_magic", "ERR: INVALID .APP HEADER")
     add_cstr("err_bad_abi", "ERR: UNSUPPORTED ABI VERSION")
     add_cstr("err_missing_caps", "ERR: MISSING HOST CAPABILITY")
-    add_cstr("err_too_large", "ERR: APP EXCEEDS 16KB ARENA")
+    add_cstr("err_too_large", "ERR: APP EXCEEDS 32KB ARENA")
     add_cstr("err_bad_crc", "ERR: CRC32 CHECKSUM MISMATCH")
     add_cstr("err_enter_fail", "ERR: APP ON_ENTER FAILED")
     add_cstr("err_cleanup_fail", "ERR: CLEANUP FAILED - REBOOT")
@@ -1239,7 +1238,7 @@ def install(
     c.mov_l(ERR_MISSING_CAPS, R1)
     c.bra("la_fail_close", wide=True)
 
-    # Check code_size (R7) & bss_size (R8) fit in 16 KiB APP_ARENA_SIZE
+    # Check code_size (R7) & bss_size (R8) fit in 32 KiB APP_ARENA_SIZE
     c.label("la_chk_size")
     c.mov_l(disp(R6, HEADER_OFFSETS["code_size"]), R7)
     c.mov_l(disp(R6, HEADER_OFFSETS["bss_size"]), R8)
@@ -1296,7 +1295,7 @@ def install(
     c.cmp(R3, R2)
     c.bltu("la_bad_hdr_far")
 
-    # Read code_size bytes directly into APP_LOAD_BASE (0x0005FD40)
+    # Read code_size bytes directly into APP_LOAD_BASE (0x0006C000)
     c.label("la_read_payload")
     c.mov_l(S_OUT, R14)
     c.mov_l(0, R1)

@@ -33,8 +33,8 @@
 | 顶部空白 8 KiB 块 | `0xFFFF0000..0xFFFFBFFF`（48 KiB） | 五版全 `0xFF`，适合作为锁定保护的 Recovery Bootloader 区 |
 | 独立侧键与绿灯 | `PORT3.PIDR`（`0x8C043`）bit5=`SQL`、bit1=`POWER`；`PORTF.PODR`（`0x8C02F`）bit5=绿灯 | 直连主控 GPIO，不依赖 Sub-CPU 或 LCD，复位后微秒级可读/可控 |
 | 片内看门狗 | `WDT`（`0x00088020`）/ `IWDT`（`0x00088030`） | 原厂未使用，可用于 Trial Boot 自动回滚 |
-| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | 普通读取有 35,981 B 非 FF，擦除后读值未定义，见[实机分析](../evidence/real-dump.md)。未判空前禁止盲写 |
-| 外挂并行 NOR 第 1 页 | `IC27 IS29GL256`，`PG4=1` 映射 `0x05000000..0x05FFFFFF`（16 MiB） | 实机 Dump 全 `0xFF`，写入黄金备份前仍需 `PG4` 切换与小块读-写-回读验证 |
+| 片内 Data Flash | `0x00100000..0x0010FFFF`（64 KiB） | **A 级实证全片物理空白（1,024 × 64 B）**（`Dump2/DIAG.BIN` v1.3.2 FACI Blank Check：`DF_RC=0`、`NONBLANK=0`、`BLK=1024`、`FASTAT=0x00`、`FSTATR=0x00008000`），可用于 `TRIAL_PENDING` 状态机（写入前建议做单块擦写回读核验） |
+| 外挂并行 NOR 第 1 页 | `IC27 IS29GL256`，`PG4=1` 映射 `0x05000000..0x05FFFFFF`（16 MiB） | **A 级实证物理全 `0xFF`**（`Dump2/DIAG.BIN` v1.3.2 确认 P0/P1 ID 均为 `009D 227E 2222 2201`）；写入黄金备份前建议做单扇区擦写回读核验 |
 
 ## 4. 三档实施方案对比
 
@@ -51,7 +51,7 @@
    - **`0xFFFFF529`（擦除边界检查）**：原版是 `ADD #0x400000, R1, R14; CMP #0x3FE000, R14; BGTU`（允许擦到 `0xFFFFE000`）；须将 `#0x3FE000` 收紧到 `#0x3E8000`（32 KiB 块首 `0xFFFE8000`）或 `#0x3EFFFF`，确保 `0xFFFF0000..0xFFFFFFFF` 全段不可擦。
 2. **双触发恢复**：
    - **手动触发**：复位早期检测 `PORT3.PIDR.bit5 == 0`（按住 `SQL` 持续 ~2 s，绿灯 `PF5` 快闪提示），校验 `IC27` 第 1 页黄金备份 CRC32 通过后，直接复用 RAM 刷写器回写 `0xFFE00000..0xFFFEFFFF` 并复位。
-   - **自动回滚（Trial Boot）**：原设想将 `TRIAL_PENDING` 写入片内 Data Flash；实机 Dump 未采集硬件 Blank Check，尚不能确定哪些块可用，禁止盲写，状态机须改存已确认空闲的外部 NOR 区域（或在逆向后申请独立记录项）。
+   - **自动回滚（Trial Boot）**：`Dump2/DIAG.BIN`（v1.3.2）已通过 FACI Blank Check **A 级实证片内 64 KiB Data Flash 全部 1,024 × 64 B 块物理空白**，可直接作为 `TRIAL_PENDING` 轻量状态机存储（64 B 擦 / 4 B 写，写入前建议先做单块擦写回读验证）；亦可与外部 NOR Page 1 备份元数据联动。
 3. **Bank 1 一致性**：若自定义包修改了 `component4` Bank 1 版本（如 `3.31.xxx`），仅回滚 `component1` 到原厂 `3.31` 会触发启动审计进入页面 182。回滚流程需同步还原 Bank 1 改动扇区及 `0xEFFFF0` 版本标记（或先验证页面 182 下是否仍可直接进 SD 升级）。
 
 ## 5. Phase 0 前置工具：TF 卡全量存储 Dump vs. PC 侧 ADB 式 Dump
@@ -101,9 +101,9 @@ Phase 0 当前使用独立动态应用 `SD_DUMP.APP`（源码 `tools/apps/storag
 
 | 序号 | 项目 | 本次已确认事实 | 仍待验证（下一步） |
 | --- | --- | --- | --- |
-| 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | 历史转储置位 `PG4=1` 后无同步屏障；当前实现关中断、读回 GPIO 并插入 NOP，再读取映射区，随后恢复 Page 0 与中断；`storage.md` 记录原厂启动前 6000 ticks 内 `PG4` 始终为低 | **待实机**：当前程序采集两页 Autoselect ID；需核对新 `DIAG.BIN` 与两页内容，才能区分物理空白与切页问题 |
-| 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | 原厂 `fn_spi_read`（`0xFFE8F452`）逻辑完整：先轮询 `0xFFE8F2AE` 状态位（最多 6 次），再拉低 `PORT1.PODR.bit6`（`CS#` @ `0x8C021`）经 `SCIFA10`（`0xD0044`）发标准 `0x03` 读命令 | **待实机**：当前程序采集 `JEDEC ID`（`0x9F`），核对结果区分“芯片为空/未贴装”与 `CS#`/引脚复用/轮询超时 |
-| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | [原厂反汇编和冷启动对照](../evidence/real-dump.md)确认 64 B 擦除步长，直接调用链指向 Code Flash 更新。未编程 Data Flash 的普通读值未定义 | 当前程序采集逐块 Blank Check 位图，仍需实机核对结果，明确前**禁止向 Data Flash 写 `TRIAL_PENDING`** |
+| 1 | `NOR_P1.BIN`（`IC27` 第 1 页，16 MiB）为何全 `0xFF` | **已闭环（A 级）**：`Dump2/DIAG.BIN`（v1.3.2）复测 Page 0 与 Page 1 Autoselect ID 均为 `009D 227E 2222 2201`（ISSI **`IS29GL256`** 256 Mbit = 32 MiB），证实 `PG4=1` 切页有效且高 16 MiB 为真实物理空白 | **已闭环**（写入黄金备份前建议做一次单扇区擦写回读验证） |
+| 2 | `SPI_NOR.BIN`（`IC20 EN25Q40B`，512 KiB）为何全 `0xFF` | **已闭环（A 级）**：`Dump2/DIAG.BIN`（v1.3.2）与 `Dump2/SPI_NOR.ERR` 实机复测确认 `JEDEC=FF FF FF ST=00` 且 `fn_spi_read`（`0xFFE8F452`）RDSR 轮询超时（`RC=00000001 OFF=00000000`）。原厂仅在冷启动 DSP 上电前（`0xFFEB80AC`）与升级停机态（`0xFFEAD325`）访问 `IC20`，运行期 DSP 占用总线导致 v1.0 落盘全 `0xFF` | **已闭环**：超时自动删除残缺 `SPI_NOR.BIN` 并落盘 `SPI_NOR.ERR`；若需真机备份 `IC20`，须在 DSP 复位态或拆机编程器读取 |
+| 3 | `DATAFLSH.BIN`（64 KiB）周期来源 | **已闭环（A 级）**：v1.3.2 补齐原厂 `0xB3`（Forced Stop）序列器复位后，实机 `Dump2/DIAG.BIN` FACI Blank Check 扫完全部 1,024 × 64 B 块零错误通过（`DF_RC=0`、`NONBLANK=0`、`BLK=1024`、`FASTAT=0x00`、`FSTATR=0x00008000`、`FPCKAR=0x003C`、位图 `0 / 1,024`，无 `DF_DIAG.ERR`），证实 64 KiB 全片物理空白；五次普通读取互异系擦除态浮栅亚稳态特征 | **已闭环**（写入 `TRIAL_PENDING` 前建议做一次单块 64 B 擦写回读验证） |
 | 4 | `OPT_MEM.BIN`（64 B）出厂配置与锁 | **已查明**：`0x00120040`（`SPCC`）=`1e ff ff ff`（大端首字节 `0x1E`，`RDPR`/`WRPR`/`SEPR`/`IDE` 全清零启用保护）；`0x00120050..0x0012005F`（`OSIS` 16 B 认证 ID）已脱敏（见本地 `Dump/OPT_MEM.BIN` 偏移 `0x10..0x1F`）；`MDE`（`0x00120064`）=`0xFFFFFFF8`（Big Endian）；`OFS0`/`OFS1`=`0xFFFFFFFF`（IWDT/WDT/LVD0/HOCO 默认关闭） | **待实机**：确认 E2 / E2 Lite + RFP V3 使用 `OSIS` 通过认证后，`SPCC=0x1EFFFFFF` 对 Code Flash 擦写的实际放行行为与字节序（见第 8 节） |
 | 5 | `CODE_HI.BIN` `0x1FD800..0x1FDB49`（818 B Thumb-2 片段） | **已查明与原厂 `52E127.dat` 完全一致**；字面量池含 STM32 外设/SRAM 地址：`0x40022004`（`FLASH_KEYR`）、`0x40013000/0x40013008`（`SPI1`）、`0x200002FD`/`0x20000889`/`0x2000D1F6`（SRAM） | **基本闭环**：系原厂自带的 ARM 副控（`IC2` STM32L051R8）RAM 编程/辅助片段，**保护区必须保留 `0xFFFFC000..0xFFFFDFFF` 不动** |
 | 6 | 复位早期侧键与 `WDT`/`IWDT` | 原厂 `0xFFE00000..0xFFFEDFFF` 对 `WDT`（`0x88020`）与 `IWDT`（`0x88030`）无 3 字节直接引用；`PORT3.PIDR`/`PORTF.PODR`/`PORTG.PODR` 无 3 字节直接引用（原厂经基址+偏移访问） | **待实机**：验证 `0xFFFFE2E9` 处读 `PORT3.PIDR.bit5`（`SQL`）的上拉/消抖时间、`PF5` 闪烁及软件启用 `WDT` 后的超时复位 |

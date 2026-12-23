@@ -66,9 +66,9 @@ from tools.apps.sd_loader.abi_spec import (
     min_api_size_for_caps,
 )
 
-# Lower 16 KiB of Zone 3 Foreground Scratchpad (0x5FD40..0x63D3F)
-APP_LOAD_BASE = hub.SCRATCHPAD_ADDR
-APP_ARENA_SIZE = 0x4000
+# Dedicated 32 KiB aligned App Execution Arena (0x0006C000..0x00073FFF)
+APP_LOAD_BASE = hub.APP_ARENA_ADDR
+APP_ARENA_SIZE = hub.APP_ARENA_SIZE
 
 assert len(pack(HEADER_FMT, APP_MAGIC, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, b"", 0, 0)) == APP_HEADER_SIZE
 

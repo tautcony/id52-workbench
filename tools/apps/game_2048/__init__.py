@@ -48,14 +48,14 @@ APP_ID = 3
 APP_VER = 0x00020000        # v2.0.0
 RES_VER = 3
 
-GAME_CODE = hub.CODE_POOL_START        # 0x1AC000 (code only, < 2 KiB)
+GAME_CODE = hub.CODE_POOL_START        # 0x1C0000 (code only, < 2 KiB)
 GAME_CODE_RESERVE = 0x800              # 2 KiB reserved slot in component1 Code Pool
 DIR_TABLE_OFF = hub.HUB_DATA_OFF + 0x00    # 16 B: 4 direction descriptors
 MENU0_ITEMS_OFF = hub.HUB_DATA_OFF + 0x20  # 33 B: 11 x 3-byte Main MENU entries
-SCRATCHPAD = hub.SCRATCHPAD_ADDR           # 0x5FD40 (32 KiB foreground scratchpad)
+SCRATCHPAD = hub.SCRATCHPAD_ADDR           # 0x64000 (32 KiB foreground scratchpad)
 
-# Heap state in Zone 2 (Per-App Static State Pool: 0x5F540..0x5FD3F):
-GSTATE = hub.RAM_STATE_START           # 0x5F540
+# Heap state in Zone 2 (Unified Per-App Static State Pool: 0x74100..0x75FFF):
+GSTATE = hub.RAM_STATE_START           # 0x74100
 BOARD = GSTATE + 0          # 16 bytes: exponents 0..11 (0=empty, 1=2, ..., 11=2048)
 SCORE = GSTATE + 16         # u32 big-endian
 ACTIVE = GSTATE + 20        # u8: 1 while playing 2048

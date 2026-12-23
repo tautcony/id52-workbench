@@ -1,7 +1,7 @@
 """Sample dynamically loaded SD card app (HELLO.APP) for ID-52E sd_loader (frozen ABI v1).
 
 Demonstrates:
-  - Native RX71M execution from internal SRAM at ``APP_LOAD_BASE`` (0x0005FD40)
+  - Native RX71M execution from internal SRAM at ``APP_LOAD_BASE`` (0x00068000)
   - Zero-initialized ``.bss`` state managed by ``sd_loader``
   - Calling back into ``HostApiTable`` (fill_strip, blit_strip, draw_text)
   - Unified lifecycle callbacks (``on_enter``, ``on_key``, ``on_render``, ``on_exit``)
@@ -288,7 +288,7 @@ def build_hello_app() -> tuple[bytes, dict[str, int]]:
     str_offs: dict[str, int] = {}
     for key, text in (
         ("title", "HELLO FROM MICROSD RAM!"),
-        ("sub", "EXEC @ 0x0005FD40 (ABI V1)"),
+        ("sub", "EXEC @ 0x00068000 (ABI V1)"),
         ("hint", "[UP/DN]CNT [L/R]COL [ENT]0 [VFO]EXIT"),
     ):
         str_offs[key] = len(rodata)

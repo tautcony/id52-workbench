@@ -43,10 +43,10 @@ from tools.apps.rx_asm import (
     near,
 )
 
-STATE = 0x5F310
+STATE = 0x74110
 STRIDE = 0xF8
 SLOTS = 0x16
-FREQ = 0x1A8000
+FREQ = 0x1AA000
 MODE = FREQ + 0x100
 UPDATE = FREQ + 0x200
 CENTER = FREQ + 0x400
@@ -752,6 +752,7 @@ def install_bundle(ctx, *, assets_dir: Path = ASSETS_DIR):
     hub.ensure_settings_table_relocated(ctx)
     ctx.reserve_comp1(FREQ, FREQ + 0x1000, "mem_scope")
     ctx.reserve_ram(STATE, STATE + 2 * STRIDE, "mem_scope")
+    ctx.ram_cursor = max(ctx.ram_cursor, STATE + 2 * STRIDE)
 
     assets = _load_assets(assets_dir)
     ctx.comp1[:], startup_pc = _apply_scope(
@@ -784,7 +785,7 @@ def patch(rom, *, assets_dir: Path = ASSETS_DIR):
     if image[FREQ : FREQ + 0x1000].strip(b"\xff"):
         raise ValueError("Occupied scope code area")
     pack_into(">I", image, p.heap_start_ptr, STATE + 2 * STRIDE)
-    patched, _ = _apply_scope(image, _load_assets(assets_dir), profile=p, startup_next=0x197000)
+    patched, _ = _apply_scope(image, _load_assets(assets_dir), profile=p, startup_next=0x1A9000)
     return patched
 
 

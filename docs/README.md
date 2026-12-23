@@ -14,7 +14,7 @@
 - [sd-loader-freeze.md](sd-loader-freeze.md) — sd_loader 首次发布冻结方案、问题复现与验收条件
 
 ### 2. 硬件与外设分析结论（`docs/hardware/`）
-- [运行目录与物理存储](hardware/storage.md) — DAT 转换、固定文件名、芯片映射、FACI 擦写、固件升级与持久化
+- [运行目录与物理存储](hardware/storage.md) — DAT 转换、芯片映射、FACI 擦写、全设备 ROM/RAM 地址映射与 App Hub / SD Loader 资源规划
 - [rx-cpu.md](hardware/rx-cpu.md) — RX 主控 CPU 核心（`IC1: R5F571MLDDBG`，`RxCpu`/`rxops`/`HookManager`）与内存总线（`MemoryBus`）
 - [boot.md](hardware/boot.md) — 原生冷启动、早启动代码 Flash 空白检查、双接收链路与五版本实测校验
 - [onchip-peripherals.md](hardware/onchip-peripherals.md) — 片内基础外设（`SYSTEM`、`ICU`、定时器、`GPIO`）与五版本中断向量表

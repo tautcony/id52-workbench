@@ -28,16 +28,11 @@ def _fmt_ver(ver: int) -> str:
 
 
 def pool_rows(ctx: hub.BundleContext) -> list[tuple[str, str]]:
-    fixed_ram = sum(
-        end - start for region, start, end, _ in ctx.allocations
-        if region == "ram" and ss.STATE <= start < end <= hub.HUB_RAM_CTRL
-    )
     pools = [
         ("Code", hub.CODE_POOL_START, ctx.code_cursor, hub.CODE_POOL_END),
         ("Data", hub.DATA_POOL_START, ctx.data_cursor, hub.DATA_POOL_END),
         ("NOR", hub.NOR_POOL_START, ctx.nor_cursor, hub.NOR_POOL_END),
         ("State RAM", hub.RAM_STATE_START, ctx.ram_cursor, hub.RAM_STATE_END),
-        ("Fixed RAM", ss.STATE, ss.STATE + fixed_ram, hub.HUB_RAM_CTRL),
     ]
     rows = []
     for free in (False, True):

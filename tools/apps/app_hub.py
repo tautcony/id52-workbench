@@ -8,24 +8,27 @@ integrates all firmware mods under one optional-module installer & resource mana
   - game_2048   (app_id=3): Dual-theme 2048 game (comp1 Code Pool + comp4 NOR sprites + RAM)
   - app_info    (app_id=4): Native-menu installed modules status screen (SET->Others->Information->App Hub)
 
-Address Map (ID-52E v1.27):
+Address Map (ID-52E v1.22–v1.27 unified aligned layout):
   - component1.bin (VA 0xFFE00000):
-      0x190000..0x197FFF (32 KiB) : Relocated settings table (311+ items), Screen Saver menu & RX code
-      0x198000..0x1A7FFF (64 KiB) : Relocatable Data / String Pool
-      0x1A8000..0x1A8FFF (4 KiB)  : Memory Scope code & labels
-      0x1AA000..0x1AA7FF (2 KiB)  : AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors
-      0x1AA800..0x1AAFFF (2 KiB)  : Hub shared data (relocated Main MENU table, direction table)
-      0x1AB000..0x1ABFFF (4 KiB)  : Hub dispatcher code reserve
-      0x1AC000..0x1FBFFF (320 KiB): Multi-App RX Code Pool (256 B aligned)
+      0x18FE00..0x19FFFF (64.50 KiB): Factory growth safety buffer (untouched 0xFF)
+      0x1A0000..0x1A0FFF (4 KiB)    : AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors (64 KiB aligned)
+      0x1A1000..0x1A17FF (2 KiB)    : Hub shared data (relocated Main MENU table, direction table)
+      0x1A1800..0x1A1FFF (2 KiB)    : Hub dispatcher code reserve
+      0x1A2000..0x1AFFFF (56 KiB)   : Relocated settings table, Screen Saver menu/RX, Memory Scope & system tables
+      0x1B0000..0x1BFFFF (64 KiB)   : Unified Data / String Pool (64 KiB aligned, 16 B alloc align)
+      0x1C0000..0x1FBFFF (240 KiB)  : Unified RX Code Pool (256 KiB aligned, 256 B alloc align)
+      0x1FC000..0x1FFFFF (16 KiB)   : Stock Bootloader (untouched)
   - component4.bin (VA 0x05000000, external 16 MiB parallel NOR Flash):
-      0xD3808C..0xDBFFFF (~544 KiB): Chinese font glyph region (guarded via reserve_comp4)
-      0xDC0000..0xEFFFF0 (1.25 MiB): NOR Resource Pool (4 KiB aligned, 32 B NorResHeader + CRC32)
-  - Heap RAM (0x5F300..0x7D300):
-      0x5F300..0x5F4FF (512 B)  : Screen Saver (16 B) + Memory Scope (496 B)
-      0x5F500..0x5F53F (64 B)   : Zone 1 - App Hub Control Block
-      0x5F540..0x5FD3F (2 KiB)  : Zone 2 - Per-App Static State Pool
-      0x5FD40..0x67D3F (32 KiB) : Zone 3 - Foreground Shared Scratchpad
-      0x67D40..0x7D300 (~85 KiB): Stock firmware dynamic heap (ROM 0x51FF0)
+      0xD3808C..0xD3FFFF (31.86 KiB): Factory growth safety buffer (untouched 0xFF)
+      0xD40000..0xEFFFEF (1.75 MiB) : Unified App Hub NOR Resource Pool (64 KiB aligned, includes zh_cn font)
+      0xEFFFF0..0xEFFFFF (16 B)     : Bank 1 boot version marker (untouched)
+  - Heap RAM (0x5F300..0x7D300, aligned from STOCK_HEAP_ORIG):
+      0x5F300..0x63FFF (19.25 KiB)  : Factory growth safety buffer (to 16 KiB boundary 0x64000)
+      0x64000..0x6BFFF (32 KiB)     : Zone 3 - Foreground Shared Scratchpad (16 KiB aligned)
+      0x6C000..0x73FFF (32 KiB)     : Dedicated SD App Execution Arena (APP_LOAD_BASE, 16 KiB aligned)
+      0x74000..0x740FF (256 B)      : Zone 1 - App Hub Control Block (16 KiB aligned)
+      0x74100..0x75FFF (7.75 KiB)   : Zone 2 - Unified Per-App Static State Pool (256 B aligned)
+      0x76000..0x7D2FF (28.75 KiB)  : Stock firmware dynamic heap (4 KiB aligned, ROM 0x51FF0)
 """
 
 from __future__ import annotations
@@ -52,33 +55,40 @@ from tools.apps.rx_asm import BASE
 from tools.apps.screensaver import TABLE as SETTINGS_TABLE_OFF
 
 # =============================================================================
-# Address Map Constants (ID-52E v1.27)
+# Address Map Constants (ID-52E v1.22–v1.27 unified aligned layout)
 # =============================================================================
 NOR_BASE = 0x05000000
 
-# component1.bin offsets
-DATA_POOL_START = 0x198000       # 64 KiB relocatable data/string pool
-DATA_POOL_END = 0x1A8000
-APP_TABLE_OFF = 0x1AA000
-APP_TABLE_LIMIT = 0x1AA800       # 2 KiB for AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors
-HUB_DATA_OFF = 0x1AA800          # 2 KiB shared hub data (e.g. relocated Main MENU table)
-HUB_CODE_OFF = 0x1AB000          # 4 KiB reserved for App Hub dispatcher code
-CODE_POOL_START = 0x1AC000
-CODE_POOL_END = 0x1FC000         # 320 KiB dedicated to multi-app RX code
+# component1.bin offsets (64.50 KiB factory buffer: 0x18FE00..0x19FFFF)
+APP_TABLE_OFF = 0x1A0000         # 64 KiB aligned
+APP_TABLE_LIMIT = 0x1A1000       # 4 KiB for AppTableHeader (32 B) + up to 31 x 64 B AppDescriptors
+HUB_DATA_OFF = 0x1A1000          # 2 KiB shared hub data (e.g. relocated Main MENU table, direction table)
+HUB_CODE_OFF = 0x1A1800          # 2 KiB reserved for App Hub dispatcher code
+# 0x1A2000..0x1AFFFF (56 KiB): Relocated settings table, Screen Saver (0x1A2000..0x1A9FFF), Memory Scope (0x1AA000..0x1AAFFF)
+DATA_POOL_START = 0x1B0000       # 64 KiB unified data/string pool (64 KiB aligned)
+DATA_POOL_END = 0x1C0000
+CODE_POOL_START = 0x1C0000       # 240 KiB unified RX code pool (256 KiB aligned)
+CODE_POOL_END = 0x1FC000
 CODE_ALIGN = 0x100               # 256 B alignment per app
 
 # component4.bin (external 16 MiB parallel NOR Flash) offsets
-NOR_POOL_START = 0xDC0000        # After CN font reserved region (0xD3808C..0xDBFFFF)
-NOR_POOL_END = 0xEFFFF0          # 1,310,704 B (~1.25 MiB) continuous free Bank 1 tail
+# 31.86 KiB factory buffer: 0xD3808C..0xD3FFFF
+NOR_POOL_START = 0xD40000        # 64 KiB aligned unified NOR pool (includes zh_cn font + all module assets)
+NOR_POOL_END = 0xEFFFF0          # 1.75 MiB continuous free Bank 1 tail
 NOR_ALIGN = 0x1000               # 4 KiB NOR sector alignment
 
-# Internal Heap RAM (3-zone layout)
-HUB_RAM_CTRL = 0x5F500           # Zone 1: 64 B Hub control block
-RAM_STATE_START = 0x5F540        # Zone 2: 2,048 B Per-App static state pool
-RAM_STATE_END = 0x5FD40
-SCRATCHPAD_ADDR = 0x5FD40        # Zone 3: 32 KiB Foreground shared scratchpad
-SCRATCHPAD_SIZE = 0x8000
-STOCK_HEAP_START = SCRATCHPAD_ADDR + SCRATCHPAD_SIZE  # 0x67D40 (~85.7 KiB left for stock firmware)
+# Internal Heap RAM (aligned, 19.25 KiB factory buffer: 0x5F300..0x63FFF)
+STOCK_HEAP_ORIG = 0x5F300        # Stock firmware heap start pointer (v1.22–v1.27)
+SCRATCHPAD_SIZE = 0x8000                             # 32 KiB
+SCRATCHPAD_ADDR = 0x64000                            # Zone 3: 0x64000..0x6BFFF (16 KiB aligned)
+APP_ARENA_SIZE = 0x8000                              # 32 KiB
+APP_ARENA_ADDR = SCRATCHPAD_ADDR + SCRATCHPAD_SIZE   # 0x6C000..0x73FFF (16 KiB aligned)
+HUB_RAM_CTRL = APP_ARENA_ADDR + APP_ARENA_SIZE       # Zone 1: 0x74000..0x740FF (256 B, 16 KiB aligned)
+RAM_STATE_START = HUB_RAM_CTRL + 0x100               # Zone 2: 0x74100..0x75FFF (7.75 KiB, 256 B aligned)
+RAM_STATE_END = 0x76000
+SS_RAM_STATE = RAM_STATE_START                       # 0x74100..0x7410F (16 B)
+SCOPE_RAM_STATE = SS_RAM_STATE + 16                  # 0x74110..0x742FF (496 B)
+STOCK_HEAP_START = RAM_STATE_END                     # 0x76000 (28.75 KiB elastic heap, 4 KiB aligned)
 
 # Metadata Header Constants
 APP_TABLE_MAGIC = b"ID52APPS"

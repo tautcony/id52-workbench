@@ -51,7 +51,11 @@ class DumpHarness:
         for name, offset in vars(abi).items():
             if name.startswith("API_FN_") and isinstance(offset, int):
                 self.mem.write_u32(self.API + offset, self.STUB + offset)
+        self.SD_STATE_ADDR = 0x52000
+        self.mem.write_u32(self.API + abi.API_SD_STATE_ADDR, self.SD_STATE_ADDR)
+        self.mem.write_u8(self.SD_STATE_ADDR, 0x04)
         self.calls = []
+        self.opened_paths = []
         self.drawn = []
         self.writes = []
         self.read_rc = 0
@@ -88,6 +92,7 @@ class DumpHarness:
                 if off == abi.API_FN_DRAW_TEXT:
                     self.drawn.append(read_string(self.mem, cpu.r[1]))
                 elif off == abi.API_FN_FS_OPEN:
+                    self.opened_paths.append(read_string(self.mem, cpu.r[1]))
                     self.mem.write_u32(cpu.r[3], 123)
                 elif off == abi.API_FN_FS_WRITE:
                     count = cpu.r[3] if self.write_count is None else self.write_count
@@ -108,30 +113,66 @@ class DumpHarness:
 
 
 class StorageDumpExecutionTests(unittest.TestCase):
-    def test_read_failures_close_and_display(self):
-        for mode, err, message in (
-            (dump.MODE_SPI, dump.ERR_SPI_READ, "ERR: SPI READ TIMEOUT"),
-            (dump.MODE_EEPROM, dump.ERR_EEPROM_READ, "ERR: EEPROM READ FAILED"),
-        ):
-            with self.subTest(mode=mode):
-                h = DumpHarness()
-                index = next(i for i, t in enumerate(dump.DUMP_TARGETS) if t.mode == mode)
-                h.select(index)
-                h.read_rc = 1 if mode == dump.MODE_SPI else 17
-                h.call("step_pc")
-                self.assertEqual(h.get(dump.OFF_S_STATE), dump.ST_ERROR)
-                self.assertEqual(h.get(dump.OFF_S_ERR), err)
-                self.assertEqual(h.get(dump.OFF_S_FD_OPEN), 0)
-                self.assertEqual(h.get(dump.OFF_S_SPI), 0)
-                self.assertEqual(h.calls.count(abi.API_FN_FS_CLOSE), 1)
-                self.assertFalse(h.writes)
-                if mode == dump.MODE_SPI:
-                    self.assertIn(abi.API_FN_SPI_PIN_A, h.calls)
-                    self.assertIn(abi.API_FN_SPI_PIN_B, h.calls)
-                h.call("off_on_render", (h.API, 0, 0))
-                self.assertIn(message, h.drawn)
-                self.assertTrue(any(f"OP={h.read_rc:08X}" in line for line in h.drawn))
-                self.assertNotIn("ALL FILES SAVED TO SD!", h.drawn)
+    def test_target_order_puts_diag_first_and_spi_last_in_nvm(self):
+        nvm_names = [t.filename for t in dump.DUMP_TARGETS[: dump.NVM_TARGET_COUNT]]
+        self.assertEqual(nvm_names[0], "DIAG.BIN")
+        self.assertEqual(nvm_names[-1], "SPI_NOR.BIN")
+        self.assertLess(nvm_names.index("EEPROM.BIN"), nvm_names.index("SPI_NOR.BIN"))
+        self.assertLess(nvm_names.index("FCU_FW.BIN"), nvm_names.index("SPI_NOR.BIN"))
+
+    def test_spi_read_timeout_skips_and_continues(self):
+        h = DumpHarness()
+        index = next(i for i, t in enumerate(dump.DUMP_TARGETS) if t.mode == dump.MODE_SPI)
+        h.mem.write_bytes(h.bss + dump.OFF_S_DIAG_JEDEC, bytes([0xFF, 0xFF, 0xFF, 0x00]))
+        h.select(index)
+        h.read_rc = 1
+        h.call("step_pc")
+        self.assertEqual(h.get(dump.OFF_S_STATE), dump.ST_OPEN)
+        self.assertEqual(h.get(dump.OFF_S_FIDX), index + 1)
+        self.assertEqual(h.get(dump.OFF_S_SPI_ERR), 1)
+        self.assertEqual(h.get(dump.OFF_S_FD_OPEN), 0)
+        self.assertEqual(h.get(dump.OFF_S_SPI), 0)
+        self.assertEqual(h.calls.count(abi.API_FN_FS_UNLINK), 1)
+        # SPI_NOR.BIN closed + SPI_NOR.ERR opened, written, and closed
+        self.assertEqual(h.calls.count(abi.API_FN_FS_CLOSE), 2)
+        self.assertIn("C:\\ID-52\\Dump\\SPI_NOR.ERR", h.opened_paths)
+        self.assertEqual(len(h.writes), 1)
+        err_text = h.writes[0].decode("ascii")
+        self.assertIn("TARGET: SPI_NOR.BIN", err_text)
+        self.assertIn("ERROR: SPI READ TIMEOUT (DSP BUS CONTENTION)", err_text)
+        self.assertIn("RC=00000001 OFF=00000000", err_text)
+        self.assertIn("JEDEC=FF FF FF ST=00", err_text)
+        self.assertIn("SD=04 DF=00", err_text)
+        self.assertIn(abi.API_FN_SPI_PIN_A, h.calls)
+        self.assertIn(abi.API_FN_SPI_PIN_B, h.calls)
+        self.assertEqual(
+            h.mem.read_u32(h.bss + dump.OFF_S_DONE),
+            dump.DUMP_TARGETS[index].size,
+        )
+        # Transition to ST_DONE and verify completion screen shows only skipped block(s)
+        h.call("step_pc")
+        self.assertEqual(h.get(dump.OFF_S_STATE), dump.ST_DONE)
+        h.call("off_on_render", (h.API, 0, 0))
+        self.assertIn("DONE (WITH SKIPS)", h.drawn)
+        self.assertIn("SKIPPED: SPI_NOR", h.drawn)
+        self.assertFalse(any(line.startswith("WARN:") for line in h.drawn))
+        self.assertNotIn("ALL FILES SAVED TO SD!", h.drawn)
+
+    def test_eeprom_read_failure_closes_and_displays(self):
+        h = DumpHarness()
+        index = next(i for i, t in enumerate(dump.DUMP_TARGETS) if t.mode == dump.MODE_EEPROM)
+        h.select(index)
+        h.read_rc = 17
+        h.call("step_pc")
+        self.assertEqual(h.get(dump.OFF_S_STATE), dump.ST_ERROR)
+        self.assertEqual(h.get(dump.OFF_S_ERR), dump.ERR_EEPROM_READ)
+        self.assertEqual(h.get(dump.OFF_S_FD_OPEN), 0)
+        self.assertEqual(h.calls.count(abi.API_FN_FS_CLOSE), 1)
+        self.assertFalse(h.writes)
+        h.call("off_on_render", (h.API, 0, 0))
+        self.assertIn("ERR: EEPROM READ FAILED", h.drawn)
+        self.assertTrue(any(f"OP={h.read_rc:08X}" in line for line in h.drawn))
+        self.assertNotIn("ALL FILES SAVED TO SD!", h.drawn)
 
     def test_write_and_close_failures(self):
         for write_rc, count, close_rc in ((9, None, 0), (0, 1, 0), (0, None, 7)):

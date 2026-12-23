@@ -117,11 +117,12 @@ def install_bundle(ctx: hub.BundleContext, *, words_path: Path | None = None) ->
     ctx.app_labels = info["app_labels"]
 
     font_start, font_end = info["comp4_font_start"], info["comp4_font_end"]
-    if font_end > hub.NOR_POOL_START:
+    if font_end > hub.NOR_POOL_END:
         raise ValueError(
-            f"zh_cn font region [{font_start:#x}..{font_end:#x}) overflows into NOR_POOL_START ({hub.NOR_POOL_START:#x})"
+            f"zh_cn font region [{font_start:#x}..{font_end:#x}) overflows NOR_POOL_END ({hub.NOR_POOL_END:#x})"
         )
     ctx.reserve_comp4(font_start, font_end, "zh_cn")
+    ctx.nor_cursor = max(ctx.nor_cursor, (font_end + hub.NOR_ALIGN - 1) & ~(hub.NOR_ALIGN - 1))
 
     app_id = ctx.alloc_app_id()
     ctx.register_app(

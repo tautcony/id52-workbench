@@ -68,8 +68,8 @@ class AppInfoTests(unittest.TestCase):
         usage = self.labels(root[1])
         self.assertEqual(usage[1], "Code: 0")
         self.assertEqual(usage[2], f"Data: {self.ctx.data_cursor - hub.DATA_POOL_START:,}")
-        self.assertEqual(usage[8], f"Data: {hub.DATA_POOL_END - self.ctx.data_cursor:,}")
-        self.assertEqual(usage[9], "NOR: 1,310,704")
+        self.assertEqual(usage[7], f"Data: {hub.DATA_POOL_END - self.ctx.data_cursor:,}")
+        self.assertEqual(usage[8], "NOR: 1,834,992")
         allocated = self.ctx.data_cursor - (self.ctx.descriptors[-1].code_start - hub.BASE)
         self.assertEqual(self.labels(mods[1])[1:], [f"Flash: {allocated:,} B", "NOR: 0 B", "RAM: 0 B"])
         self.assertEqual(
@@ -89,8 +89,8 @@ class AppInfoTests(unittest.TestCase):
         self.assertEqual(self.labels(mods[5])[1:], ["Flash: 4,096 B", "NOR: 0 B", "RAM: 496 B"])
         self.assertEqual(self.labels(mods[3])[1:], ["Flash: 2,048 B", "NOR: 40,960 B", "RAM: 36 B"])
         usage = self.labels(root[1])
-        self.assertEqual(usage[3:6], ["NOR: 98,304", "State RAM: 36", "Fixed RAM: 512"])
-        self.assertEqual(usage[9:], ["NOR: 1,212,400", "State RAM: 2,012", "Fixed RAM: 0"])
+        self.assertEqual(usage[3:5], ["NOR: 98,304", "State RAM: 548"])
+        self.assertEqual(usage[8:], ["NOR: 1,736,688", "State RAM: 7,388"])
 
     def test_sd_dump_app_pack_and_disassembly(self):
         app_bytes, meta = storage_dump.build_sd_dump_app_with_info()
@@ -258,15 +258,26 @@ class AppInfoTests(unittest.TestCase):
                 self.fentryr = 0
                 self.fsaddr = 0
                 self.fbcstat = 0
+                self.dflctl = 0
+                self.fwepror = 2
+                self.fpckar = 0
+                self.fastat = 0
 
             def write_u8(self, addr: int, val: int) -> None:
                 bval = val & 0xFF
                 if addr == storage_dump.REG_PORTG_PODR:
                     self.pg4 = (bval >> 4) & 1
+                elif addr == storage_dump.REG_DFLCTL:
+                    self.dflctl = bval
+                elif addr == storage_dump.REG_FWEPROR:
+                    self.fwepror = bval
                 elif addr == storage_dump.FACI_CMD_AREA:
                     if bval == 0xD0:
-                        blk = (self.fsaddr - 0x00100000) >> 6
-                        self.fbcstat = 1 if blk in nonblank_blocks else 0
+                        if self.dflctl != 1 or self.fwepror != 1 or self.fpckar != 0x1E3C:
+                            self.fastat = 0x10  # CMDLK
+                        else:
+                            blk = (self.fsaddr - 0x00100000) >> 6
+                            self.fbcstat = 1 if blk in nonblank_blocks else 0
                 elif addr == storage_dump.REG_SCIFA10_SCR + 2:
                     if bval == 0x9F:
                         self.spi_idx = 0
@@ -287,6 +298,9 @@ class AppInfoTests(unittest.TestCase):
                 if addr == storage_dump.FACI_BASE + 0x74:
                     self.fentryr = wval & 0xFF
                     return
+                if addr == storage_dump.FACI_BASE + 0xD4:
+                    self.fpckar = wval
+                    return
                 super().write_u16(addr, wval)
 
             def write_u32(self, addr: int, val: int) -> None:
@@ -303,7 +317,7 @@ class AppInfoTests(unittest.TestCase):
                     self.spi_idx += 1
                     return b
                 if addr == storage_dump.FACI_BASE:
-                    return 0
+                    return self.fastat
                 if addr == storage_dump.FACI_BASE + 0xC4:
                     return self.fbcstat
                 if storage_dump.FCU_FW_SRC <= addr < storage_dump.FCU_FW_SRC + 0x1000:
@@ -365,6 +379,9 @@ class AppInfoTests(unittest.TestCase):
         self.assertEqual(mem.pg4, 0)
         self.assertFalse(mem.nor_autoselect)
         self.assertEqual(mem.fentryr, 0)
+        self.assertEqual(mem.dflctl, 1)
+        self.assertEqual(mem.fpckar, 0x1E3C)
+        self.assertEqual(mem.fwepror, 2)
 
         copy_buf = bss_base + storage_dump.OFF_COPY_BUF
         diag = bytes(mem.read_u8(copy_buf + i) for i in range(storage_dump.DIAG_SIZE))
@@ -381,15 +398,21 @@ class AppInfoTests(unittest.TestCase):
 
     def test_sd_dump_render_diag_warnings(self):
         patched_c1, _profile, _loader_info, _api, payload, meta = self._setup_sd_dump_host()
-        for spi, df in ((0, 0), (1, 0), (0, 2), (1, 2)):
-            with self.subTest(spi=spi, df=df):
+        cases = (
+            (0, 0, "ALL FILES SAVED TO SD!", storage_dump.COL_GREEN, None),
+            (1, 0, "DONE (WITH SKIPS)", storage_dump.COL_YELLOW, "SKIPPED: SPI_NOR"),
+            (0, 2, "DONE (WITH SKIPS)", storage_dump.COL_YELLOW, "SKIPPED: DF_DIAG"),
+            (1, 2, "DONE (WITH SKIPS)", storage_dump.COL_YELLOW, "SKIPPED: SPI_NOR, DF_DIAG"),
+        )
+        for spi_err, df, expected_title, expected_col, expected_skip in cases:
+            with self.subTest(spi_err=spi_err, df=df):
                 mem = MemoryBus(patched_c1, b"")
                 for i, b in enumerate(payload):
                     mem.write_u8(app_fmt.APP_LOAD_BASE + i, b)
                 bss, api = meta["bss_base"], 0x70000
                 mem.write_u32(bss + storage_dump.OFF_S_API, api)
                 mem.write_u8(bss + storage_dump.OFF_S_STATE, storage_dump.ST_DONE)
-                mem.write_u8(bss + storage_dump.OFF_S_DIAG_SPI, spi)
+                mem.write_u8(bss + storage_dump.OFF_S_SPI_ERR, spi_err)
                 mem.write_u8(bss + storage_dump.OFF_S_DIAG_DF, df)
                 functions = {}
                 for i, off in enumerate((storage_dump.API_FN_FILL_STRIP, storage_dump.API_FN_BLIT_STRIP,
@@ -424,21 +447,25 @@ class AppInfoTests(unittest.TestCase):
                     else:
                         cpu.step()
                 self.assertEqual(cpu.pc, 0xFFE00004)
-                warnings = [row for row in drawn if row[0].startswith("DIAG WARN:")]
-                self.assertEqual(warnings, [(f"DIAG WARN: SPI={spi:02X} DF={df:02X}", 0x9E,
-                                              storage_dump.COL_YELLOW)] if spi or df else [])
+                self.assertIn((expected_title, 0x6C, expected_col), drawn)
+                self.assertFalse(any(row[0].startswith("WARN:") for row in drawn))
+                skipped = [row for row in drawn if row[0].startswith("SKIPPED:")]
+                self.assertEqual(
+                    skipped,
+                    [(expected_skip, 0x9E, storage_dump.COL_YELLOW)] if expected_skip else [],
+                )
 
     def test_sd_dump_mode_manifests(self):
         targets = storage_dump.DUMP_TARGETS
         self.assertEqual(storage_dump.NVM_TARGET_COUNT, 10)
         self.assertEqual([t.filename for t in targets], [
-            "CODE_LO.BIN", "CODE_HI.BIN", "DATAFLSH.BIN", "OPT_MEM.BIN", "NOR_P0.BIN",
-            "NOR_P1.BIN", "SPI_NOR.BIN", "EEPROM.BIN", "DIAG.BIN", "FCU_FW.BIN",
+            "DIAG.BIN", "OPT_MEM.BIN", "FCU_FW.BIN", "DATAFLSH.BIN", "EEPROM.BIN",
+            "CODE_LO.BIN", "CODE_HI.BIN", "NOR_P0.BIN", "NOR_P1.BIN", "SPI_NOR.BIN",
             "RX_RAM.BIN", "ECCRAM.BIN", "EXT_SRAM.BIN",
         ])
         self.assertEqual([t.size for t in targets], [
-            0x200000, 0x200000, 0x10000, 0x40, 0x1000000, 0x1000000,
-            0x80000, 0x40000, 0xC0, 0x1000, 0x80000, 0x8000, 0x200000,
+            0xC0, 0x40, 0x1000, 0x10000, 0x40000, 0x200000,
+            0x200000, 0x1000000, 0x1000000, 0x80000, 0x80000, 0x8000, 0x200000,
         ])
         self.assertEqual(sum(t.size for t in targets[:10]), storage_dump.TOTAL_NVM_BYTES)
         self.assertEqual(sum(t.size for t in targets), storage_dump.TOTAL_DUMP_BYTES)
