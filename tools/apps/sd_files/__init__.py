@@ -2,7 +2,7 @@
 
 Interactive microSD card file browser, HEX/TEXT file viewer, and file/empty-directory
 deleter built as a standalone ``SD_FILES.APP`` binary for ``sd_loader``. Runs inside
-the 16 KiB Zone 3 SRAM App Arena (``0x0005FD40..0x00063D3F``) using ``HostApiTable``
+the 32 KiB SRAM App Arena (``0x0006C000..0x00073FFF``) using ``HostApiTable``
 (zero Flash code or component4 NOR footprint).
 
 Deploy to microSD:
@@ -1695,7 +1695,7 @@ def main() -> None:
     print(
         f"Built {args.output}: {len(blob)} B "
         f"(code={info['code_bytes']} B, rodata={info['rodata_bytes']} B, "
-        f"bss={info['bss_bytes']} B, total RAM={total_ram} B / 16384 B)"
+        f"bss={info['bss_bytes']} B, total RAM={total_ram} B / 32768 B)"
     )
 
 

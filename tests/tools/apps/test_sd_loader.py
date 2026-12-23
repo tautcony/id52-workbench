@@ -1373,7 +1373,7 @@ class SdLoaderTests(unittest.TestCase):
         h.call_addr(app_render_va, r1=h.sym["host_api"])
         lines = [txt for txt, _, _, _ in h.drawn]
         self.assertEqual(lines[0], "HELLO FROM MICROSD RAM!")
-        self.assertEqual(lines[1], "EXEC @ 0x00068000 (ABI V1)")
+        self.assertEqual(lines[1], "EXEC @ 0x0006C000 (ABI V1)")
         self.assertEqual(lines[2], "COUNTER: 0")
         self.assertEqual(h.drawn[2][2], demo_app.COL_CYAN)
 

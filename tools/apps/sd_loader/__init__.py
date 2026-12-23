@@ -105,13 +105,13 @@ ENTRY_NAME_MAX = 75                           # max ASCII bytes stored per entry
 
 # Dedicated App Execution Arena: 0x6C000..0x73FFF (32 KiB, APP_LOAD_BASE)
 LCD_BUF = hub.SCRATCHPAD_ADDR + 0x5000        # 0x69000..0x6B7FF (10,240 B: 320x16 RGB565, borrowed in on_render)
-HDR_BUF = hub.SCRATCHPAD_ADDR + 0x78C0        # 0x678C0 (256 B slot; holds 80 B .app header)
-PATH_BUF = hub.SCRATCHPAD_ADDR + 0x79C0       # 0x679C0 (256 B: "C:\ID-52\Apps\<name>")
-LINE_BUF = hub.SCRATCHPAD_ADDR + 0x7AC0       # 0x67AC0 (128 B: formatted ASCII line)
-FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x7B40    # 0x67B40 (64 B: zeroed grp_fs_attr_t)
-FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x7B80  # 0x67B80 (64 B: grp_fs_dirent_t)
-FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x7BC0    # 0x67BC0 (128 B: readdir name buf)
-LFN_BUF = hub.SCRATCHPAD_ADDR + 0x7C40        # 0x67C40 (128 B: pending LFN; 0xFF sentinel = truncated)
+HDR_BUF = hub.SCRATCHPAD_ADDR + 0x78C0        # 0x6B8C0 (256 B slot; holds 80 B .app header)
+PATH_BUF = hub.SCRATCHPAD_ADDR + 0x79C0       # 0x6B9C0 (256 B: "C:\ID-52\Apps\<name>")
+LINE_BUF = hub.SCRATCHPAD_ADDR + 0x7AC0       # 0x6BAC0 (128 B: formatted ASCII line)
+FS_ATTR_BUF = hub.SCRATCHPAD_ADDR + 0x7B40    # 0x6BB40 (64 B: zeroed grp_fs_attr_t)
+FS_DIRENT_BUF = hub.SCRATCHPAD_ADDR + 0x7B80  # 0x6BB80 (64 B: grp_fs_dirent_t)
+FS_NAME_BUF = hub.SCRATCHPAD_ADDR + 0x7BC0    # 0x6BBC0 (128 B: readdir name buf)
+LFN_BUF = hub.SCRATCHPAD_ADDR + 0x7C40        # 0x6BC40 (128 B: pending LFN; 0xFF sentinel = truncated)
 
 DIRENT_NAME_CAP = 76                          # matches ENTRY_NAME_MAX + 1; >=76 indicates truncation
 VISIBLE_ROWS = 11

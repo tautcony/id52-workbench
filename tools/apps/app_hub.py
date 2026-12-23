@@ -2,9 +2,9 @@
 
 Implements the four-tier storage architecture documented in docs/app-dev-guide.md and
 integrates all firmware mods under one optional-module installer & resource manager:
-  - zh_cn       (app_id=0): Simplified Chinese UI + font glyphs (comp1 Data Pool + comp4 0xD3808C+)
-  - screensaver (app_id=1): PLUS Screen Saver (comp1 0x190000..0x197FFF + comp4 NOR logos)
-  - mem_scope   (app_id=2): PLUS Memory Channel Scope (comp1 0x1A8000..0x1A8FFF + RAM)
+  - zh_cn       (app_id=0): Simplified Chinese UI + font glyphs (comp1 Data Pool + comp4 0xD40000+)
+  - screensaver (app_id=1): PLUS Screen Saver (comp1 0x1A2000..0x1A9FFF + comp4 NOR logos)
+  - mem_scope   (app_id=2): PLUS Memory Channel Scope (comp1 0x1AA000..0x1AAFFF + RAM)
   - game_2048   (app_id=3): Dual-theme 2048 game (comp1 Code Pool + comp4 NOR sprites + RAM)
   - app_info    (app_id=4): Native-menu installed modules status screen (SET->Others->Information->App Hub)
 
@@ -303,7 +303,7 @@ class ModuleSpec:
 
 @dataclass
 class AppDescriptor:
-    """64-byte self-describing entry stored in component1.bin @ 0x1AA020+."""
+    """64-byte self-describing entry stored in component1.bin @ 0x1A0020+."""
 
     app_id: int
     flags: int
@@ -501,7 +501,7 @@ class BundleContext:
         self._record("ram", start, end, owner)
 
     def alloc_data(self, size: int, owner: str, *, align: int = 16) -> int:
-        """Allocate from the 64 KiB component1.bin relocatable data/string pool (0x198000..0x1A8000)."""
+        """Allocate from the 64 KiB component1.bin relocatable data/string pool (0x1B0000..0x1C0000)."""
         start = _align_up(self.data_cursor, align)
         end = _align_up(start + size, align)
         if end > DATA_POOL_END:
@@ -591,7 +591,7 @@ class BundleContext:
         self.descriptors.append(desc)
 
     def write_app_table(self, timestamp: int | None = None) -> None:
-        """Serialize AppTableHeader + AppDescriptors with CRC32 into component1.bin @ 0x1AA000."""
+        """Serialize AppTableHeader + AppDescriptors with CRC32 into component1.bin @ 0x1A0000."""
         ts = int(time.time()) if timestamp is None else timestamp
         desc_blob = b"".join(d.pack() for d in self.descriptors)
         total_len = APP_TABLE_HDR_SIZE + len(desc_blob)
@@ -627,7 +627,7 @@ class BundleContext:
 
 
 def ensure_settings_table_relocated(ctx: BundleContext) -> None:
-    """Relocate the settings descriptor table into 0x190000 using dynamically resolved offsets."""
+    """Relocate the settings descriptor table into SETTINGS_TABLE_OFF (0x1A2000) using dynamically resolved offsets."""
     if ctx.settings_table_relocated:
         return
     p = ctx.profile

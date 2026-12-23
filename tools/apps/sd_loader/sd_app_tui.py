@@ -406,13 +406,13 @@ def render_sd_app_report(
     )
 
     lines.append("")
-    lines.append(bundle_tui._c("SRAM Arena 占用（上限 16 KiB）", bundle_tui._BOLD, color=color))
+    lines.append(bundle_tui._c(f"SRAM Arena 占用（上限 {app_fmt.APP_ARENA_SIZE // 1024} KiB）", bundle_tui._BOLD, color=color))
     name_w = max(bundle_tui._display_width(r.path.name) for r in reports)
     for r in reports:
         free = max(0, app_fmt.APP_ARENA_SIZE - r.arena_used)
         bar = bundle_tui._progress_bar(r.arena_used, app_fmt.APP_ARENA_SIZE, width=22, color=color)
         detail = (
-            f"已用 {bundle_tui._fmt_size_compact(r.arena_used):>8} / 16.0 KiB  ·  "
+            f"已用 {bundle_tui._fmt_size_compact(r.arena_used):>8} / {app_fmt.APP_ARENA_SIZE / 1024:.1f} KiB  ·  "
             f"剩余 {bundle_tui._fmt_bytes_pair(free)}"
         )
         lines.append(f"  {bundle_tui._pad(r.path.name, name_w)}  {bar}  {detail}")

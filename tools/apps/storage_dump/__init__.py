@@ -2,8 +2,8 @@
 
 Dumps all RX71M-accessible non-volatile storage regions (plus optional volatile RAM
 regions) to ``C:\\ID-52\\Dump\\`` on the microSD card. Built as a standalone
-``SD_DUMP.APP`` binary for ``sd_loader``, running inside the 16 KiB Zone 3 SRAM App
-Arena (``0x0005FD40..0x00063D3F``) using ``HostApiTable`` (zero Flash code or
+``SD_DUMP.APP`` binary for ``sd_loader``, running inside the 32 KiB SRAM App
+Arena (``0x0006C000..0x00073FFF``) using ``HostApiTable`` (zero Flash code or
 component4 NOR footprint).
 
 Deploy to microSD:
@@ -1822,7 +1822,7 @@ def main() -> None:
     print(
         f"Built {args.output}: {len(blob)} B "
         f"(code={info['code_bytes']} B, rodata={info['rodata_bytes']} B, "
-        f"bss={info['bss_bytes']} B, total RAM={total_ram} B / 16384 B)"
+        f"bss={info['bss_bytes']} B, total RAM={total_ram} B / 32768 B)"
     )
 
 

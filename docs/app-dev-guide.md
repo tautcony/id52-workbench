@@ -113,9 +113,9 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 
 | 原厂 Hook 点 | 底座 Hub 的唯一职责 | 应用插件需要做什么 |
 | :--- | :--- | :--- |
-| `0x197000`（冷启动） | 清零 Hub 控制块 + 遍历 `AppDescriptor` 依次清零各应用常驻状态区 | 只在清单中声明 `state_size` |
+| `0x1A2000`（冷启动） | 清零 Hub 控制块 + 遍历 `AppDescriptor` 依次清零各应用常驻状态区 | 只在清单中声明 `state_size` |
 | `0xFFE7898F / 9FB`、`0xFFE9F741 / 4F`、`0xFFF2E162`（主菜单） | 根据注册应用数量自动扩充主菜单项、映射图标 ID、按 `0xFFA7C3` 主题绘制图标 | 只提供 `icon_light/dark` 与 `label_light/dark` 指针 |
-| `0xFFEAFE2A`（按键扫描） | 未激活时检测主菜单选中项 + `ENT` 上升沿 → 置 `ACTIVE_APP_ID`、清空 32 KiB 共享工作区、调 `app.on_enter()`；激活时统一做边沿检测 `cur & ~prev`，传位掩码给 `app.on_key(edge_mask)`，统一重置屏保 `0x197300` 并吞掉按键 | 只实现纯函数 `on_key(edge_mask)`；返回退出码即自动退出 |
+| `0xFFEAFE2A`（按键扫描） | 未激活时检测主菜单选中项 + `ENT` 上升沿 → 置 `ACTIVE_APP_ID`、清空 32 KiB 共享工作区、调 `app.on_enter()`；激活时统一做边沿检测 `cur & ~prev`，传位掩码给 `app.on_key(edge_mask)`，统一重置屏保 `ss_backlight`（`screensaver` `0x1A2000..0x1A9FFF`）并吞掉按键 | 只实现纯函数 `on_key(edge_mask)`；返回退出码即自动退出 |
 | `0x12B951 / 0x12B732`（LCD 刷新） | 当 `ACTIVE_APP_ID != 0` 且脏标志置位时调用 `app.on_render(theme)`；退出边沿 `N -> 0` 时统一调 `0xFFF2D808(0xFFFF)` 恢复电台原画面 | 只实现 `on_render(theme)` |
 
 ### 3.2 入口槽位扩展：超过 8 个应用怎么办？
@@ -332,12 +332,12 @@ out[j], out[j + 1] = v >> 8, v & 0xFF
 - **强制门禁**：每次修改机器码后必须对 32-bit swap 后的指令流跑全量反汇编，确保 **0 条 `*unknown*`**：
   ```bash
   build/toolchain/rx-build/binutils/objdump \
-    -D -b binary -m rx --adjust-vma=0xFFFAA000 /tmp/app_code_swapped.bin
+    -D -b binary -m rx --adjust-vma=0xFFFC0000 /tmp/app_code_swapped.bin
   ```
 
 ### Step 5：接入 4 条核心运行时 Hook（或挂入 App Hub）
-1. **启动清零（`0x197000` 链）**：冷启动清零应用常驻状态，避免脏 RAM 误触发。
-2. **按键扫描（`0xFFEAFE2A`）**：未激活态检测入口上升沿；激活态对 `0x4BE1F..0x4BE22` 做边沿检测 `cur & ~prev`，调用 `0x197300` 重置屏保计时器，并同步覆盖 `0x4BD73..0x4BD76` 后 `POPM R6-R10; RTS` 吞掉按键。
+1. **启动清零（`screensaver` 启动链，`0x1A2000+`）**：冷启动清零应用常驻状态，避免脏 RAM 误触发。
+2. **按键扫描（`0xFFEAFE2A`）**：未激活态检测入口上升沿；激活态对 `0x4BE1F..0x4BE22` 做边沿检测 `cur & ~prev`，调用 `ss_backlight` 重置屏保计时器，并同步覆盖 `0x4BD73..0x4BD76` 后 `POPM R6-R10; RTS` 吞掉按键。
 3. **LCD 脏检查（`0x12B951` 链）**：当 `ACTIVE != LAST_ACTIVE` 或 `SEQ != DRAWN_SEQ` 时返回 `1`。
 4. **LCD 渲染（`0x12B732` 链）**：激活态绘制后跳 `0x12B91B`；退出边沿 `1 -> 0` 时清零 `LAST_ACTIVE` 并调用 `0xFFF2D808(0xFFFF)` 全屏脏恢复。
 
@@ -363,11 +363,11 @@ python3 -m tools.analysis.probe_2048
 4. **坑 4：主菜单第二页图标可见但光标移不上去**
    - 九宫格导航函数 `0xFFE9F713` 独立硬编码了 `RIGHT` 上限（`0xFFE9F741`）和 `LEFT` 回绕目标（`0xFFE9F74F`），必须与 `0xFFE7898F` 同步更新。遇到类似问题可在 `EmuSession` 对目标 RAM 挂 Python `write_u16` Watchpoint 秒定位 PC。
 5. **坑 5：按键穿透与游玩中误触发屏保**
-   - 启动瞬间与激活态每帧都必须把 `0x4BE1F..0x4BE22` 同步拷贝到 `PREV_KEYS` 和 `0x4BD73..0x4BD76`，并在按键处理末尾调用 `0x197300` 重置 Screen Saver 空闲计时器。
+   - 启动瞬间与激活态每帧都必须把 `0x4BE1F..0x4BE22` 同步拷贝到 `PREV_KEYS` 和 `0x4BD73..0x4BD76`，并在按键处理末尾调用 `ss_backlight` 重置 Screen Saver 空闲计时器。
 6. **坑 6：退出应用后屏幕残留最后一帧**
    - 必须维护 `LAST_ACTIVE`，在 `1 -> 0` 退出边沿调用 `0xFFF2D808(0xFFFF)` 强制底层电台全屏重绘。
 7. **坑 7：把大体积双主题位图塞进 `component1.bin` 导致空间枯竭**
-   - 双主题 2048 仅代码 1.6 KiB，图集却占 304 KiB。多应用时代必须把图形资源放入 `component4.bin`（`0x05DC0000` 起，剩余 1.25 MiB+，支持 `0xFFF1023D` 零拷贝直绘）。
+   - 双主题 2048 仅代码 1.6 KiB，图集却占 304 KiB。多应用时代必须把图形资源放入 `component4.bin`（`0x05D40000` 起，总计 1.75 MiB，支持 `0xFFF1023D` 零拷贝直绘）。
 8. **坑 8：本地 Python 环境与 `PIL` C 扩展冲突**
    - 始终从仓库根目录运行 `python3 -m tools.analysis.probe_2048`，脚本内使用 `sys.path.append(".venv/lib/python3.12/site-packages")`（后置 `append`），优先加载托管 `python3` 原生 `PIL`。
 
@@ -381,7 +381,7 @@ python3 -m tools.analysis.probe_2048
 | **系统状态** | `0xFFA7C3`（`ss.THEME`，推荐） | `u8` LCD 实时主题标志（`0` = 亮色白底，`1` = 暗色黑底） |
 | **系统状态** | `0x3D686` | `u8` Display 菜单背景色设置（`0` = Black 暗色，`1` = White 亮色，与上者相反） |
 | **系统状态** | `0x51FF0`（ROM 偏移） | `u32` 运行时 Heap RAM 起点指针（原始 `0x5F300`） |
-| **外部总线** | `0x05000000..0x05FFFFFF` | `component4.bin` 外部 16 MiB 并行 NOR Flash 直映区间（`0x05DC0000` 起推荐作资源池） |
+| **外部总线** | `0x05000000..0x05FFFFFF` | `component4.bin` 外部 16 MiB 并行 NOR Flash 直映区间（`0x05D40000` 起推荐作资源池） |
 | **主菜单** | `0x01FD38`（ROM 偏移） | `menu[0]` 描述符 `{u8 cnt, 3x pad, u32 items_ptr, u32 flags}` |
 | **主菜单** | `0x44300` / `0x44304` / `0x44308` | `u16` 当前光标索引 / 最大索引 (`cnt-1`) / 总项数 (`cnt`) |
 | **主菜单** | `0x47691` | 运行时已过滤的菜单条目数组（3 B/项：`{u8 type, u16 id}`） |
@@ -398,4 +398,4 @@ python3 -m tools.analysis.probe_2048
 | **LCD API** | `0xFFF11CB9(color_id, rect_ptr)` | 矩形填充/清屏（`0x22, 0xFFE159A8` 为全屏背景） |
 | **LCD API** | `0xFFE89B03()` / `0xFFF2D808(0xFFFF)` | 请求 LCD 刷新 / 标记全屏脏强制重绘 |
 | **LCD Hook** | `0x12B951` / `0x12B732` / `0x12B91B` | LCD 脏检查 / LCD 渲染分发 / 渲染完成跳出点 |
-| **屏保辅助** | `0x197000` / `0x197300` | 启动初始化清零链入口 / 重置 Screen Saver 空闲计时器 |
+| **屏保辅助** | `screensaver`（`0x1A2000..0x1A9FFF`） | 启动初始化清零链入口 / `ss_backlight` 重置 Screen Saver 空闲计时器 |

@@ -126,7 +126,7 @@ HOST_API_SPEC: tuple[ApiEntry, ...] = (
     ApiEntry("API_SIZE", 0x04, "u32", 0, "u32 = HostApiTable size in bytes (136)", "any", False, "read-only"),
     ApiEntry("API_CAPS", 0x08, "u32", 0, "u32 = supported CAP_* bitmask", "any", False, "read-only"),
     ApiEntry("API_LOADER_VERSION", 0x0C, "u32", 0, "u32 = loader version (diagnostic only)", "any", False, "read-only"),
-    ApiEntry("API_LOAD_BASE", 0x10, "addr", 0, "u32 = 0x00068000", "any", False, "app arena"),
+    ApiEntry("API_LOAD_BASE", 0x10, "addr", 0, "u32 = 0x0006C000", "any", False, "app arena"),
     ApiEntry("API_ARENA_SIZE", 0x14, "u32", 0, "u32 = 0x00008000 (32 KiB)", "any", False, "app arena"),
     ApiEntry("API_THEME_ADDR", 0x18, "addr", CAP_CORE_UI, "u8* theme (0=light, 1=dark)", "any", False, "read-only"),
     ApiEntry("API_LCD_BUF_ADDR", 0x1C, "addr", CAP_CORE_UI, "u16* 320x16 RGB565 strip buf", "on_render", False, "borrowed during on_render only"),
