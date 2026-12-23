@@ -227,7 +227,9 @@ class SdFilesHarness:
                 continue
             if pc == rmdir_va:
                 path = _read_cstr(self.mem, cpu.r[1])
-                self.fs_calls.append(("rmdir", (path,)))
+                attr_ptr = cpu.r[2]
+                attr_bytes = bytes(self.mem.read_u8(attr_ptr + i) for i in range(64)) if attr_ptr else b""
+                self.fs_calls.append(("rmdir", (path, attr_ptr, attr_bytes)))
                 self._next_rc = self.rmdir_rc
                 cpu.r[1] = 8
                 self._ret(cpu)
@@ -404,14 +406,34 @@ class SdFilesTests(unittest.TestCase):
         self.assertEqual(h.fs_calls[-1], ("unlink", ("C:\\ID-52\\OLD.BIN",)))
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_DIR)
 
-        # Delete directory -> rmdir (error case)
+        # Delete directory -> rmdir (error case; must pass non-NULL zeroed 64-byte attr buf in R2)
         h.mem.write_u8(h.entry_table, 1)
         _write_cstr(h.mem, h.entry_table + 8, "NONEMPTY")
-        h.rmdir_rc = 0xFFFFB905
+        # Pre-fill FS_ATTR_BUF with non-zero bytes to prove do_delete zeroes it
+        attr_buf = h.bss_base + sd_files.OFF_FS_ATTR_BUF
+        for i in range(64):
+            h.mem.write_u8(attr_buf + i, 0xAA)
+        h.rmdir_rc = 0xFFFFB97D
         h.call("del_pc")
-        self.assertEqual(h.fs_calls[-1], ("rmdir", ("C:\\ID-52\\NONEMPTY",)))
+        op, args = h.fs_calls[-1]
+        self.assertEqual(op, "rmdir")
+        self.assertEqual(args[0], "C:\\ID-52\\NONEMPTY")
+        self.assertEqual(args[1], attr_buf)
+        self.assertEqual(args[2], b"\x00" * 64)
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_ERR)
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_ERR_KIND), sd_files.ERR_DELETE)
+
+        # Verify sd_loader wrap_fs_rmdir NULL-guards R2=0 for ABI callers
+        rmdir_api = h.mem.read_u32(h.host_api + app_fmt.API_FN_FS_RMDIR)
+        _write_cstr(h.mem, h.tmp_path, "C:\\EMPTY")
+        h.rmdir_rc = 0
+        cpu = h.call_va(rmdir_api, r1=h.tmp_path, r2=0)
+        self.assertEqual(cpu.r[1], 0)
+        op, args = h.fs_calls[-1]
+        self.assertEqual(op, "rmdir")
+        self.assertEqual(args[0], "C:\\EMPTY")
+        self.assertNotEqual(args[1], 0)
+        self.assertEqual(args[2], b"\x00" * 64)
 
     def test_render_browser_del_confirm_and_error(self):
         h = SdFilesHarness()
@@ -427,8 +449,8 @@ class SdFilesTests(unittest.TestCase):
         h.on_render()
         self.assertEqual(h.drawn[0][0], "SD: C:\\ID-52")
         self.assertEqual(h.drawn[1][0], "2 ITEMS   SEL 1/2")
-        self.assertEqual(h.drawn[2], ("> Dump                           <DIR>", 36, sd_files.COL_YELLOW, sd_files.COL_SEL_BG))
-        self.assertEqual(h.drawn[3], ("  README.TXT                     512 B", 55, sd_files.COL_WHITE, sd_files.COL_BG))
+        self.assertEqual(h.drawn[2], ("> Dump                                       <DIR>", 36, sd_files.COL_YELLOW, sd_files.COL_SEL_BG))
+        self.assertEqual(h.drawn[3], ("  README.TXT                                 512 B", 55, sd_files.COL_WHITE, sd_files.COL_BG))
 
         # ST_DEL_CONFIRM render on selected dir
         h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_DEL_CONFIRM)

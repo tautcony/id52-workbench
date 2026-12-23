@@ -91,7 +91,14 @@ from tools.apps.sd_loader.format import (
     MAX_OPEN_DIRS,
     MAX_OPEN_FILES,
 )
-from tools.apps.storage_dump.font8x8 import build_font_blob
+from tools.apps.sd_loader.font6x12 import (
+    FONT_ADVANCE,
+    FONT_GLYPH_H,
+    FONT_GLYPH_W,
+    FONT_MAX_CHARS,
+    FONT_STRIP_Y_OFF,
+    build_font_blob,
+)
 
 APP_VER = 0x00010001  # v1.0.1
 RES_VER = 1
@@ -186,7 +193,7 @@ _MAGIC_W0, _MAGIC_W1 = unpack_from(">II", APP_MAGIC, 0)
 
 
 def _build_data_blob(data_va: int) -> tuple[bytes, dict[str, int]]:
-    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (136 B) + strings + 8x8 font."""
+    """Build DATA_POOL blob: trigger_sid/idx (4 B) + HostApiTable (136 B) + strings + 6x12 font."""
     blob = bytearray(4 + HOST_API_SIZE)
     blob[0:4] = b"\xff\xff\xff\xff"
     sym: dict[str, int] = {
@@ -334,6 +341,7 @@ def install(
     c.rts()
 
     # draw_text(R1 = cstr, R2 = y, R3 = fg_rgb565, R4 = bg_rgb565)
+    # Renders 6x12 Ark Pixel ASCII glyphs 1:1 (y_off=+2 inside 320x16 strip, up to 50 chars).
     c.label("draw_text")
     text_pc = c.pc
     c.pushm(R6, R13)
@@ -347,7 +355,7 @@ def install(
     c.movu_b(postinc(R6), R10)
     c.cmp(0, R10)
     c.beq("dt_blit", wide=True)
-    c.mov_l(312, R1)
+    c.mov_l(8 + FONT_MAX_CHARS * FONT_ADVANCE, R1)
     c.cmp(R1, R9)
     c.beq("dt_blit", wide=True)
     c.cmp(0x20, R10)
@@ -358,15 +366,15 @@ def install(
     c.mov_l(0x20, R10)
     c.label("dt_ok")
     c.sub(0x20, R10)
-    c.shll(3, R10)
+    c.mul(FONT_GLYPH_H, R10)
     c.mov_l(sym["font"], R1)
     c.add(R1, R10)
     c.mov_l(0, R11)
     c.label("dt_row")
     c.movu_b(idx(R11, R10), R5)
     c.mov_l(R11, R1)
-    c.mul(1280, R1)
-    c.mov_l(LCD_BUF, R2)
+    c.mul(640, R1)
+    c.mov_l(LCD_BUF + FONT_STRIP_Y_OFF * 640, R2)
     c.add(R2, R1)
     c.mov_l(R9, R2)
     c.shll(1, R2)
@@ -379,17 +387,15 @@ def install(
     c.cmp(0, R2)
     c.beq("dt_nopix")
     c.mov_w(R8, ind(R1))
-    c.add(640, R1, R2)
-    c.mov_w(R8, ind(R2))
     c.label("dt_nopix")
     c.add(2, R1)
     c.add(1, R12)
-    c.cmp(8, R12)
+    c.cmp(FONT_GLYPH_W, R12)
     c.bltu("dt_col")
     c.add(1, R11)
-    c.cmp(8, R11)
+    c.cmp(FONT_GLYPH_H, R11)
     c.bltu("dt_row")
-    c.add(8, R9)
+    c.add(FONT_ADVANCE, R9)
     c.bra("dt_ch", wide=True)
     c.label("dt_blit")
     c.mov_l(R7, R1)
@@ -573,7 +579,25 @@ def install(
     wrap_fs_write_pc = _emit_submit_wrapper("wrap_fs_write", p.fn_fs_write_submit)
     wrap_fs_lseek_pc = _emit_submit_wrapper("wrap_fs_lseek", p.fn_fs_lseek_submit)
     wrap_fs_mkdir_pc = _emit_submit_wrapper("wrap_fs_mkdir", p.fn_fs_mkdir_submit)
-    wrap_fs_rmdir_pc = _emit_submit_wrapper("wrap_fs_rmdir", p.fn_fs_rmdir_submit)
+
+    # Stock fn_fs_rmdir_submit does NOT accept R2 == 0 (returns 0xFFFFB9F3);
+    # supply a zeroed 64-byte FS_ATTR_BUF when the app passes NULL.
+    c.label("wrap_fs_rmdir")
+    wrap_fs_rmdir_pc = c.pc
+    c.cmp(0, R2)
+    c.bne("wfrd_call")
+    c.push_l(R1)
+    c.mov_l(FS_ATTR_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_l(64, R3)
+    c.sstr_b()
+    c.pop(R1)
+    c.mov_l(FS_ATTR_BUF, R2)
+    c.label("wfrd_call")
+    _inc_inflight()
+    c.call(p.fn_fs_rmdir_submit)
+    c.bra("fs_wait_inflight", wide=True)
+
     wrap_fs_readdir_pc = _emit_submit_wrapper("wrap_fs_readdir", p.fn_fs_readdir_submit)
     wrap_fs_unlink_pc = _emit_submit_wrapper("wrap_fs_unlink", p.fn_fs_unlink_submit)
 
@@ -1543,7 +1567,7 @@ def install(
     c.add(8, R10, R12)
     c.mov_l(0, R13)
     c.label("rb_ch")
-    c.cmp(17, R13)
+    c.cmp(29, R13)
     c.beq("rb_pad")
     c.movu_b(postinc(R12), R4)
     c.cmp(0, R4)
@@ -1552,7 +1576,7 @@ def install(
     c.add(1, R13)
     c.bra("rb_ch")
     c.label("rb_pad")
-    c.mov_l(18, R2)
+    c.mov_l(30, R2)
     c.mov_l(ord(" "), R4)
     c.label("rb_sp")
     c.cmp(R2, R13)

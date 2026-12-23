@@ -1425,6 +1425,82 @@ class SdLoaderTests(unittest.TestCase):
         h.press(row2=1 << 2)  # [VFO] -> ST_IDLE
         self.assertEqual(h.mem.read_u8(h.ram_base + 0), sd_loader.ST_IDLE)
 
+    def test_draw_text_6x12_pixels_and_50_char_width(self):
+        """Execute real RX71M draw_text(6x12) into LCD_BUF and verify pixels, 50-char clip, and 29-char browser names."""
+        from tools.apps.sd_loader import font6x12
+
+        h = SdLoaderHarness()
+        fg = 0xFFFF
+        bg = 0x1082
+        # 55-char string: first 50 chars ('A' at index 0, '!' at index 49) render; index 50..54 must clip
+        sample = "A" + " " * 48 + "!" + "XXXXX"
+        _write_cstr(h.mem, sd_loader.LINE_BUF, sample)
+
+        cpu = RxCpu(h.mem)
+        ret_addr = 0xFFE00004
+        blit_va = hub.BASE + h.p.fn_11023d
+        cpu.r[0] = 0x7F000 - 4
+        h.mem.write_u32(cpu.r[0], ret_addr)
+        cpu.r[1] = sd_loader.LINE_BUF
+        cpu.r[2] = 36
+        cpu.r[3] = fg
+        cpu.r[4] = bg
+        cpu.pc = hub.BASE + h.info["text_pc"]
+
+        blitted = False
+        for _ in range(100_000):
+            if cpu.pc == ret_addr:
+                break
+            if cpu.pc == blit_va:
+                blitted = True
+                cpu.pc = h.mem.read_u32(cpu.r[0])
+                cpu.r[0] += 4
+                continue
+            cpu.step()
+        else:
+            self.fail(f"draw_text did not return (pc={cpu.pc:#x})")
+
+        self.assertTrue(blitted)
+
+        def px(x: int, y: int) -> int:
+            return h.mem.read_u16(sd_loader.LCD_BUF + (y * 320 + x) * 2)
+
+        # Verify 'A' (index 0, x=8) matches font6x12._FONT_ROWS[ord('A')] at y_off=+2
+        glyph_a = font6x12._FONT_ROWS[ord("A")]
+        for row in range(font6x12.FONT_GLYPH_H):
+            for col in range(font6x12.FONT_GLYPH_W):
+                expected = fg if ((glyph_a[row] >> col) & 1) else bg
+                self.assertEqual(px(8 + col, font6x12.FONT_STRIP_Y_OFF + row), expected)
+        # Top/bottom strip padding rows (y=0,1 and y=14,15) remain bg
+        for y_pad in (0, 1, 14, 15):
+            self.assertEqual(px(8 + 2, y_pad), bg)
+
+        # Verify 50th char '!' (index 49, x=8+49*6=302) rendered
+        glyph_bang = font6x12._FONT_ROWS[ord("!")]
+        bang_lit = sum(
+            1
+            for row in range(font6x12.FONT_GLYPH_H)
+            for col in range(font6x12.FONT_GLYPH_W)
+            if px(8 + 49 * 6 + col, font6x12.FONT_STRIP_Y_OFF + row) == fg
+        )
+        expected_bang_lit = sum(bin(r).count("1") for r in glyph_bang)
+        self.assertEqual(bang_lit, expected_bang_lit)
+
+        # Verify 51st char (x=308..319) was clipped (all bg)
+        for y in range(16):
+            for x in range(308, 320):
+                self.assertEqual(px(x, y), bg)
+
+        # Verify browser list displays 29-char filename intact alongside version and size
+        long_name = "VERY_LONG_RADIO_APP_NAME1.APP"  # 29 chars
+        self.assertEqual(len(long_name), 29)
+        h2 = SdLoaderHarness()
+        h2.dirents = [(1, long_name, 4096)]
+        h2.call("load_dir_pc")
+        h2.drawn.clear()
+        h2.call("render_pc")
+        self.assertEqual(h2.drawn[2][0], f"> {long_name} ---      4096 B")
+
     def test_demo_app_cli_writes_valid_app_file(self):
         with tempfile.TemporaryDirectory(prefix="id52-test-") as td:
             out = Path(td) / "HELLO.APP"
