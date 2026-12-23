@@ -22,10 +22,12 @@ FRAME_DEFLATE_MARKER = b"\x04"
 class FrameCommitter:
     """Wait for a quiet framebuffer in guest time, even on a slow host."""
 
-    STABLE_TICKS = 15
-    MAX_WAIT_TICKS = 150
+    STABLE_TICKS = 8
+    MAX_WAIT_TICKS = 33
 
-    def __init__(self):
+    def __init__(self, *, stable_ticks: int | None = None, max_wait_ticks: int | None = None):
+        self.stable_ticks = self.STABLE_TICKS if stable_ticks is None else stable_ticks
+        self.max_wait_ticks = self.MAX_WAIT_TICKS if max_wait_ticks is None else max_wait_ticks
         self.displayed = None
         self.pending = None
         self.started = self.changed = 0
@@ -40,7 +42,7 @@ class FrameCommitter:
             if frame != self.pending:
                 self.pending = frame
                 self.changed = ticks
-            if ticks - self.changed < self.STABLE_TICKS and ticks - self.started < self.MAX_WAIT_TICKS:
+            if ticks - self.changed < self.stable_ticks and ticks - self.started < self.max_wait_ticks:
                 return None
         self.pending = None
         self.displayed = frame
@@ -53,7 +55,7 @@ class FrameEncoder:
     def encode(self, frame: bytes) -> bytes:
         if len(frame) != FB_SIZE:
             return FRAME_MARKER + frame
-        compressed = zlib.compress(frame, 6)
+        compressed = zlib.compress(frame, 1)
         if len(compressed) < len(frame):
             return FRAME_DEFLATE_MARKER + compressed
         return FRAME_MARKER + frame
@@ -248,7 +250,12 @@ class EmulatorStream:
         fragment = ""
         while True:
             with self.session.lock:
-                timeout = min(0.1, pacer.delay(self.session.ticks, self._batch())) if self.driver is ws else 0.1
+                if self.driver is ws:
+                    timeout = min(0.016, pacer.delay(self.session.ticks, self._batch()))
+                elif self.driver is not None:
+                    timeout = 0.016
+                else:
+                    timeout = 0.1
             if select.select([sock], [], [], timeout)[0]:
                 data = sock.recv(8192)
                 if not data:
@@ -272,10 +279,10 @@ class EmulatorStream:
 
     def serve(self, sock, ws, *, raw_frames: bool = False):
         session = self.session
-        interval = 0.25
+        interval = 0.016
         auto = True
         pacer = self.pacer
-        frames = FrameCommitter()
+        frames = FrameCommitter(stable_ticks=5, max_wait_ticks=16)
         encoder = None if raw_frames else FrameEncoder()
         last_realtime = None
         last_running = None
@@ -298,7 +305,10 @@ class EmulatorStream:
                         if kind in ("settings", "key_hold", "key_release", "key_cancel"):
                             self._sync_idle()
                         if kind == "settings":
-                            interval = max(50, min(1000, int(action["interval"]))) / 1000
+                            interval_ms = max(16, min(1000, int(action["interval"])))
+                            interval = interval_ms / 1000
+                            frames.max_wait_ticks = max(16, min(FrameCommitter.MAX_WAIT_TICKS, interval_ms))
+                            frames.stable_ticks = min(FrameCommitter.STABLE_TICKS, max(5, frames.max_wait_ticks // 3))
                             auto = bool(action["auto"])
                             if "realtime" in action:
                                 self._set_realtime(action["realtime"])
@@ -352,8 +362,10 @@ class EmulatorStream:
                 last_realtime = pacer.enabled
                 last_seq = seq
                 frame = None
-                if force or (auto and now >= next_check) or frames.pending is not None:
-                    next_check = now + interval
+                due = force or (auto and now >= next_check)
+                if due or frames.pending is not None:
+                    if due:
+                        next_check = now + interval
                     lcd = getattr(session, "lcd", None)
                     cgen = getattr(lcd, "committed_generation", None)
                     if lcd is not None and isinstance(cgen, int):

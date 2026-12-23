@@ -5,7 +5,7 @@ import { DesktopOutline, DownloadOutline } from '@vicons/ionicons5'
 import { fmt, useConsole } from '../console'
 
 const { state, autoRefresh, refreshInterval, drawFps } = useConsole()
-const intervalOptions = [50, 100, 120, 250, 500, 1000].map(value => ({
+const intervalOptions = [16, 33, 50, 100, 120, 250, 500, 1000].map(value => ({
   label: `${value} ms`,
   value,
 }))

@@ -7,7 +7,7 @@ import unittest
 import zlib
 from collections.abc import Callable
 from pathlib import Path
-from struct import pack, pack_into, unpack_from
+from struct import pack_into, unpack_from
 
 from emu.core.cpu import RxCpu
 from emu.core.memory import MemoryBus
@@ -17,7 +17,8 @@ from tools.analysis.paths import FIXTURES
 from tools.apps import app_hub as hub
 from tools.apps import fw_resolve, sd_files, sd_loader, storage_dump
 from tools.apps.rx_asm import R0, R1, R2, R3, R4, R5, R6, R7, R14, RxAsm, disp, ind
-from tools.apps.sd_loader import abi_spec, demo_app, format as app_fmt
+from tools.apps.sd_loader import abi_spec, demo_app
+from tools.apps.sd_loader import format as app_fmt
 
 
 def _read_cstr(mem: MemoryBus, addr: int, limit: int = 256) -> str:
@@ -1144,9 +1145,9 @@ class SdLoaderTests(unittest.TestCase):
 
     def test_frame_seq_snapshot_and_tick_gating(self):
         h = SdLoaderHarness()
-        hello_bytes, _ = demo_app.build_hello_app()
-        h.files["C:\\ID-52\\Apps\\HELLO.APP"] = hello_bytes
-        _write_cstr(h.mem, sd_loader.PATH_BUF, "C:\\ID-52\\Apps\\HELLO.APP")
+        static_bytes, _ = _build_mini_app(title="STATIC")
+        h.files["C:\\ID-52\\Apps\\STATIC.APP"] = static_bytes
+        _write_cstr(h.mem, sd_loader.PATH_BUF, "C:\\ID-52\\Apps\\STATIC.APP")
 
         req_tick_va = h.mem.read_u32(h.sym["host_api"] + app_fmt.API_FN_REQUEST_TICK)
         # 1. request_tick ignored when not ST_RUNNING
@@ -1412,9 +1413,10 @@ class SdLoaderTests(unittest.TestCase):
         h.press()
         self.assertEqual(h.mem.read_u32(bss_va + demo_app.BSS_COUNTER), 0)
 
-        # 6b. Cooperative request_tick sets S_TICK_REQ = 1
+        # 6b. Animated HELLO.APP requests next tick in on_render; request_tick stays idempotent
         req_tick_va = h.mem.read_u32(h.sym["host_api"] + app_fmt.API_FN_REQUEST_TICK)
-        self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_TICK_REQ), 0)
+        self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_TICK_REQ), 1)
+        h.mem.write_u8(h.ram_base + sd_loader.OFF_S_TICK_REQ, 0)
         h.call_addr(req_tick_va)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_TICK_REQ), 1)
 

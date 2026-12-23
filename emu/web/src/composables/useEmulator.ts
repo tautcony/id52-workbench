@@ -14,7 +14,7 @@ export function useEmulator() {
   const note = ref('')
   const noteType = ref<'error' | 'info'>('info')
 
-  const refreshInterval = ref(250)
+  const refreshInterval = ref(16)
   const autoRefresh = ref(true)
   const realtime = computed(() => state.value?.realtime ?? true)
 
@@ -28,20 +28,35 @@ export function useEmulator() {
   }>()
 
   const { canvasRef, renderRawFrame, startDrawing, stopDrawing, drawFps } = useDisplay()
-  let decodeChain: Promise<void> = Promise.resolve()
+  let decoding = false
+  let latestFrame: { compressed: boolean, payload: Uint8Array } | null = null
 
   async function inflate(payload: Uint8Array): Promise<Uint8Array> {
-    const buffer = new ArrayBuffer(payload.byteLength)
-    new Uint8Array(buffer).set(payload)
-    const stream = new Blob([buffer]).stream().pipeThrough(new DecompressionStream('deflate'))
+    const stream = new Blob([payload.slice()]).stream().pipeThrough(new DecompressionStream('deflate'))
     return new Uint8Array(await new Response(stream).arrayBuffer())
   }
 
-  function enqueue(task: () => void | Promise<void>) {
-    decodeChain = decodeChain.then(task).catch((err) => {
+  async function drainFrames() {
+    if (decoding) return
+    decoding = true
+    try {
+      while (latestFrame) {
+        const next = latestFrame
+        latestFrame = null
+        const raw = next.compressed ? await inflate(next.payload) : next.payload
+        renderRawFrame(raw)
+      }
+    } catch (err) {
       console.error('帧解码失败，重新连接', err)
       socket?.close()
-    })
+    } finally {
+      decoding = false
+    }
+  }
+
+  function enqueueFrame(compressed: boolean, payload: Uint8Array) {
+    latestFrame = { compressed, payload }
+    void drainFrames()
   }
 
   const { audioEnabled, flushAudio, feedAudio } = useAudio(state, running, realtime, setNote)
@@ -80,7 +95,7 @@ export function useEmulator() {
     socket = new WebSocket(`${scheme}://${location.host}/api/ws${rawFrames}`)
     socket.binaryType = 'arraybuffer'
     socket.onopen = () => {
-      decodeChain = Promise.resolve()
+      latestFrame = null
       startDrawing()
       setNote('')
       configure()
@@ -96,8 +111,8 @@ export function useEmulator() {
           inputEpoch.value++
           flushAudio()
         }
-        else if (marker === 1) enqueue(() => renderRawFrame(payload))
-        else if (marker === 4) enqueue(async () => renderRawFrame(await inflate(payload)))
+        else if (marker === 1) enqueueFrame(false, payload)
+        else if (marker === 4) enqueueFrame(true, payload)
         return
       }
       const message = JSON.parse(data)

@@ -241,6 +241,7 @@ class MemoryBus:
             self.MMIO_SIZE >> 8
         )
         self._display_regions: list[_DeviceRegion] = []
+        self._display_write: Callable[[int, int, int], None] | None = None
 
         # Phase 0 diagnostics state.
         self.current_pc: int | None = None
@@ -419,6 +420,14 @@ class MemoryBus:
                     pages[p] = cur + (region,)
         else:
             self._display_regions.append(region)
+            if (
+                len(self._display_regions) == 1
+                and start == self.DISPLAY_IO_BASE
+                and size == self.DISPLAY_IO_SIZE
+            ):
+                self._display_write = write
+            else:
+                self._display_write = None
 
     def bind_display_io(
         self,
@@ -869,6 +878,12 @@ class MemoryBus:
             ram = self.ram_low
             ram[addr] = val >> 8
             ram[addr + 1] = val & 0xFF
+            return
+        if (
+            self._display_write is not None
+            and self.DISPLAY_IO_BASE <= addr <= self.DISPLAY_IO_BASE + self.DISPLAY_IO_SIZE - 2
+        ):
+            self._display_write(addr, 2, val)
             return
         buf, off = self._resolve(addr, 2, write=True)
         if buf is not None:

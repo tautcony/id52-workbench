@@ -265,6 +265,8 @@ class RxCpu:
         off = pc - mem.ROM_BASE
         if 0 <= off < mem.code_len:
             return mem.code[off]
+        if 0 <= pc < mem.RAM_LOW_SIZE:
+            return mem.ram_low[pc ^ 3]
         return mem.fetch_u8(pc)
 
     def _f_le16(self, pc: int) -> int:
@@ -273,6 +275,9 @@ class RxCpu:
         if 0 <= off and off + 2 <= mem.code_len:
             code = mem.code
             return code[off] | (code[off + 1] << 8)
+        if 0 <= pc and pc + 2 <= mem.RAM_LOW_SIZE:
+            ram = mem.ram_low
+            return ram[pc ^ 3] | (ram[(pc + 1) ^ 3] << 8)
         return self._f8(pc) | (self._f8(pc + 1) << 8)
 
     def _f_le24(self, pc: int) -> int:
@@ -281,6 +286,9 @@ class RxCpu:
         if 0 <= off and off + 3 <= mem.code_len:
             code = mem.code
             return code[off] | (code[off + 1] << 8) | (code[off + 2] << 16)
+        if 0 <= pc and pc + 3 <= mem.RAM_LOW_SIZE:
+            ram = mem.ram_low
+            return ram[pc ^ 3] | (ram[(pc + 1) ^ 3] << 8) | (ram[(pc + 2) ^ 3] << 16)
         return self._f8(pc) | (self._f8(pc + 1) << 8) | (self._f8(pc + 2) << 16)
 
     def _f_le32(self, pc: int) -> int:
@@ -293,6 +301,14 @@ class RxCpu:
                 | (code[off + 1] << 8)
                 | (code[off + 2] << 16)
                 | (code[off + 3] << 24)
+            )
+        if 0 <= pc and pc + 4 <= mem.RAM_LOW_SIZE:
+            ram = mem.ram_low
+            return (
+                ram[pc ^ 3]
+                | (ram[(pc + 1) ^ 3] << 8)
+                | (ram[(pc + 2) ^ 3] << 16)
+                | (ram[(pc + 3) ^ 3] << 24)
             )
         return (
             self._f8(pc)
@@ -459,8 +475,29 @@ class RxCpu:
             return 0
         row = (r[14] + r[5] * 640) & 0xFFFFFFFF
         src = (row + 2 * x) & 0xFFFFFFFF
-        if mem._resolve(src, count * 2, write=True)[0] is None:
+        src_buf, src_off = mem._resolve(src, count * 2, write=True)
+        if src_buf is None:
             return 0
+        display_write = getattr(mem, "_display_write", None)
+        display_obj = getattr(display_write, "__self__", None)
+        bulk = getattr(display_obj, "write_ramwr_bulk", None)
+        if (
+            bulk is not None
+            and not mem.diagnostics_enabled
+            and not self.reschedule_requested
+            and "write_u16" not in mem.__dict__
+            and "read_u16" not in mem.__dict__
+        ):
+            copied = bulk(src_buf, src_off, count)
+            if copied > 0:
+                r[3] = (x + copied - 1) * 2
+                r[4] = (x + copied) & 0xFFFFFFFF
+                r[2] = self._add32(row, r[3])
+                skipped = copied * 12
+                self.steps += skipped
+                mem.current_pc = pc + 24
+                self.pc = pc
+                return skipped
         start = self.steps
         for col in range(x, x + count):
             r[3] = col * 2
@@ -624,6 +661,7 @@ class RxCpu:
         ram_low = mem.ram_low
         ram_low_size = mem.RAM_LOW_SIZE
         ram_low_u32_limit = ram_low_size - 4
+        ram_low_code_limit = ram_low_size - 6
         is_batch_op = _IS_BATCH_OP
         pushm_trace = self.pushm_trace
         nop_ends = self._nop_ends
@@ -1339,6 +1377,704 @@ class RxCpu:
                         continue
 
                 # Sync state and fall back to general decoder for remaining opcodes.
+                self.pc = pc
+                self.psw = psw
+                self.steps = steps
+                mem.current_pc = pc
+                self._step_general(pc, op)
+                if self.reschedule_requested:
+                    self.reschedule_requested = False
+                    return "reschedule"
+                if self.waiting:
+                    return "waiting"
+                pc = self.pc & 0xFFFFFFFF
+                psw = self.psw
+                steps = self.steps
+                continue
+
+            if pc < ram_low_code_limit:
+                if hook_map and pc in hook_map:
+                    self.pc = pc
+                    self.psw = psw
+                    self.steps = steps
+                    mem.current_pc = pc
+                    if self.hooks.dispatch(pc, self, mem):
+                        mem.access_origin = "cpu"
+                        remaining -= 1
+                        self.steps += 1
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        if self.waiting:
+                            return "waiting"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        last_pc = mem.current_pc
+                        continue
+
+                op = ram_low[pc ^ 3]
+                remaining -= 1
+                steps += 1
+                last_pc = pc
+
+                # Hot-opcode fast path for ram_low (e.g. sd_loader .APP binaries).
+                if op >= 0x60:
+                    if op == 0xFB:  # MOV.L #imm, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        if (b1 & 0x03) == 0x02:
+                            li = (b1 >> 2) & 0x03
+                            if li == 0:
+                                r[b1 >> 4] = (
+                                    ram_low[(pc + 2) ^ 3]
+                                    | (ram_low[(pc + 3) ^ 3] << 8)
+                                    | (ram_low[(pc + 4) ^ 3] << 16)
+                                    | (ram_low[(pc + 5) ^ 3] << 24)
+                                )
+                                pc = (pc + 6) & 0xFFFFFFFF
+                                continue
+                            if li == 1:
+                                v = ram_low[(pc + 2) ^ 3]
+                                r[b1 >> 4] = (v - 0x100) & 0xFFFFFFFF if (v & 0x80) else v
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if li == 2:
+                                v = ram_low[(pc + 2) ^ 3] | (ram_low[(pc + 3) ^ 3] << 8)
+                                r[b1 >> 4] = (v - 0x10000) & 0xFFFFFFFF if (v & 0x8000) else v
+                                pc = (pc + 4) & 0xFFFFFFFF
+                                continue
+                            v = (
+                                ram_low[(pc + 2) ^ 3]
+                                | (ram_low[(pc + 3) ^ 3] << 8)
+                                | (ram_low[(pc + 4) ^ 3] << 16)
+                            )
+                            r[b1 >> 4] = (v - 0x1000000) & 0xFFFFFFFF if (v & 0x800000) else v
+                            pc = (pc + 5) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x61:  # CMP #uimm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        a = r[b1 & 0xF] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xEF:  # MOV.L Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xC3:  # MOV.B Rs, [Rd]
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        val = r[b1 & 0xF] & 0xFF
+                        if ea < ram_low_size:
+                            ram_low[ea] = val
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u8(ea, val)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x75:  # immediate ALU group (li=1)
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        sub = b1 >> 4
+                        rd = b1 & 0xF
+                        if sub == 5:  # CMP #uimm8, Rd
+                            a = r[rd] & 0xFFFFFFFF
+                            b = ram_low[(pc + 2) ^ 3]
+                            res_s = a - b
+                            res = res_s & 0xFFFFFFFF
+                            psw &= ~0xF
+                            if res_s >= 0:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            if res & 0x80000000:
+                                psw |= PSW_S
+                            if ((a ^ b) & (a ^ res)) & 0x80000000:
+                                psw |= PSW_O
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 4:  # MOV.L #uimm8, Rd
+                            r[rd] = ram_low[(pc + 2) ^ 3]
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 1:  # MUL #imm8, Rd
+                            imm = ram_low[(pc + 2) ^ 3]
+                            if imm & 0x80:
+                                imm -= 0x100
+                            r[rd] = (r[rd] * imm) & 0xFFFFFFFF
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        if sub == 0:  # CMP #imm8, Rd
+                            a = r[rd] & 0xFFFFFFFF
+                            b = ram_low[(pc + 2) ^ 3]
+                            if b & 0x80:
+                                b = (b - 0x100) & 0xFFFFFFFF
+                            res_s = a - b
+                            res = res_s & 0xFFFFFFFF
+                            psw &= ~0xF
+                            if res_s >= 0:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            if res & 0x80000000:
+                                psw |= PSW_S
+                            if ((a ^ b) & (a ^ res)) & 0x80000000:
+                                psw |= PSW_O
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x66:  # MOV.L #uimm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        r[b1 & 0xF] = b1 >> 4
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x62:  # ADD #uimm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x7C:  # BTST #imm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        is_set = (r[b1 & 0xF] >> (b1 >> 4)) & 1
+                        psw = (psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x7A:  # BCLR #imm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        r[rd] = (r[rd] & ~(1 << (b1 >> 4))) & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x78:  # BSET #imm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        r[rd] = (r[rd] | (1 << (b1 >> 4))) & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x64:  # AND #uimm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        res = r[rd] & (b1 >> 4)
+                        r[rd] = res
+                        psw &= ~(PSW_Z | PSW_S)
+                        if res == 0:
+                            psw |= PSW_Z
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x60:  # SUB #uimm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = b1 >> 4
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x6E:  # PUSHM r_lo-r_hi
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        hi = b1 >> 4
+                        lo = b1 & 0xF
+                        if not pushm_trace or pc not in pushm_trace:
+                            sp = r[0] & 0xFFFFFFFF
+                            nbytes = (lo - hi + 1) * 4
+                            if nbytes > 0 and sp >= nbytes and sp <= ram_low_size:
+                                for reg in range(lo, hi - 1, -1):
+                                    sp -= 4
+                                    v = r[reg] & 0xFFFFFFFF
+                                    ram_low[sp] = v >> 24
+                                    ram_low[sp + 1] = (v >> 16) & 0xFF
+                                    ram_low[sp + 2] = (v >> 8) & 0xFF
+                                    ram_low[sp + 3] = v & 0xFF
+                                r[0] = sp
+                                pc = (pc + 2) & 0xFFFFFFFF
+                                continue
+                    elif op == 0x68:  # SHLR #imm4, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        cnt = b1 >> 4
+                        val = r[rd] & 0xFFFFFFFF
+                        res = val >> cnt
+                        psw &= ~(PSW_C | PSW_Z | PSW_S)
+                        if cnt and ((val >> (cnt - 1)) & 1):
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        elif res & 0x80000000:
+                            psw |= PSW_S
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xEC:  # MOV.L [Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            r[b1 & 0xF] = (
+                                (ram_low[ea] << 24)
+                                | (ram_low[ea + 1] << 16)
+                                | (ram_low[ea + 2] << 8)
+                                | ram_low[ea + 3]
+                            )
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u32(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x7D:  # BTST #imm5_hi, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        is_set = (r[b1 & 0xF] >> (0x10 | (b1 >> 4))) & 1
+                        psw = (psw & ~(PSW_C | PSW_Z)) | (PSW_C if is_set else PSW_Z)
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0xA9:  # MOV.L dsp5[Rn], Rm
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        dsp = (0x04 | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            r[b1 & 0x7] = (
+                                (ram_low[ea] << 24)
+                                | (ram_low[ea + 1] << 16)
+                                | (ram_low[ea + 2] << 8)
+                                | ram_low[ea + 3]
+                            )
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0x7] = mem.read_u32(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0xFD:  # hot 0xFD sub-ops (BMCnd, ROTR/ROTL, MOVU.B [Rs+], MVFC PSW)
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        b2 = ram_low[(pc + 2) ^ 3]
+                        if 0xE0 <= b1 <= 0xFF:
+                            cc = b2 >> 4
+                            rd = b2 & 0xF
+                            mask = 1 << (b1 & 0x1F)
+                            if cc == 0xF:
+                                r[rd] = (r[rd] ^ mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x2:
+                                r[rd] = (r[rd] | mask) & 0xFFFFFFFF if (psw & PSW_C) else (r[rd] & ~mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x3:
+                                r[rd] = (r[rd] & ~mask) & 0xFFFFFFFF if (psw & PSW_C) else (r[rd] | mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x0:
+                                r[rd] = (r[rd] | mask) & 0xFFFFFFFF if (psw & PSW_Z) else (r[rd] & ~mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                            if cc == 0x1:
+                                r[rd] = (r[rd] & ~mask) & 0xFFFFFFFF if (psw & PSW_Z) else (r[rd] | mask) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif 0x6C <= b1 <= 0x6F:
+                            cnt = ((b1 & 1) << 4) | (b2 >> 4)
+                            rd = b2 & 0xF
+                            val = r[rd] & 0xFFFFFFFF
+                            if cnt == 0:
+                                res = val
+                                c = psw & PSW_C
+                            elif b1 < 0x6E:
+                                res = ((val >> cnt) | (val << (32 - cnt))) & 0xFFFFFFFF
+                                c = (res >> 31) & 1
+                            else:
+                                res = ((val << cnt) | (val >> (32 - cnt))) & 0xFFFFFFFF
+                                c = res & 1
+                            r[rd] = res
+                            psw &= ~(PSW_C | PSW_Z | PSW_S)
+                            if c:
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            elif res & 0x80000000:
+                                psw |= PSW_S
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        elif b1 == 0x38:
+                            rs = b2 >> 4
+                            ea = r[rs] & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                r[b2 & 0xF] = ram_low[ea]
+                                r[rs] = (ea + 1) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif b1 == 0x6A and (b2 >> 4) == 0:
+                            r[b2 & 0xF] = psw
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xFE:  # MOV/MOVU [Ri, Rb]
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        b2 = ram_low[(pc + 2) ^ 3]
+                        sub = b1 >> 4
+                        if sub == 0xC:
+                            ea = (r[b1 & 0xF] + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                r[b2 & 0xF] = ram_low[ea]
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x0:
+                            ea = (r[b1 & 0xF] + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                ram_low[ea] = r[b2 & 0xF] & 0xFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x6:
+                            ea = ((r[b1 & 0xF] << 2) + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea <= ram_low_u32_limit:
+                                r[b2 & 0xF] = (
+                                    (ram_low[ea] << 24)
+                                    | (ram_low[ea + 1] << 16)
+                                    | (ram_low[ea + 2] << 8)
+                                    | ram_low[ea + 3]
+                                )
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x2:
+                            ea = ((r[b1 & 0xF] << 2) + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea <= ram_low_u32_limit:
+                                v = r[b2 & 0xF] & 0xFFFFFFFF
+                                ram_low[ea] = v >> 24
+                                ram_low[ea + 1] = (v >> 16) & 0xFF
+                                ram_low[ea + 2] = (v >> 8) & 0xFF
+                                ram_low[ea + 3] = v & 0xFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                    elif op == 0x71:  # ADD #imm8, Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        a = r[b1 >> 4] & 0xFFFFFFFF
+                        b = ram_low[(pc + 2) ^ 3]
+                        if b & 0x80:
+                            b = (b - 0x100) & 0xFFFFFFFF
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[b1 & 0xF] = res
+                        pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif 0xB0 <= op <= 0xB7:  # MOVU.B dsp5[Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        dsp = ((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0x7] = ram_low[ea]
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                else:
+                    if op == 0x58:  # MOVU.B [Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x20:  # BEQ.B disp8
+                        if psw & PSW_Z:
+                            disp = ram_low[(pc + 1) ^ 3]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x21:  # BNE.B disp8
+                        if not (psw & PSW_Z):
+                            disp = ram_low[(pc + 1) ^ 3]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x02:  # RTS
+                        sp = r[0] & 0xFFFFFFFF
+                        if sp <= ram_low_u32_limit:
+                            pc = (
+                                (ram_low[sp] << 24)
+                                | (ram_low[sp + 1] << 16)
+                                | (ram_low[sp + 2] << 8)
+                                | ram_low[sp + 3]
+                            )
+                            r[0] = (sp + 4) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        pc = mem.read_u32(sp) & 0xFFFFFFFF
+                        r[0] = (sp + 4) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x5B:  # MOVU.B Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x05:  # BSR.A disp24
+                        disp = (
+                            ram_low[(pc + 1) ^ 3]
+                            | (ram_low[(pc + 2) ^ 3] << 8)
+                            | (ram_low[(pc + 3) ^ 3] << 16)
+                        )
+                        if disp & 0x800000:
+                            disp -= 0x1000000
+                        ret_pc = (pc + 4) & 0xFFFFFFFF
+                        sp = (r[0] - 4) & 0xFFFFFFFF
+                        r[0] = sp
+                        if sp <= ram_low_u32_limit:
+                            ram_low[sp] = ret_pc >> 24
+                            ram_low[sp + 1] = (ret_pc >> 16) & 0xFF
+                            ram_low[sp + 2] = (ret_pc >> 8) & 0xFF
+                            ram_low[sp + 3] = ret_pc & 0xFF
+                            pc = (pc + disp) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(sp, ret_pc)
+                        pc = (pc + disp) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x03:  # NOP
+                        if not breakpoints and not hook_map:
+                            if ram_low[(pc + 1) ^ 3] != 0x03:
+                                pc = (pc + 1) & 0xFFFFFFFF
+                                continue
+                    elif op == 0x39:  # BSR.W disp16
+                        disp = ram_low[(pc + 1) ^ 3] | (ram_low[(pc + 2) ^ 3] << 8)
+                        if disp & 0x8000:
+                            disp -= 0x10000
+                        ret_pc = (pc + 3) & 0xFFFFFFFF
+                        sp = (r[0] - 4) & 0xFFFFFFFF
+                        r[0] = sp
+                        if sp <= ram_low_u32_limit:
+                            ram_low[sp] = ret_pc >> 24
+                            ram_low[sp + 1] = (ret_pc >> 16) & 0xFF
+                            ram_low[sp + 2] = (ret_pc >> 8) & 0xFF
+                            ram_low[sp + 3] = ret_pc & 0xFF
+                            pc = (pc + disp) & 0xFFFFFFFF
+                            continue
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(sp, ret_pc)
+                        pc = (pc + disp) & 0xFFFFFFFF
+                        self.pc = pc
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        continue
+                    elif op == 0x4B:  # ADD.L Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        rd = b1 & 0xF
+                        a = r[rd] & 0xFFFFFFFF
+                        b = r[b1 >> 4] & 0xFFFFFFFF
+                        res_u = a + b
+                        res = res_u & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_u > 0xFFFFFFFF:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ res) & (b ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x47:  # CMP.L Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        a = r[b1 & 0xF] & 0xFFFFFFFF
+                        b = r[b1 >> 4] & 0xFFFFFFFF
+                        res_s = a - b
+                        res = res_s & 0xFFFFFFFF
+                        psw &= ~0xF
+                        if res_s >= 0:
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        if res & 0x80000000:
+                            psw |= PSW_S
+                        if ((a ^ b) & (a ^ res)) & 0x80000000:
+                            psw |= PSW_O
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x2E:  # BRA.B disp8
+                        disp = ram_low[(pc + 1) ^ 3]
+                        pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x5A:  # MOVU.B dsp16[Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = (
+                            r[b1 >> 4]
+                            + (ram_low[(pc + 2) ^ 3] | (ram_low[(pc + 3) ^ 3] << 8))
+                        ) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 4) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 4) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x59:  # MOVU.B dsp8[Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = (r[b1 >> 4] + ram_low[(pc + 2) ^ 3]) & 0xFFFFFFFF
+                        if ea < ram_low_size:
+                            r[b1 & 0xF] = ram_low[ea]
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 3) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        r[b1 & 0xF] = mem.read_u8(ea)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0x5F:  # MOVU.W Rs, Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        r[b1 & 0xF] = r[b1 >> 4] & 0xFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x3F:  # RTSD #imm8, Rlo-Rhi
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        imm = ram_low[(pc + 2) ^ 3] * 4
+                        r_lo = b1 >> 4
+                        r_hi = b1 & 0xF
+                        nregs = r_hi - r_lo + 1
+                        sp = (r[0] + imm - nregs * 4) & 0xFFFFFFFF
+                        if nregs >= 0 and sp + (nregs + 1) * 4 <= ram_low_size:
+                            for reg in range(r_lo, r_hi + 1):
+                                r[reg] = (
+                                    (ram_low[sp] << 24)
+                                    | (ram_low[sp + 1] << 16)
+                                    | (ram_low[sp + 2] << 8)
+                                    | ram_low[sp + 3]
+                                )
+                                sp += 4
+                            pc = (
+                                (ram_low[sp] << 24)
+                                | (ram_low[sp + 1] << 16)
+                                | (ram_low[sp + 2] << 8)
+                                | ram_low[sp + 3]
+                            )
+                            r[0] = (sp + 4) & 0xFFFFFFFF
+                            continue
+                    elif op == 0x3B:  # BNE.W disp16
+                        if not (psw & PSW_Z):
+                            disp = ram_low[(pc + 1) ^ 3] | (ram_low[(pc + 2) ^ 3] << 8)
+                            pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x3A:  # BEQ.W disp16
+                        if psw & PSW_Z:
+                            disp = ram_low[(pc + 1) ^ 3] | (ram_low[(pc + 2) ^ 3] << 8)
+                            pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 3) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x38:  # BRA.W disp16
+                        disp = ram_low[(pc + 1) ^ 3] | (ram_low[(pc + 2) ^ 3] << 8)
+                        pc = (pc + (disp - 0x10000 if disp & 0x8000 else disp)) & 0xFFFFFFFF
+                        continue
+
                 self.pc = pc
                 self.psw = psw
                 self.steps = steps

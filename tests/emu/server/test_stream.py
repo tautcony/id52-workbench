@@ -200,13 +200,37 @@ class StreamTests(unittest.TestCase):
 
     def test_animation_timeout_and_pause(self):
         frames = FrameCommitter()
-        for tick in range(0, 150, 5):
+        limit = FrameCommitter.MAX_WAIT_TICKS
+        for tick in range(0, limit, 5):
             self.assertIsNone(frames.observe(bytes([tick]), tick, True))
-        self.assertEqual(frames.observe(b"latest", 150, True), b"latest")
-        self.assertIsNone(frames.observe(b"partial", 151, True))
-        self.assertIsNone(frames.observe(b"latest", 152, True))
+        self.assertEqual(frames.observe(b"latest", limit, True), b"latest")
+        self.assertIsNone(frames.observe(b"partial", limit + 1, True))
+        self.assertIsNone(frames.observe(b"latest", limit + 2, True))
         self.assertIsNone(frames.pending)
-        self.assertEqual(frames.observe(b"debug", 153, False), b"debug")
+        self.assertEqual(frames.observe(b"debug", limit + 3, False), b"debug")
+
+    def test_high_frequency_animation_supports_60hz_interval(self):
+        session = Mock(ticks=0, lock=threading.RLock(), status="max_steps")
+        session.state_dict.return_value = {}
+        stream = EmulatorStream(session)
+        ws = Mock()
+
+        session.frame_raw.side_effect = lambda: bytes([(session.ticks // 16) & 0xFF])
+
+        def messages(*args):
+            yield '{"type":"settings","interval":16,"auto":true}'
+            yield '{"type":"run"}'
+            for t in range(5, 1005, 5):
+                session.ticks = t
+                yield None
+
+        with patch.object(stream, "messages", messages), \
+                patch("emu.server.stream.time.monotonic", side_effect=lambda: session.ticks / 1000.0):
+            stream.serve(Mock(), ws)
+        sent = [call.args[0] for call in ws.send.call_args_list]
+        delivered = [e.data for e in sent if isinstance(e, events.BytesMessage)]
+        # 1 initial frame + continuous 60 Hz updates over 1 second should deliver >= 45 FPS.
+        self.assertGreaterEqual(len(delivered), 45)
 
 
     def test_frame_and_state_deadlines_are_independent(self):
