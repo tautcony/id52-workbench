@@ -87,7 +87,7 @@ Code Flash、Data Flash、IC27 和 IC20 的面板统计统一取自 `Chip.reads`
 | `0x1C0000..0x1FBFFF` | `0xFFFC0000..0xFFFFBFFF` | **240 KiB** | **256 KiB** | **Unified RX Code Pool**（256 B 对齐，全部常驻模块代码顺延分配，紧贴 Bootloader 前） |
 | `0x1FC000..0x1FFFFF` | `0xFFFFC000..0xFFFFFFFF` | 16 KiB | — | 原厂 Bootloader（**严禁触碰**） |
 
-> 注：低 2 MiB Code Flash（`0xFFC00000..0xFFDFFFFF`）与 Data Flash（64 KiB，`Dump2/` 实测 `NONBLANK=0, BLK=1024` 全空白）暂不规划写入；防砖边界见 [anti-brick.md](anti-brick.md)。当前代码实现仍位于旧偏移（`0x190000..0x1FBFFF`），待后续统一迁移。
+> 注：低 2 MiB Code Flash（`0xFFC00000..0xFFDFFFFF`）与 Data Flash（64 KiB，`Dump2/` 实测 `NONBLANK=0, BLK=1024` 全空白）暂不规划写入；防砖边界见 [anti-brick.md](anti-brick.md)。代码与打包器已统一迁移至上述对齐布局。
 
 #### IC27 并行 NOR Flash 第 0 页（`component4.bin`：`0x05000000..0x05FFFFFF`）
 
@@ -126,7 +126,7 @@ v1.22–v1.27 的 `component4.bin`（16 MiB）完全一致，原厂资源止于 
 | `0x00076000..0x0007D2FF` | **28.75 KiB** | **4 KiB** | 原厂 `sbrk` 弹性堆 | 实测已用 0 B；若 Zone 2 需超 7.75 KiB，仅需继续后移此起点 |
 | `0x0007D300..0x0007FFFF` | 11.25 KiB | — | Bootloader / FACI + DMAC1 缓冲 | **严禁触碰** |
 
-> 注：当前代码实现中 `app_hub.py` 暂处于 `0x5F400..0x70000` 过渡对齐态（已对齐 `Zone 3` 至 `0x60000`、`Arena` 在 `0x68000`、`STOCK_HEAP_START` 在 `0x70000`），待与 ROM 统一迁移至上述目标规划。
+> 注：`tools/apps/app_hub.py` 与各模块代码已统一迁移至上述对齐布局（`Zone 3` `0x64000`、`Arena` `0x6C000`、`Zone 1` `0x74000`、`Zone 2` `0x74100..0x75FFF`、`STOCK_HEAP_START` `0x76000`）。
 
 #### IC1 片内 ECCRAM（32 KiB，`0x00FF8000..0x00FFFFFF`）
 

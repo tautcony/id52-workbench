@@ -8,16 +8,16 @@
 
 ### 1.1 物理存储与当前实测占用（ID-52E v1.27）
 
-基于 `52E127.dat`（`component1.bin` VA 基址 `0xFFE00000`，2 MiB；`component4.bin` 外部 16 MiB 并行 NOR Flash，总线直映 `0x05000000..0x05FFFFFF`），在通过 `tools/apps/app_hub.py` 统一合入 **简体中文汉化 (`zh_cn`) + Screen Saver（Logo 迁入 NOR）+ Memory Scope + 双主题 2048（图集迁入 NOR）** 四合一固件后的实测账本如下：
+基于 `52E127.dat`（`component1.bin` VA 基址 `0xFFE00000`，2 MiB；`component4.bin` 外部 16 MiB 并行 NOR Flash，总线直映 `0x05000000..0x05FFFFFF`），当前 App Hub 统一对齐分区账本（v1.22–v1.27 通用）如下：
 
-| 存储介质 | 物理范围（偏移 / VA） | 原厂可用空闲 | 当前四合一实测占用 | 当前剩余可用 | 长期规划角色 |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`component1.bin` 尾部**（片内 Code Flash） | `0x190000..0x1FC000`<br>(`0xFFF90000..0xFFFFC000`) | 442,368 B<br>(432.00 KiB) | `0x190000..0x197FFF` Screen Saver 代码+设置表 (32 KiB)<br>`0x198000..0x198200` `zh_cn` 重定位字符串 (498 B / 64 KiB 数据池)<br>`0x1A8000..0x1A8FFF` Memory Scope (4 KiB)<br>`0x1AA000..0x1ABFFF` App Hub 元数据表 + 共享数据 (8 KiB)<br>`0x1AC000..0x1AC7FF` 2048 代码槽 (实占 **1,638 B** / 2 KiB 对齐) | **Data Pool 63.50 KiB**<br>**Code Pool 318.00 KiB**<br>(合计 **381.50 KiB**) | **仅放可执行代码 + 底座 Hub + 重定位常量/字符串**（大图形资源一律放 `component4`） |
-| **`component4.bin` Bank 1 尾部**（外部 NOR） | `0xD3808C..0xEFFFF0`<br>(`0x05D3808C..0x05EFFFF0`) | 1,867,620 B<br>(1.78 MiB) | `0xD3808C..0xD7A65E` `zh_cn` 字库 (271,826 B，559 汉字)<br>`0xDC0000..0xDCDFFF` Screen Saver Logos (53,708 B，含 32 B Header)<br>`0xDCE000..0xE18FFF` 双主题 2048 图集 (304,352 B，含 32 B Header) | **NOR Pool 923.98 KiB**<br>(`0xE19000..0xEFFFF0`)<br>+ 字库预留余量 272 KiB | **多应用图形、图标、音视频、字库主仓库**（`0xFFF1023D` 零拷贝直绘） |
-| **`component4.bin` 其余空洞**（外部 NOR） | `0x003CD8..0x01FFF0` (112.77 KiB)<br>`0xF8A5AE..0xF9FFF0` (86.56 KiB)<br>`0xFA0000..0xFBFFF0` (127.98 KiB)<br>`0xFC0000..0xFFFFF0` (255.98 KiB) | 597,306 B<br>(583.31 KiB) | 未使用（`0xFFFFF0..0x1000000` 为 `"ICOM INC 2020.07"` 标记，禁写） | **583.31 KiB** | 扩展资源池（合计外部 NOR 剩余 **~1.50 MiB**） |
-| **片内 Heap RAM**（RX71M SRAM） | `0x5F300..0x7D300`<br>（堆起点指针 `0x51FF0 -> 0x67D40`） | 122,880 B<br>(120.00 KiB) | `0x5F300..0x5F30F` Screen Saver (16 B)<br>`0x5F310..0x5F4FF` Memory Scope (496 B)<br>`0x5F500..0x5F53F` Zone 1 Hub 控制块 (64 B)<br>`0x5F540..0x5F563` Zone 2 2048 状态 (36 B / 2 KiB 池)<br>`0x5FD40..0x67D3F` Zone 3 前台共享草稿区 (32 KiB) | **Zone 2 剩 2,012 B**<br>**Zone 3 32 KiB 复用**<br>原厂堆留 **~85.7 KiB** | Hub 控制块 + 各应用极小常驻状态 + **前台互斥共享工作区** |
-| **外部 PSRAM (IC28)** | `0x07000000..0x071FFFFF` | 2 MiB | 固件音频/缓冲共用 | 按需实测 | 仅用于超大帧缓冲/录放缓冲（使用前需验证未撞段） |
-| **EEPROM 设置槽** | `0x3D71C..0x3D723` | 8 B | `0x3D71C` Screen Saver (1 B) | **7 B** | 1 字节开关类配置；多应用大数据需扩展专用保留页 |
+| 存储介质 | 物理范围（偏移 / VA） | 分区总容量 | 布局角色与典型占用 | 长期规划角色 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`component1.bin` 尾部**（片内 Code Flash） | `0x1A0000..0x1FC000`<br>(`0xFFFA0000..0xFFFFC000`) | 376,832 B<br>(368.00 KiB) | `0x18FE00..0x19FFFF` 原厂增长缓冲 (64.50 KiB)<br>`0x1A0000..0x1A0FFF` App Table (4 KiB)<br>`0x1A1000..0x1A1FFF` Hub 数据与分发预留 (4 KiB)<br>`0x1A2000..0x1AFFFF` Screen Saver / Memory Scope 固定区 (56 KiB)<br>`0x1B0000..0x1BFFFF` **Data Pool** (64 KiB)<br>`0x1C0000..0x1FBFFF` **Code Pool** (240 KiB) | **仅放可执行代码 + 底座 Hub + 重定位常量/字符串**（大图形资源一律放 `component4`） |
+| **`component4.bin` Bank 1 尾部**（外部 NOR） | `0xD40000..0xEFFFF0`<br>(`0x05D40000..0x05EFFFF0`) | 1,834,992 B<br>(1.75 MiB) | `0xD3808C..0xD3FFFF` 原厂增长缓冲 (31.86 KiB)<br>`0xD40000..0xEFFFF0` **统一 NOR Pool**（含 `zh_cn` 字库、屏保 Logo、2048 图集与 `sd_loader` 图标）<br>`0xEFFFF0..0xEFFFFF` Bank 1 启动版本标记（禁写） | **多应用图形、图标、音视频、字库主仓库**（`0xFFF1023D` 零拷贝直绘） |
+| **`component4.bin` 其余空洞**（外部 NOR） | `0x003CD8..0x01FFF0` (112.77 KiB)<br>`0xF8A5AE..0xF9FFF0` (86.56 KiB)<br>`0xFA0000..0xFBFFF0` (127.98 KiB)<br>`0xFC0000..0xFFFFF0` (255.98 KiB) | 597,306 B<br>(583.31 KiB) | 未使用（`0xFFFFF0..0x1000000` 为 `"ICOM INC 2020.07"` 标记，禁写） | 扩展资源池（需跨 Bank/区段管理） |
+| **片内 Heap RAM**（RX71M SRAM） | `0x5F300..0x7D300`<br>（堆起点指针 `0x51FF0 -> 0x76000`） | 122,880 B<br>(120.00 KiB) | `0x5F300..0x63FFF` 原厂增长缓冲 (19.25 KiB)<br>`0x64000..0x6BFFF` **Zone 3** 共享草稿区 (32 KiB)<br>`0x6C000..0x73FFF` **SD App Arena** (`APP_LOAD_BASE`, 32 KiB)<br>`0x74000..0x740FF` **Zone 1** Hub 控制块 (256 B)<br>`0x74100..0x75FFF` **Zone 2** **State RAM 池** (7.75 KiB)<br>`0x76000..0x7D2FF` 原厂弹性动态堆 (28.75 KiB) | Hub 控制块 + 各应用常驻状态 + **前台互斥共享工作区 + SD `.APP` 执行区** |
+| **外部 PSRAM (IC28)** | `0x07000000..0x071FFFFF` | 2 MiB | 固件音频/缓冲共用 | 按需实测 |
+| **EEPROM 设置槽** | `0x3D71C..0x3D723` | 8 B | `0x3D71C` Screen Saver (1 B) | 1 字节开关类配置；多应用大数据需扩展专用保留页 |
 
 ### 1.2 核心教训与容量预算模型（会用多少？）
 
@@ -44,12 +44,14 @@
 严格禁止再向 `component1.bin` 塞入大体积 RGB565 图集。建议按下表划定长期分区：
 
 ```text
-0x190000 .. 0x197FFF  ( 32 KiB) : Screen Saver 核心区（重定位设置表 + Display 菜单 + RX 代码 + 64 B NOR Logo 指针表）
-0x198000 .. 0x1A7FFF  ( 64 KiB) : Relocatable Data / String Pool（屏保 Logo 迁入 NOR 后释放，存放汉化重定位串等）
-0x1A8000 .. 0x1A8FFF  (  4 KiB) : Memory Scope 代码与标签区
-0x1AA000 .. 0x1ABFFF  (  8 KiB) : App Hub 底座（AppTableHeader @ 0x1AA000 + 共享数据 @ 0x1AA800 + Hub 代码预留）
-0x1AC000 .. 0x1FBFFF  (320 KiB) : 多应用代码池（按 256 B 对齐线性追加 App_3, App_4, ...）
-0x1FC000 .. 0x1FD7FF  (  6 KiB) : 紧急热修 / 预留跳转桩区
+0x18FE00 .. 0x19FFFF  (64.50 KiB) : 原厂增长安全缓冲（保持 0xFF）
+0x1A0000 .. 0x1A0FFF  (  4 KiB)   : AppTableHeader (32 B) + 最多 31 个 AppDescriptor (64 B/项，64 KiB 对齐)
+0x1A1000 .. 0x1A17FF  (  2 KiB)   : Hub 共享数据（重定位主菜单表、方向表等）
+0x1A1800 .. 0x1A1FFF  (  2 KiB)   : Hub 分发代码预留
+0x1A2000 .. 0x1AFFFF  ( 56 KiB)   : Screen Saver (0x1A2000..0x1A9FFF)、Memory Scope (0x1AA000..0x1AAFFF) 与重定位设置表
+0x1B0000 .. 0x1BFFFF  ( 64 KiB)   : 统一 Data / String Pool（64 KiB 对齐，按 16 B 分配对齐）
+0x1C0000 .. 0x1FBFFF  (240 KiB)   : 统一 RX Code Pool（256 KiB 对齐，按 256 B 线性追加）
+0x1FC000 .. 0x1FFFFF  ( 16 KiB)   : 原厂 Bootloader（禁写）
 ```
 
 - **对齐规则**：每个应用代码段按 `0x100`（256 B）对齐，便于 `objdump` 反汇编定位与独立校验。
@@ -62,10 +64,11 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 建议将 `component4.bin` Bank 1 尾部（扣除中文汉化字库后的安全区间）划为统一 **Resource Pool**：
 
 ```text
-0xD3808C .. 0xDBFFFF  (~544 KiB) : 中文汉化字库专属区（当前用 271 KiB，预留扩容空间）
-0xDC0000 .. 0xEFFFF0  (1,280 KiB / 1.25 MiB) : Homebrew 应用资源主池（按 4 KiB 扇区对齐）
-0xFA0000 .. 0xFBFFF0  (128 KiB)  : 扩展资源池 B（Bank 3）
-0xFC0000 .. 0xFFEFFF  (252 KiB)  : 扩展资源池 C（避开末尾 0xFFFFF0 原厂标记）
+0xD3808C .. 0xD3FFFF  (31.86 KiB) : 原厂增长安全缓冲（保持 0xFF）
+0xD40000 .. 0xEFFFEF  ( 1.75 MiB) : 统一 NOR Resource Pool（64 KiB 对齐，按 4 KiB 扇区分配；含 zh_cn 字库、各模块资源包）
+0xEFFFF0 .. 0xEFFFFF  (     16 B) : Bank 1 启动版本标记（禁写）
+0xFA0000 .. 0xFBFFF0  (  128 KiB) : 扩展资源池 B（Bank 3）
+0xFC0000 .. 0xFFEFFF  (  252 KiB) : 扩展资源池 C（避开末尾 0xFFFFF0 原厂标记）
 ```
 
 **资源瘦身建议（当应用数量增多时）**：
@@ -78,19 +81,20 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 不要让每个应用各自申请几 KiB 永久常驻 RAM。由于手持机同一时间**只会运行 1 个前台 Homebrew 应用**，RAM 划分为 3 个明确区域，并由构建器统一将 `0x51FF0`（原厂堆起点）推到三区之后：
 
 ```text
-0x5F300 .. 0x5F4FF  (  512 B) : 遗留区（Screen Saver 16 B + Memory Scope 496 B）
-0x5F500 .. 0x5F53F  (   64 B) : [区 1] App Hub 控制块（ACTIVE_APP_ID, LAST_APP_ID, PREV_KEYS, SEQ...）
-0x5F540 .. 0x5FD3F  (2,048 B) : [区 2] Per-App 常驻状态槽（按 4 B 对齐分配，每应用 16..128 B）
-                                 仅存跨退出需保留的数据（如 BEST 最高分、挂起棋盘、运行选项）
-0x5FD40 .. 0x67D3F  ( 32 KiB) : [区 3] Foreground Shared Scratchpad（前台互斥共享工作区）
-                                 任意应用启动时独占整块 32 KiB，可用于地图、FFT、解压缓冲、临时画布
-0x67D40 .. 0x7D300  ( ~85 KiB): 交还原厂固件动态堆（ROM 0x51FF0 指向 0x67D40）
+0x5F300 .. 0x63FFF  (19.25 KiB) : 原厂增长安全缓冲（对齐至 16 KiB 边界 0x64000）
+0x64000 .. 0x6BFFF  (   32 KiB) : [区 3] Foreground Shared Scratchpad（16 KiB 对齐；前台互斥共享工作区 / sd_loader 缓冲）
+0x6C000 .. 0x73FFF  (   32 KiB) : SD App Execution Arena（APP_LOAD_BASE，16 KiB 对齐；sd_loader 加载 .APP 代码与 .bss）
+0x74000 .. 0x740FF  (    256 B) : [区 1] App Hub 控制块（16 KiB 对齐）
+0x74100 .. 0x75FFF  ( 7.75 KiB) : [区 2] Per-App 常驻状态池（256 B 对齐，按 4 B 分配）
+                                  Screen Saver @ 0x74100 (16 B), Memory Scope @ 0x74110 (496 B),
+                                  sd_loader @ 0x74300 (128 B), 2048 @ 0x74380 (48 B)
+0x76000 .. 0x7D2FF  (28.75 KiB) : 交还原厂固件动态堆（4 KiB 对齐，ROM 0x51FF0 -> 0x76000）
 ```
 
 **收益**：
-- 即使安装 30 个应用，常驻 RAM 总消耗也控制在 2 KiB 以内；
-- 每个应用在前台运行时都白嫖到 **32 KiB** 独立连续工作内存（足以跑 C 移植小游戏、小型音频/频谱 DSP 或位图解压）；
-- 仍为原厂固件保留了 **~85 KiB** 原始堆余量，不影响电台正常收发、D-STAR、蓝牙与蓝牙音频。
+- 所有内置模块常驻状态统一收口进 7.75 KiB **State RAM 池**，不再单独占用 `Fixed RAM`；
+- 前台共享工作区（32 KiB）与 `sd_loader` 动态应用 Arena（32 KiB）物理隔离，运行时互不踩踏；
+- 为原厂固件保留 19.25 KiB 静态缓冲与 28.75 KiB 动态堆余量。
 
 ### 2.4 EEPROM 持久化规划
 
@@ -132,9 +136,9 @@ ID-52E 的 `component4.bin` 是**内存映射的并行 NOR Flash（`0x05000000..
 
 为了让**固件运行时、PC 端构建/检查工具、以及未来升级脚本**都能准确识别“当前固件装了哪些应用、各自版本、占了哪些地址、资源是否匹配”，定义三层固定格式 Header：
 
-### 4.1 ROM 端：App Table Header（固定置于 `0x1AA000`）
+### 4.1 ROM 端：App Table Header（固定置于 `0x1A0000`）
 
-位于 `component1.bin` 固定偏移 `0x1AA000`（VA `0xFFFAA000`），大端序（Big-Endian）：
+位于 `component1.bin` 固定偏移 `0x1A0000`（VA `0xFFFA0000`），大端序（Big-Endian）：
 
 ```c
 struct AppTableHeader {          // 32 bytes
@@ -168,8 +172,8 @@ struct AppDescriptor {           // 64 bytes / 应用
 ```
 
 **识别能力**：
-- **PC 端一键盘点**：工具只需读取 `component1[0x1AA000:]` 校验 `"ID52APPS"` + CRC32，即可输出任意 `.dat` 文件中所有已装应用的 ID、名称、版本、代码/NOR/RAM 占用与剩余空间。
-- **电台端自检**：未来可在 `APPS` 抽屉或 `About` 界面直接遍历 `0xFFFAA000` 打印已装补丁清单与版本号。
+- **PC 端一键盘点**：工具只需读取 `component1[0x1A0000:]` 校验 `"ID52APPS"` + CRC32，即可输出任意 `.dat` 文件中所有已装应用的 ID、名称、版本、代码/NOR/RAM 占用与剩余空间。
+- **电台端自检**：未来可在 `APPS` 抽屉或 `About` 界面直接遍历 `0xFFFA0000` 打印已装补丁清单与版本号。
 
 ### 4.2 NOR 端：Resource Pack Header（每个应用资源块开头 32 B）
 
@@ -270,9 +274,32 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_memo
 
 安装 `app_info` 后，在 `SET → Others → Information → App Hub → Pool Usage`（中文界面为「本机信息 → 扩展模块 → 空间使用」）按 ENT。第 1 页列出已用字节，第 2 页列出剩余字节。按上下键翻页，按左键返回。选中任一已安装模块按 ENT 可查看版本，以及该模块在片内 Flash、外部 NOR 和 RAM 中的预留字节数。未安装的模块只有状态行。
 
-数据取自打包时的分配记录，包含对齐空间。Code 和 Data 分别对应动态代码池和数据池，数据池含重定位表和统计界面本身。NOR 仅统计外部资源池。模块 RAM 是 2 KiB 状态池，固定 RAM 是屏保与存储频谱共用的 512 B 预留区。32 KiB 共享工作区、固件堆和运行时 CPU 负载不在统计范围内。
+数据取自打包时的分配记录（动态读取 `hub.*_POOL_START/END` 与 `hub.RAM_STATE_START/END`），包含对齐空间。统计 4 个统一资源池：`Code`（240 KiB 动态代码池）、`Data`（64 KiB 数据池，含重定位表与统计界面自身）、`NOR`（1.75 MiB 外部资源池，现已包含 `zh_cn` 字库）和 `State RAM`（7.75 KiB 统一常驻状态池，已移除旧版 `Fixed RAM` 行）。32 KiB 共享草稿区、32 KiB SD App Arena、固件堆和运行时 CPU 负载不在池统计范围内。
 
-模块详情按分配归属统计，含池外固定区。例如中文字体在 NOR 池外，屏保占用的片内固定区包含重定位设置表。公共节点表、屏幕表由 Hub 分配，未重复分摊到各模块。因此各模块的数字之和可能与池用量不同。可用 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out build/probes/127/hub-usage` 对照中英文完整包和双模块包。探针仅在模拟器内同时设置系统与显示语言字节来验证中文分支。
+模块详情按 `ctx.allocations` 归属汇总（`Flash` / `NOR` / `RAM`），包含池外固定区（例如屏保和存储频谱的 `component1` 固定代码区）。公共节点表、屏幕表由 Hub 分配，未重复分摊到各模块，因此各模块的数字之和可能与池用量不同。可用 `uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_bundle --fw 127 --out build/probes/127/hub-usage` 对照中英文完整包和双模块包。探针仅在模拟器内同时设置系统与显示语言字节来验证中文分支。
+
+### 5.6 App Hub 模块、`sd_loader` 与 microSD `.APP` 应用逻辑总表
+
+#### 内置 App Hub 模块（固件内打包）
+
+| 模块 slug | 入口与位置 | 核心逻辑与作用 | 资源占用类型 |
+| :--- | :--- | :--- | :--- |
+| `zh_cn` | 系统层 Hook（仅 v1.27） | 简体中文界面与字库替换，重定位字符串入 Data Pool，字库入 NOR Pool（`0xD40000+`） | Data Pool + NOR Pool |
+| `screensaver` | `SET -> Display` | PLUS 屏幕保护（空闲计时、亮屏/唤醒钩子、Logo 迁入 NOR） | 固定 Flash (`0x1A2000..`) + NOR + State RAM (16 B) |
+| `mem_scope` | 存储频道频谱快捷键 | PLUS 存储频道频谱（VFO/MR 扫描、单次/连续模式） | 固定 Flash (`0x1AA000..`) + State RAM (496 B) |
+| `sd_loader` | 主菜单第 2 页 `SD Apps` / `App Hub -> SD App Loader` | 扫描 `C:\ID-52\Apps\*.APP`，校验 80 B 头（`ID52SD1\0`、ABI v1、能力掩码、CRC32），加载到 32 KiB SRAM Arena（`0x6C000..0x73FFF`），管理文件/目录句柄（最多 4 文件 + 2 目录）及统一生命周期回调 | Code Pool (6 KiB 预留) + Data Pool (`HostApiTable` 136 B + 8x8 字体) + NOR (PackBits16 图标) + State RAM (128 B) |
+| `game_2048` | 主菜单第 2 页 `2048` | 双主题 2048 益智游戏（跟随 `0xFFA7C3` 切换亮/暗主题，PackBits16 图集在 NOR） | Code Pool + NOR + State RAM (48 B) |
+| `app_info` | `SET -> Others -> Information -> App Hub` | 原生菜单状态页，动态显示 4 个统一池（`Code`/`Data`/`NOR`/`State RAM`）已用/剩余及各模块 `Flash`/`NOR`/`RAM` 归属 | Data Pool（必装） |
+
+#### microSD 动态应用（`sd_loader` ABI v1，`C:\ID-52\Apps\*.APP`）
+
+所有 `.APP` 文件均通过 `id52 sd-app` 构建并打包至 `build/sd_apps/`（可同时生成测试 FAT16 镜像 `id52-sd-apps.img`），零 Flash/NOR 占用，运行时复用 `0x6C000..0x73FFF` 的 32 KiB SRAM Arena，并通过 `HostApiTable`（136 B，34 项）调用宿主 UI、协同 Tick、受管 FS、EEPROM 与 SPI Flash 接口。
+
+| 应用文件 | 构建源码 | 所需能力 (`required_caps`) | 核心逻辑与交互 |
+| :--- | :--- | :--- | :--- |
+| `HELLO.APP` | `tools/apps/sd_loader/demo_app.py` | `CAP_CORE_UI` | ABI v1 参考示例：在 SRAM Arena 中运行并回调 `fill_strip`/`blit_strip`/`draw_text`，实现 `[UP/DN]` 计步、`[ENT]` 归零、`[L/R]` 切色、`[VFO]` 退出，并验证 `.bss` 清零与 `on_exit` 退出原因记录 |
+| `SD_FILES.APP` | `tools/apps/sd_files/` | `CAP_CORE_UI \| CAP_FS_READ \| CAP_FS_WRITE` | SD 卡文件管理器（v2.0.0）：支持目录浏览（最多 128 项、16 层返回栈）、HEX/TEXT 双模式文件查看（`[MENU]` 切换，`[UP/DN]`/`[L/R]` 翻页/跳转）、以及带二次确认的文件/空目录删除 |
+| `SD_DUMP.APP` | `tools/apps/storage_dump/` | 全部 6 项（`CORE_UI`/`TICK`/`FS_READ`/`FS_WRITE`/`EEPROM`/`SPI_FLASH`） | 全存储空间转储工具（v1.3.2）：转储至 `C:\ID-52\Dump\`；默认 **NVM 模式** 10 个文件（~36.82 MiB：`DIAG.BIN`、`OPT_MEM.BIN`、`FCU_FW.BIN`、`DATAFLSH.BIN`、`EEPROM.BIN`、`CODE_LO/HI.BIN`、`NOR_P0/P1.BIN`、`SPI_NOR.BIN`），`[UP/DN]` 可切 **NVM+RAM 模式** 13 个文件（增加 `RX_RAM.BIN`、`ECCRAM.BIN`、`EXT_SRAM.BIN`，~39.35 MiB）；界面显示 SPCC 状态与可显隐 OSIS ID（`[MENU]`），遇 SPI 总线超时或 Data Flash 校验错误非致命跳过并写 `.ERR` 日志 |
 
 ---
 

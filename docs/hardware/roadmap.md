@@ -1,6 +1,6 @@
 # 硬件抽象缺口分析与实施路线图
 
-本文档记录 Icom ID-52 / ID-52 PLUS / ID-50 模拟器尚未实现或仅部分实现的硬件抽象组件、缺失功能、实现效果与分阶段实施计划。实际装配以 [machine.py](../../emu/runtime/machine.py) 和 [models.py](../../emu/runtime/models.py) 为准，MMIO 审计方法见 [外设覆盖清单](peripheral-audit.md)。
+本文档记录 Icom ID-52 / ID-52 PLUS / ID-50 模拟器尚未实现或仅部分实现的硬件抽象组件、缺失功能、实现效果与分阶段实施计划。实际装配以 [machine.py](../../emu/runtime/machine.py) 和 [models.py](../../emu/runtime/models.py) 为准，设备拓扑与外设覆盖清单见 [模拟器架构](../architecture.md)。
 
 ## 一、待实现组件总览
 
@@ -8,10 +8,10 @@
 
 | 优先级 | 硬件组件 / 链路 | 物理位置与接口 | 缺失的功能 | 实现后的效果 |
 | --- | --- | --- | --- | --- |
-| P1 | **USB 控制器与切换开关** | 片上 `USBa`（`0x000D0400`，V94）+ `IC23 TS3USB30ERSWR` + `VBUS` 检测 | USB CI-V 联机控制、CS-52/CS-50 写频直连、USB 大容量存储（SD 读卡器模式）、终端/接入点模式、USB-C 供电/充电检测 | 宿主机可通过虚拟串口/桥接直接发送标准 CI-V 命令（对接 Hamlib/wfview），或进入 SD 读卡器模式与 USB 菜单验证 |
-| P2 | **音频 Codec 控制与麦克风输入链** | `IC25 TLV320AIC3105`（`P80/P82` 控制接口）+ `SSI RX` / `DMAC5` 采集链 | QSO 录音、Voice TX 录制与机内回放验证 | 从宿主机麦克风或音频文件注入 8 kHz PCM，跑通机内录音、Voice TX 与 Codec 硬件音量联动 |
+| P1 | **USB 控制器与切换开关** | 片上 `USBa`（`0x000D0400`，V94）+ `IC23 TS3USB30ERSWR` + `VBUS` 检测 | 核心寄存器/FIFO/控制与批量传输已实现（`usb.py`）；尚缺外部 VBUS 触发与固件内 USB 菜单（CI-V / 大容量存储）端到端联调 | 宿主机可通过虚拟串口/桥接直接发送标准 CI-V 命令（对接 Hamlib/wfview），或进入 SD 读卡器模式与 USB 菜单验证 |
+| P2 | **音频 Codec 控制与麦克风输入链** | `IC25 TLV320AIC3105`（`P80/P82` 控制接口）+ `SSI RX` / `DMAC5` 采集链 | 双页 I²C、`DMAC5` 采集、Voice Recorder 与 Voice TX 录制/回放已验证（`codec.py`）；尚缺 QSO 录音验证 | 补齐 QSO 录音全流程闭环 |
 | P2 | **RF 基带解调、亚音与发射调制链** | `ADET/BDET` 解调音频、WFM 广播、`ADC0 ch2–5`（`AWXALT`/`BWXALT`/`ACTCIN`/`BCTCIN`）、`MOD_DATA/CLK/LRCLK` | 收信仅亮 S 表和 BUSY 灯而无解调音频、无 CTCSS/DTCS 亚音静噪与气象警报、PTT 无发射调制输出 | 实现可听收信（FM/AM/WFM 音频混入 `AudioSink`）、亚音静噪与扫描、以及可观测发射调制 |
-| P3 | **外接耳麦 / SP-MIC 附件接口** | 耳机/外接麦插孔检测、外接 `MIC_PTT`、音频路由切换 | 线控按键、分离的宿主机内外音频设备 | 验证外接附件插拔与音频通路切换、手咪 PTT 行为 |
+| P3 | **外接耳麦 / SP-MIC 附件接口** | 耳机/外接麦插孔检测、外接 `MIC_PTT`、音频路由切换 | 插拔检测、外接 `MIC_PTT` 与路由遥测已实现（`accessory.py`）；尚缺线控按键与分离的宿主机内外音频设备 | 完善外接附件独立音频路由与线控行为 |
 | P3 | **主板 I/O 扩展器、独立 D/A 与传感器** | `J5↔J303` 的 `IOSTB`/`DASTB`、功放偏置/静噪 DAC、`TTEMP`、充电控制 `PCON1/PCON2` | 频段滤波器与发射功率档位不可观测、动态温度保护与充放电硬件状态机缺失 | 实时观测发射功率档位与滤波器切换，支持高温保护与 ID-52 关机充电全流程验证 |
 
 ### 2. 已有模型的能力边界
@@ -49,7 +49,8 @@
   - [x] `TLV320AIC3105` 控制寄存器（`PORT8.0/PORT8.2` I2C 双页模型、`emu/hardware/board/codec.py`）与 `DMAC5`/`SSI RX` 麦克风输入注入（`0x0007F000` 4 KiB 环缓冲 + 硬件 DAC/ADC 增益静音联动 + 监控/快照/隔离采集验证）
   - [x] 外接耳麦/手咪插拔检测与音频路由切换（`emu/hardware/board/accessory.py` `SpMicJack`：`J301/J302` 插拔与机身扬声器自动静音、ID-52 Sub-CPU `payload[51].bit1` / ID-50 `PORTB.4` 外接 `MIC_PTT`、`IC37/IC38` `INTMIC`/`MICSW`/`BTMICSW` 实时路由遥测）
   - [x] Voice Recorder 通过 PTT 启停，验证固件主动采集、REC Level 和 SD 卡 WAV。
-  - [ ] 验证 Voice TX、QSO 录音及机内文件回放。
+  - [x] 验证 Voice TX 保存、以及普通录音与 Voice TX 的机内回放。
+  - [ ] 验证 QSO 录音。
 - [ ] **阶段 5：主板扩展 I/O、传感器与片上细部补完**
   - [ ] 主板 `IOSTB/DASTB`、功放功率/温度/充电状态机与 `SCI0`/`GROUPBL0`/`MPC`/SDHI 热插拔等补完
 
