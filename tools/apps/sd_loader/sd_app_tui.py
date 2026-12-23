@@ -22,7 +22,7 @@ from emu.core.memory import MemoryBus
 from tools._id52.rxdis import RxDisassembler
 from tools.analysis import sd_image
 from tools.analysis.paths import SD_APPS
-from tools.apps import bundle_tui, sd_files, storage_dump
+from tools.apps import bundle_tui, nes, sd_files, storage_dump
 from tools.apps.sd_loader import demo_app
 from tools.apps.sd_loader import format as app_fmt
 
@@ -123,6 +123,15 @@ def get_sd_app_registry() -> dict[str, SdAppSpec]:
             status="ready" if hasattr(storage_dump, "build_sd_dump_app_with_info") else "migrating",
             builder=getattr(storage_dump, "build_sd_dump_app_with_info", None),
             source_module="tools/apps/storage_dump",
+        ),
+        SdAppSpec(
+            slug="nes",
+            filename="NES.APP",
+            title=nes.APP_TITLE,
+            summary="NES 模拟器（NROM，同目录 GAME.NES）",
+            status="ready",
+            builder=nes.build_nes_app,
+            source_module="tools/apps/nes",
         ),
     ]
     return {s.slug: s for s in specs}

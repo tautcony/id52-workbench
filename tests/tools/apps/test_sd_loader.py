@@ -201,6 +201,7 @@ class SdLoaderHarness:
         mkdir_va = hub.BASE + p.fn_fs_mkdir_submit
         rmdir_va = hub.BASE + p.fn_fs_rmdir_submit
         unlink_va = hub.BASE + p.fn_fs_unlink_submit
+        media_info_va = hub.BASE + p.fn_fs_media_info_submit
         wait_va = hub.BASE + p.fn_fs_wait
         eeprom_va = hub.BASE + p.fn_eeprom_read
         spi_init_va = hub.BASE + p.fn_spi_init
@@ -326,6 +327,12 @@ class SdLoaderHarness:
         if pc in (mkdir_va, rmdir_va, unlink_va):
             self._next_rc = 0
             cpu.r[1] = 8
+            self._ret(cpu)
+            return True
+        if pc == media_info_va:
+            self.mem.write_u32(cpu.r[3], 0)
+            self._next_rc = 0
+            cpu.r[1] = 9
             self._ret(cpu)
             return True
         if pc == wait_va:
@@ -530,10 +537,16 @@ class SdLoaderTests(unittest.TestCase):
             "API_FN_SPI_READ": 0x7C,
             "API_FN_SPI_PIN_A": 0x80,
             "API_FN_SPI_PIN_B": 0x84,
+            "API_FN_FS_MEDIA_INFO": 0x88,
+            "API_FN_FS_STAT": 0x8C,
+            "API_FN_FS_RENAME": 0x90,
+            "API_FN_FS_SETATTR": 0x94,
+            "API_FN_FS_SYNC": 0x98,
+            "API_UTC_OFFSET_ADDR": 0x9C,
         }
         self.assertEqual(abi_spec.HOST_API_OFFSETS, expected_api)
-        self.assertEqual(abi_spec.HOST_API_COUNT, 34)
-        self.assertEqual(abi_spec.HOST_API_SIZE, 0x88)
+        self.assertEqual(abi_spec.HOST_API_COUNT, 40)
+        self.assertEqual(abi_spec.HOST_API_SIZE, 0xA0)
 
     def test_fw_resolve_fs_read_and_lseek_all_versions(self):
         for version in (122, 123, 125, 126, 127):
@@ -678,8 +691,9 @@ class SdLoaderTests(unittest.TestCase):
                     self.assertEqual(api[app_fmt.API_THEME_ADDR // 4], ctx.profile.theme_ram)
                     self.assertEqual(api[app_fmt.API_LCD_BUF_ADDR // 4], sd_loader.LCD_BUF)
                     self.assertEqual(api[app_fmt.API_SD_STATE_ADDR // 4], ctx.profile.ram_sd_state)
-                    for slot_idx in range(app_fmt.API_FN_LCD_BLIT // 4, app_fmt.HOST_API_COUNT):
+                    for slot_idx in range(app_fmt.API_FN_LCD_BLIT // 4, app_fmt.API_UTC_OFFSET_ADDR // 4):
                         self.assertGreaterEqual(api[slot_idx], hub.BASE)
+                    self.assertEqual(api[app_fmt.API_UTC_OFFSET_ADDR // 4], ctx.profile.ram_utc_offset)
 
                     desc = next(d for d in ctx.descriptors if d.slug == "sd_loader")
                     self.assertGreater(desc.nor_res_size, 0)
@@ -1180,7 +1194,7 @@ class SdLoaderTests(unittest.TestCase):
         h.files["C:\\ID-52\\Apps\\SD_DUMP.APP"] = dump_bytes
         h.dirents = [(1, "SD_DUMP.APP", len(dump_bytes))]
         _write_cstr(h.mem, sd_loader.PATH_BUF, "C:\\ID-52\\Apps\\SD_DUMP.APP")
-        h.call("load_app_pc")
+        h.call("load_app_pc", max_steps=1_000_000)
         self.assertEqual(h.mem.read_u8(h.ram_base + sd_loader.OFF_S_STATE), sd_loader.ST_RUNNING)
 
         # Press [ENT] -> ST_MKDIR; Frame 1 -> ST_OPEN; jump to SPI_NOR target; Frame 2 -> ST_COPY; Frame 3 -> LED+chunk
@@ -1328,8 +1342,8 @@ class SdLoaderTests(unittest.TestCase):
         h_ver.drawn.clear()
         h_ver.call("render_pc")
         self.assertIn("v1.0.0", h_ver.drawn[2][0])
-        self.assertIn("v2.0.0", h_ver.drawn[3][0])
-        self.assertIn("v1.3.2", h_ver.drawn[4][0])
+        self.assertIn(app_fmt.format_app_ver(sd_files.APP_VER), h_ver.drawn[3][0])
+        self.assertIn(app_fmt.format_app_ver(storage_dump.APP_VER), h_ver.drawn[4][0])
         self.assertIn("---", h_ver.drawn[5][0])
 
         # 3. Try launching BADCRC.APP -> ST_ERR (ERR_BAD_CRC), then [VFO] returns to ST_LOAD_DIR

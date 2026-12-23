@@ -208,9 +208,14 @@ class FirmwareProfile:
     fn_fs_opendir_submit: int
     fn_fs_closedir_submit: int
     fn_fs_readdir_submit: int
+    fn_fs_rename_submit: int
     fn_fs_unlink_submit: int
+    fn_fs_stat_submit: int
+    fn_fs_setattr_submit: int
     fn_fs_media_info_submit: int
+    fn_fs_sync_submit: int
     ram_sd_state: int
+    ram_utc_offset: int
     fn_eeprom_read: int
     fn_spi_init: int
     fn_spi_reset: int
@@ -835,10 +840,31 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=fn_fs_mkdir_submit,
         hi=fs_hi,
     )
+    fn_fs_rename_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 0a a0 0b a0 81",
+        name="fn_fs_rename_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
     fn_fs_unlink_submit = find_unique(
         rx,
         "71 00 cc 66 03 f8 06 0c a0 0b a0 81",
         name="fn_fs_unlink_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_stat_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 0d a0 0b a0 81",
+        name="fn_fs_stat_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    fn_fs_setattr_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 0e a0 0b a0 81",
+        name="fn_fs_setattr_submit",
         lo=fn_fs_mkdir_submit,
         hi=fs_hi,
     )
@@ -863,6 +889,14 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         lo=fn_fs_mkdir_submit,
         hi=fs_hi,
     )
+    fn_fs_sync_submit = find_unique(
+        rx,
+        "71 00 cc 66 03 f8 06 1a a0 0b a0 81",
+        name="fn_fs_sync_submit",
+        lo=fn_fs_mkdir_submit,
+        hi=fs_hi,
+    )
+    ram_utc_offset = settings_base + 0x1B73
     sd_state_pc = find_unique(
         rx,
         "fb e2 ?? ?? 04 00 58 ee 60 3e 5b ee 61 1e 25 05 38 f0 00",
@@ -1028,9 +1062,14 @@ def resolve_profile(comp1: bytes | bytearray) -> FirmwareProfile:
         fn_fs_opendir_submit=fn_fs_opendir_submit,
         fn_fs_closedir_submit=fn_fs_closedir_submit,
         fn_fs_readdir_submit=fn_fs_readdir_submit,
+        fn_fs_rename_submit=fn_fs_rename_submit,
         fn_fs_unlink_submit=fn_fs_unlink_submit,
+        fn_fs_stat_submit=fn_fs_stat_submit,
+        fn_fs_setattr_submit=fn_fs_setattr_submit,
         fn_fs_media_info_submit=fn_fs_media_info_submit,
+        fn_fs_sync_submit=fn_fs_sync_submit,
         ram_sd_state=ram_sd_state,
+        ram_utc_offset=ram_utc_offset,
         fn_eeprom_read=fn_eeprom_read,
         fn_spi_init=fn_spi_init,
         fn_spi_reset=fn_spi_reset,

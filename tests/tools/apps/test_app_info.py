@@ -178,18 +178,18 @@ class AppInfoTests(unittest.TestCase):
                 0x1E,
                 0,
                 [
-                    ("SPCC: 1E  RD WR SE ID", 0xD4, storage_dump.COL_YELLOW, storage_dump.COL_BG),
-                    ("OSIS: ** ** ** ** ** ** ** **", 0xE8, storage_dump.COL_MUTED, storage_dump.COL_BG),
-                    ("      [MENU] SHOW/HIDE OSIS", 0xFC, storage_dump.COL_MUTED, storage_dump.COL_BG),
+                    ("SPCC: 1E  RD WR SE ID", storage_dump.SPCC_Y, storage_dump.COL_YELLOW, storage_dump.COL_BG),
+                    ("OSIS: ** ** ** ** ** ** ** **", storage_dump.OSIS_Y1, storage_dump.COL_MUTED, storage_dump.COL_BG),
+                    ("      ** ** ** ** ** ** ** **", storage_dump.OSIS_Y2, storage_dump.COL_MUTED, storage_dump.COL_BG),
                 ],
             ),
             (
                 0xFF,
                 1,
                 [
-                    ("SPCC: FF  UNLOCKED", 0xD4, storage_dump.COL_GREEN, storage_dump.COL_BG),
-                    ("OSIS: 01 23 45 67 89 AB CD EF", 0xE8, storage_dump.COL_CYAN, storage_dump.COL_BG),
-                    ("      FE DC BA 98 FF FF FF FF", 0xFC, storage_dump.COL_CYAN, storage_dump.COL_BG),
+                    ("SPCC: FF  UNLOCKED", storage_dump.SPCC_Y, storage_dump.COL_GREEN, storage_dump.COL_BG),
+                    ("OSIS: 01 23 45 67 89 AB CD EF", storage_dump.OSIS_Y1, storage_dump.COL_CYAN, storage_dump.COL_BG),
+                    ("      FE DC BA 98 FF FF FF FF", storage_dump.OSIS_Y2, storage_dump.COL_CYAN, storage_dump.COL_BG),
                 ],
             ),
         ):
@@ -447,17 +447,19 @@ class AppInfoTests(unittest.TestCase):
                     else:
                         cpu.step()
                 self.assertEqual(cpu.pc, 0xFFE00004)
-                self.assertIn((expected_title, 0x6C, expected_col), drawn)
+                self.assertIn((expected_title, storage_dump.STATUS_TITLE_Y, expected_col), drawn)
                 self.assertFalse(any(row[0].startswith("WARN:") for row in drawn))
                 skipped = [row for row in drawn if row[0].startswith("SKIPPED:")]
                 self.assertEqual(
                     skipped,
-                    [(expected_skip, 0x9E, storage_dump.COL_YELLOW)] if expected_skip else [],
+                    [(expected_skip, storage_dump.STATUS_SUB_Y, storage_dump.COL_YELLOW)] if expected_skip else [],
                 )
 
     def test_sd_dump_mode_manifests(self):
         targets = storage_dump.DUMP_TARGETS
         self.assertEqual(storage_dump.NVM_TARGET_COUNT, 10)
+        self.assertEqual(storage_dump.MASK_NVM, 0x03FF)
+        self.assertEqual(storage_dump.MASK_ALL, 0x1FFF)
         self.assertEqual([t.filename for t in targets], [
             "DIAG.BIN", "OPT_MEM.BIN", "FCU_FW.BIN", "DATAFLSH.BIN", "EEPROM.BIN",
             "CODE_LO.BIN", "CODE_HI.BIN", "NOR_P0.BIN", "NOR_P1.BIN", "SPI_NOR.BIN",
@@ -471,10 +473,11 @@ class AppInfoTests(unittest.TestCase):
         self.assertEqual(sum(t.size for t in targets), storage_dump.TOTAL_DUMP_BYTES)
         self.assertEqual(storage_dump.TOTAL_DUMP_BYTES - storage_dump.TOTAL_NVM_BYTES, 0x288000)
         blob, symbols = storage_dump._build_rodata(0x100000)
-        for key, expected in (("mode_nvm", f"MODE: NVM (10 FILES, {storage_dump.TOTAL_NVM_BYTES // 1024} KB)"),
-                              ("mode_all", f"MODE: NVM+RAM (13 FILES, {storage_dump.TOTAL_DUMP_BYTES // 1024} KB)")):
-            offset = symbols[key] - 0x100000
-            self.assertEqual(blob[offset:blob.index(0, offset)].decode("ascii"), expected)
+        for idx, t in enumerate(targets):
+            offset = symbols[f"row_{idx}"] - 0x100000
+            row_txt = blob[offset:blob.index(0, offset)].decode("ascii")
+            self.assertIn(t.filename, row_txt)
+            self.assertLessEqual(len(row_txt), 44)
 
     def test_plugin_languages_with_and_without_chinese(self):
         def read(slot):

@@ -87,8 +87,11 @@ class SdFilesHarness:
 
         # Mock filesystem state
         self.sd_mounted = 4
+        self.utc_offset_q = 0  # signed 15-min units (+32 = UTC+8)
         self.opendir_rc = 0
-        self.dirents: list[tuple[int, str, int]] = []  # (type, name, size)
+        self.dirents: list[tuple] = []  # (type, name, size[, mtime])
+        self.media_info: tuple[str, int, int, int] | None = None  # (fs_type, clst_size, total_clst, free_clst)
+        self.media_info_rc = 0
         self.files: dict[str, bytes] = {}
         self.unlink_rc = 0
         self.rmdir_rc = 0
@@ -111,6 +114,7 @@ class SdFilesHarness:
         max_steps: int = 250_000,
     ) -> RxCpu:
         self.mem.write_u8(self.p.ram_sd_state, self.sd_mounted)
+        self.mem.write_u8(self.p.ram_utc_offset, self.utc_offset_q & 0xFF)
         cpu = RxCpu(self.mem)
         ret_addr = 0xFFE00004
         cpu.r[0] = 0x7F000
@@ -134,6 +138,7 @@ class SdFilesHarness:
         close_va = hub.BASE + p.fn_fs_close
         unlink_va = hub.BASE + p.fn_fs_unlink_submit
         rmdir_va = hub.BASE + p.fn_fs_rmdir_submit
+        media_info_va = hub.BASE + p.fn_fs_media_info_submit
         wait_va = hub.BASE + p.fn_fs_wait
 
         for _ in range(max_steps):
@@ -159,7 +164,9 @@ class SdFilesHarness:
                 dirent_ptr = cpu.r[2]
                 in_off = self.mem.read_u32(dirent_ptr + 0x2C)
                 if in_off < len(self.dirents):
-                    dtype, name, size = self.dirents[in_off]
+                    ent = self.dirents[in_off]
+                    dtype, name, size = ent[0], ent[1], ent[2]
+                    mtime = ent[3] if len(ent) > 3 else 0
                     name_ptr = self.mem.read_u32(dirent_ptr + 0x08)
                     raw = name.encode("ascii")
                     for i, b in enumerate(raw):
@@ -167,6 +174,7 @@ class SdFilesHarness:
                     self.mem.write_u16(dirent_ptr + 0x0C, len(raw))
                     self.mem.write_u8(dirent_ptr + 0x0E, dtype)
                     self.mem.write_u32(dirent_ptr + 0x14, size)
+                    self.mem.write_u32(dirent_ptr + 0x1C, mtime)
                     self.mem.write_u32(dirent_ptr + 0x30, in_off + 1)
                     self._next_rc = 0
                 else:
@@ -234,6 +242,22 @@ class SdFilesHarness:
                 cpu.r[1] = 8
                 self._ret(cpu)
                 continue
+            if pc == media_info_va:
+                buf_ptr, cnt_ptr = cpu.r[2], cpu.r[3]
+                self.fs_calls.append(("media_info", (cpu.r[1], buf_ptr, cnt_ptr)))
+                if self.media_info is not None and self.media_info_rc == 0:
+                    fs_type, clst_size, total_clst, free_clst = self.media_info
+                    _write_cstr(self.mem, buf_ptr + sd_files.MI_OFF_FS_TYPE, fs_type)
+                    self.mem.write_u32(buf_ptr + sd_files.MI_OFF_CLST_SIZE, clst_size)
+                    self.mem.write_u32(buf_ptr + sd_files.MI_OFF_TOTAL_CLST, total_clst)
+                    self.mem.write_u32(buf_ptr + sd_files.MI_OFF_FREE_CLST, free_clst)
+                    self.mem.write_u32(cnt_ptr, 1)
+                else:
+                    self.mem.write_u32(cnt_ptr, 0)
+                self._next_rc = self.media_info_rc
+                cpu.r[1] = 9
+                self._ret(cpu)
+                continue
             if pc == wait_va:
                 cpu.r[1] = self._next_rc
                 self._ret(cpu)
@@ -293,13 +317,13 @@ class SdFilesTests(unittest.TestCase):
         # build_selected_path from root "C:\"
         _write_cstr(h.mem, h.cur_path, "C:\\")
         h.mem.write_u16(h.bss_base + sd_files.OFF_S_SEL, 0)
-        _write_cstr(h.mem, h.entry_table + 8, "ID-52")
+        _write_cstr(h.mem, h.entry_table + sd_files.ENTRY_NAME_OFF, "ID-52")
         h.call("build_path_pc")
         self.assertEqual(_read_cstr(h.mem, h.tmp_path), "C:\\ID-52")
 
         # build_selected_path from subdir "C:\ID-52"
         _write_cstr(h.mem, h.cur_path, "C:\\ID-52")
-        _write_cstr(h.mem, h.entry_table + 8, "Dump")
+        _write_cstr(h.mem, h.entry_table + sd_files.ENTRY_NAME_OFF, "Dump")
         h.call("build_path_pc")
         self.assertEqual(_read_cstr(h.mem, h.tmp_path), "C:\\ID-52\\Dump")
 
@@ -341,7 +365,7 @@ class SdFilesTests(unittest.TestCase):
             base = h.entry_table + i * sd_files.ENTRY_STRIDE
             entries.append((
                 h.mem.read_u8(base),
-                _read_cstr(h.mem, base + 8),
+                _read_cstr(h.mem, base + sd_files.ENTRY_NAME_OFF),
                 h.mem.read_u32(base + 4),
             ))
         # First 2 entries must be directories, next 2 regular files with LFN preserved
@@ -365,11 +389,12 @@ class SdFilesTests(unittest.TestCase):
         h.files["C:\\NOTES.TXT"] = sample
         # Populate ENTRY[0] for header filename display
         h.mem.write_u16(h.bss_base + sd_files.OFF_S_SEL, 0)
-        _write_cstr(h.mem, h.entry_table + 8, "NOTES.TXT")
+        _write_cstr(h.mem, h.entry_table + sd_files.ENTRY_NAME_OFF, "NOTES.TXT")
         h.mem.write_u32(h.bss_base + sd_files.OFF_S_VSIZE, len(sample))
+        h.mem.write_u32(h.bss_base + sd_files.OFF_S_VMTIME, 1766231520)  # 2025-12-20 11:52 UTC
         h.mem.write_u32(h.bss_base + sd_files.OFF_S_VOFF, 0)
 
-        # 1. HEX mode
+        # 1. HEX mode (14 rows x 10 bytes/row, 24-bit offset)
         h.mem.write_u8(h.bss_base + sd_files.OFF_S_VMODE, sd_files.VMODE_HEX)
         h.call("load_view_pc")
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_VIEW)
@@ -378,9 +403,9 @@ class SdFilesTests(unittest.TestCase):
         h.on_render()
         lines = [txt for txt, _, _, _ in h.drawn]
         self.assertEqual(lines[0], "[HEX] NOTES.TXT")
-        self.assertEqual(lines[1], f"OFF 00000000  SIZE {len(sample)} B")
-        self.assertEqual(lines[2], "0000: 48 65 6C 6C 6F 20 49 44 Hello ID")
-        self.assertEqual(lines[3], "0008: 2D 35 32 21 0D 0A 4C 69 -52!..Li")
+        self.assertEqual(lines[1], f"OFF 00000000 / {len(sample)}B  25-12-20 11:52")
+        self.assertEqual(lines[2], "000000: 48 65 6C 6C 6F 20 49 44 2D 35 Hello ID-5")
+        self.assertEqual(lines[3], "00000A: 32 21 0D 0A 4C 69 6E 65 20 32 2!..Line 2")
 
         # 2. TEXT mode
         h.mem.write_u8(h.bss_base + sd_files.OFF_S_VMODE, sd_files.VMODE_TXT)
@@ -401,14 +426,14 @@ class SdFilesTests(unittest.TestCase):
 
         # Delete regular file -> unlink
         h.mem.write_u8(h.entry_table, 0)
-        _write_cstr(h.mem, h.entry_table + 8, "OLD.BIN")
+        _write_cstr(h.mem, h.entry_table + sd_files.ENTRY_NAME_OFF, "OLD.BIN")
         h.call("del_pc")
         self.assertEqual(h.fs_calls[-1], ("unlink", ("C:\\ID-52\\OLD.BIN",)))
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_DIR)
 
         # Delete directory -> rmdir (error case; must pass non-NULL zeroed 64-byte attr buf in R2)
         h.mem.write_u8(h.entry_table, 1)
-        _write_cstr(h.mem, h.entry_table + 8, "NONEMPTY")
+        _write_cstr(h.mem, h.entry_table + sd_files.ENTRY_NAME_OFF, "NONEMPTY")
         # Pre-fill FS_ATTR_BUF with non-zero bytes to prove do_delete zeroes it
         attr_buf = h.bss_base + sd_files.OFF_FS_ATTR_BUF
         for i in range(64):
@@ -438,19 +463,28 @@ class SdFilesTests(unittest.TestCase):
     def test_render_browser_del_confirm_and_error(self):
         h = SdFilesHarness()
         _write_cstr(h.mem, h.cur_path, "C:\\ID-52")
+        h.utc_offset_q = 32  # UTC+8
+        h.media_info = ("fat32", 32768, 976562, 488281)  # ~14.9G / 29.8G
         h.dirents = [
-            (2, "Dump", 0),
-            (1, "README.TXT", 512),
+            (2, "Dump", 0, 1766231520),       # 2025-12-20 19:52 UTC+8
+            (1, "README.TXT", 512, 0),
         ]
         h.call("load_dir_pc")
 
-        # ST_BROWSE render
+        # ST_BROWSE render (50 chars/line with mtime & SD status sub-header)
         h.drawn.clear()
         h.on_render()
         self.assertEqual(h.drawn[0][0], "SD: C:\\ID-52")
-        self.assertEqual(h.drawn[1][0], "2 ITEMS   SEL 1/2")
-        self.assertEqual(h.drawn[2], ("> Dump                                       <DIR>", 36, sd_files.COL_YELLOW, sd_files.COL_SEL_BG))
-        self.assertEqual(h.drawn[3], ("  README.TXT                                 512 B", 55, sd_files.COL_WHITE, sd_files.COL_BG))
+        self.assertTrue(h.drawn[1][0].startswith("FAT32 "))
+        self.assertIn("2 ITM 1/2", h.drawn[1][0])
+        self.assertEqual(
+            h.drawn[2],
+            ("> Dump                     25-12-20 19:52    <DIR>", 34, sd_files.COL_YELLOW, sd_files.COL_SEL_BG),
+        )
+        self.assertEqual(
+            h.drawn[3],
+            ("  README.TXT               --/--/-- --:--    512 B", 50, sd_files.COL_WHITE, sd_files.COL_BG),
+        )
 
         # ST_DEL_CONFIRM render on selected dir
         h.mem.write_u8(h.bss_base + sd_files.OFF_S_STATE, sd_files.ST_DEL_CONFIRM)
@@ -498,10 +532,10 @@ class SdFilesTests(unittest.TestCase):
         h.on_render()
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_VIEW)
 
-        # 4. [DOWN] in HEX mode advances offset by 88 bytes
+        # 4. [DOWN] in HEX mode advances offset by 140 bytes (14 rows x 10 B/row)
         self.assertEqual(h.on_key(row1=1 << 0), 1)
         self.assertEqual(h.mem.read_u8(h.bss_base + sd_files.OFF_S_STATE), sd_files.ST_LOAD_VIEW)
-        self.assertEqual(h.mem.read_u32(h.bss_base + sd_files.OFF_S_VOFF), 88)
+        self.assertEqual(h.mem.read_u32(h.bss_base + sd_files.OFF_S_VOFF), sd_files.VIEW_PAGE_HEX)
         h.on_render()
 
         # 5. [MENU] toggles HEX -> TEXT mode
@@ -533,54 +567,54 @@ class SdFilesTests(unittest.TestCase):
 
     def test_dir_back_restores_cursor_and_scroll(self):
         h = SdFilesHarness()
-        root_entries = [(2, f"DIR{i:02d}", 0) for i in range(16)]
+        root_entries = [(2, f"DIR{i:02d}", 0) for i in range(20)]
         sub_entries = [(2, f"SUB{i}", 0) for i in range(5)]
         leaf_entries = [(1, "LEAF.TXT", 12)]
 
-        # 1. Enter root C:\ with 16 directories, scroll to DIR13 (sel=13, top=3)
+        # 1. Enter root C:\ with 20 directories, scroll to DIR16 (sel=16, top=3 with 14 visible rows)
         h.dirents = root_entries
         h.on_enter()
         h.on_render()
-        for _ in range(13):
+        for _ in range(16):
             self.assertEqual(h.on_key(row1=1 << 0), 1)
-        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 13)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 16)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 3)
 
-        # 2. Enter C:\DIR13 via [ENT]; cursor resets to (0, 0) and depth becomes 1
+        # 2. Enter C:\DIR16 via [ENT]; cursor resets to (0, 0) and depth becomes 1
         h.dirents = sub_entries
         self.assertEqual(h.on_key(row1=1 << 1), 1)
-        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR16")
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 1)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 0)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 0)
         h.on_render()
 
-        # 3. Move to SUB2 (sel=2, top=0) and enter C:\DIR13\SUB2 via [RIGHT]
+        # 3. Move to SUB2 (sel=2, top=0) and enter C:\DIR16\SUB2 via [RIGHT]
         for _ in range(2):
             self.assertEqual(h.on_key(row1=1 << 0), 1)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 2)
         h.dirents = leaf_entries
         self.assertEqual(h.on_key(row2=1 << 1), 1)
-        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13\\SUB2")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR16\\SUB2")
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 2)
         h.on_render()
 
-        # 4. [LEFT] returns to C:\DIR13 and restores (sel=2, top=0)
+        # 4. [LEFT] returns to C:\DIR16 and restores (sel=2, top=0)
         h.dirents = sub_entries
         self.assertEqual(h.on_key(row0=1 << 1), 1)
-        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR13")
+        self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\DIR16")
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 1)
         h.on_render()
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 2)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 0)
 
-        # 5. [LEFT] returns to C:\ and restores scrolled (sel=13, top=3)
+        # 5. [LEFT] returns to C:\ and restores scrolled (sel=16, top=3)
         h.dirents = root_entries
         self.assertEqual(h.on_key(row0=1 << 1), 1)
         self.assertEqual(_read_cstr(h.mem, h.cur_path), "C:\\")
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_DEPTH), 0)
         h.on_render()
-        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 13)
+        self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_SEL), 16)
         self.assertEqual(h.mem.read_u16(h.bss_base + sd_files.OFF_S_TOP), 3)
 
 

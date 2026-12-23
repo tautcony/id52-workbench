@@ -12,6 +12,7 @@ App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（�
 | :--- | :--- | :--- | :--- |
 | `0x0006C000..0x00073FFF` | 32 KiB (`0x8000`) | **App Execution Arena**（`APP_LOAD_BASE`） | 运行态由 `.APP` 独占，依次存放 `[code(swapped) \| rodata(raw) \| .bss(zeroed)]` |
 | `0x00064000..0x00064A7F` | 2,688 B | `ENTRY_TABLE`（32 × 84 B） | 浏览态由 Loader 存放目录项，与应用 Arena 物理隔离 |
+| `0x00064A80..0x00068FFF` | 17,792 B | 前台共享草稿区中目录表与 LCD 之间的空隙 | 当前加载器布局下供 [NES](evidence/nes.md) 从进入到退出独占。未清零，不属于冻结 ABI 的通用保证，调整缓冲布局时需同步检查 |
 | `0x00069000..0x0006B7FF` | 10 KiB (`320×16×2`) | `LCD_BUF`（RGB565 条带缓冲） | **仅允许在 `on_render` 执行期间按条带借用**（供 `fill_strip`/`blit_strip` 或进度条等自绘条带使用）；不得假定跨帧保留内容，且禁止在 `on_render` 之外或越界写入 |
 | `0x0006B8C0..0x0006BCBF` | 1 KiB | `HDR_BUF` / `PATH_BUF` / `LINE_BUF` / GRP_FS 缓冲 | Loader 内部使用，应用严禁读写 |
 | Zone 2 RAM（动态分配） | 128 B | Loader 状态机与托管句柄表（`SL_STATE_SIZE`） | 保存状态、错误码、4 个文件槽、2 个目录槽、`S_INFLIGHT` 计数与 4 个应用入口地址 |

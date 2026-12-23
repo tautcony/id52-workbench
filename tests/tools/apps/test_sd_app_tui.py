@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tools.apps import app_hub as hub
-from tools.apps import bundle_tui
+from tools.apps import bundle_tui, sd_files, storage_dump
 from tools.apps.sd_loader import format as app_fmt
 from tools.apps.sd_loader import sd_app_tui
 
@@ -48,10 +48,11 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
 
     def test_sd_app_registry_and_table(self):
         reg = sd_app_tui.get_sd_app_registry()
-        self.assertEqual(list(reg), ["hello", "sd_files", "sd_dump"])
+        self.assertEqual(list(reg), ["hello", "sd_files", "sd_dump", "nes"])
         self.assertTrue(reg["hello"].ready)
         self.assertTrue(reg["sd_files"].ready)
         self.assertTrue(reg["sd_dump"].ready)
+        self.assertTrue(reg["nes"].ready)
 
         table = sd_app_tui.render_sd_apps_table(reg, color=False)
         self.assertIn("HELLO.APP", table)
@@ -85,9 +86,11 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
             self.assertEqual(hello_rep.title, "Hello RAM App")
             self.assertEqual(files_rep.title, "SD_FILES")
             self.assertEqual(dump_rep.title, "SD_DUMP")
+            expected_files_ver = app_fmt.format_app_ver(sd_files.APP_VER)
+            expected_dump_ver = app_fmt.format_app_ver(storage_dump.APP_VER)
             self.assertEqual(hello_rep.version_str, "v1.0.0")
-            self.assertEqual(files_rep.version_str, "v2.0.0")
-            self.assertEqual(dump_rep.version_str, "v1.3.2")
+            self.assertEqual(files_rep.version_str, expected_files_ver)
+            self.assertEqual(dump_rep.version_str, expected_dump_ver)
 
             # FAT16 image contains ID-52/APPS/{HELLO,SD_FILES,SD_DUMP}.APP
             raw_img = fat_img.read_bytes()
@@ -104,8 +107,8 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
             text = sd_app_tui.render_sd_app_report(reports, out_dir=out_dir, fat16_img=fat_img, color=False)
             self.assertIn("版本", text)
             self.assertIn("v1.0.0", text)
-            self.assertIn("v2.0.0", text)
-            self.assertIn("v1.3.2", text)
+            self.assertIn(expected_files_ver, text)
+            self.assertIn(expected_dump_ver, text)
             self.assertIn("HELLO.APP", text)
             self.assertIn("SD_FILES.APP", text)
             self.assertIn("SD_DUMP.APP", text)
@@ -149,7 +152,7 @@ class SdAppTuiAndBundleTests(unittest.TestCase):
                 choice = sd_app_tui.run_sd_app_tui(plain=True)
             self.assertIsNotNone(choice)
             assert choice is not None
-            self.assertEqual(choice.slugs, ["hello", "sd_files", "sd_dump"])
+            self.assertEqual(choice.slugs, ["hello", "sd_files", "sd_dump", "nes"])
             self.assertEqual(choice.out_dir, out_dir)
 
 

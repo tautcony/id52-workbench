@@ -1,7 +1,7 @@
 """ID-52E Storage Dump — dynamically loaded microSD ``.APP`` (ABI v1).
 
-Dumps all RX71M-accessible non-volatile storage regions (plus optional volatile RAM
-regions) to ``C:\\ID-52\\Dump\\`` on the microSD card. Built as a standalone
+Dumps selected RX71M-accessible non-volatile storage regions (plus optional volatile
+RAM regions) to ``C:\\ID-52\\Dump\\`` on the microSD card. Built as a standalone
 ``SD_DUMP.APP`` binary for ``sd_loader``, running inside the 32 KiB SRAM App
 Arena (``0x0006C000..0x00073FFF``) using ``HostApiTable`` (zero Flash code or
 component4 NOR footprint).
@@ -10,9 +10,18 @@ Deploy to microSD:
     ``C:\\ID-52\\Apps\\SD_DUMP.APP``
 
 Launch path on the radio:
-    SET -> Others -> Information -> App Hub -> SD App Loader -> SD_DUMP.APP -> [ENT]
+    Main MENU Page 2 -> SD Apps -> SD_DUMP.APP -> [ENT]
+    (or SET -> Others -> Information -> App Hub -> SD App Loader -> SD_DUMP.APP)
 
-Dumped files (default NVM mode: 10 files, ~36.82 MiB; optional NVM+RAM mode via [UP/DN]: 13 files, ~39.35 MiB):
+Controls (Selection Screen):
+    [UP/DOWN]  Move cursor through the 13 dump targets
+    [RIGHT]    Toggle check/uncheck on the highlighted target
+    [LEFT]     Cycle presets: NVM (10) -> ALL (13) -> NONE (0)
+    [ENT]      Start dumping selected targets (requires >= 1 selected)
+    [MENU]     Show / hide 16-byte RX71M OSIS ID
+    [VFO]      Exit to SD App Loader
+
+Dumped targets (default NVM preset: 10 files, ~36.82 MiB; ALL preset: 13 files, ~39.35 MiB):
     1. DIAG.BIN      (192 B)   SPCC + NOR P0/P1 Autoselect ID + SPI JEDEC ID + Data Flash Blank Check bitmap
     2. OPT_MEM.BIN   (64 B)    0x00120040..0x0012007F  RX71M Option-Setting Memory
     3. FCU_FW.BIN    (4 KiB)   0xFEFFF000..0xFEFFFFFF  RX71M FCU firmware (sets FCURAME=0xC403)
@@ -33,7 +42,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
-from struct import pack
+from struct import pack, pack_into
 
 from tools.analysis.paths import SD_APPS
 from tools.apps.rx_asm import (
@@ -51,9 +60,11 @@ from tools.apps.rx_asm import (
     R10,
     R11,
     R12,
+    R13,
     R14,
     RxAsm,
     disp,
+    idx,
     ind,
     postinc,
 )
@@ -87,7 +98,7 @@ from tools.apps.sd_loader.format import (
 )
 
 APP_TITLE = "SD_DUMP"
-APP_VER = 0x00010302  # v1.3.2
+APP_VER = 0x00010400  # v1.4.0
 
 # 8 KiB copy chunk buffer inside .bss (32 chunks/tick = 256 KiB per UI refresh)
 CHUNK_SIZE = 0x2000
@@ -125,6 +136,18 @@ NVM_TARGET_COUNT = 10       # 8 non-volatile files + DIAG.BIN + FCU_FW.BIN
 
 FLAG_SET_DFLCTL = 1 << 0
 
+# UI layout constants (320x280, 6x12 font = 50 chars/line, 16px strip height)
+VISIBLE_ROWS = 10
+LIST_Y0 = 36
+LIST_ROW_H = 16
+SPCC_Y = 204
+OSIS_Y1 = 222
+OSIS_Y2 = 240
+FOOTER_Y = 260
+STATUS_TITLE_Y = 68
+STATUS_BAR_Y = 92
+STATUS_SUB_Y = 116
+
 # State machine values
 ST_CONFIRM = 1
 ST_MKDIR = 2
@@ -141,9 +164,11 @@ ERR_ABORT = 3
 ERR_SPI_READ = 4
 ERR_EEPROM_READ = 5
 
-# Colors (RGB565)
+# Colors (RGB565) — aligned with SD_FILES.APP
 COL_BG = 0x1082       # dark slate
-COL_HDR_BG = 0x1928   # navy header
+COL_HDR_BG = 0x1928   # navy header / footer
+COL_SUB_BG = 0x2104   # dark charcoal sub-header
+COL_SEL_BG = 0x296B   # steel blue selection bar
 COL_WHITE = 0xFFFF
 COL_CYAN = 0x5EBF
 COL_GREEN = 0x07E0
@@ -159,7 +184,7 @@ OFF_S_FIDX = 0x0005
 OFF_S_ERR = 0x0006
 OFF_S_ABORT = 0x0007
 OFF_S_SPI = 0x0008
-OFF_S_RAM_ON = 0x0009
+OFF_S_CURSOR = 0x0009
 OFF_S_OSIS_SHOW = 0x000A
 OFF_S_FD_OPEN = 0x000B
 OFF_S_FD = 0x000C
@@ -171,12 +196,17 @@ OFF_S_OP_RC = 0x0020
 OFF_S_DIAG_SPI = 0x0024
 OFF_S_DIAG_DF = 0x0025
 OFF_S_SPI_ERR = 0x0026
+OFF_S_TOP = 0x0027
 OFF_S_DIAG_JEDEC = 0x0028
 OFF_S_DF_FSTATR = 0x002C
 OFF_S_DF_FASTAT = 0x0030
+OFF_S_SEL_CNT = 0x0031
 OFF_S_DF_FENTRYR = 0x0032
 OFF_S_DF_FPCKAR = 0x0034
 OFF_S_DF_BLK = 0x0036
+OFF_S_SEL_MASK = 0x0038
+OFF_S_DONE_CNT = 0x003A
+OFF_S_TOTAL_BYTES = 0x003C
 OFF_COPY_BUF = 0x0040
 BSS_SIZE = OFF_COPY_BUF + CHUNK_SIZE  # 0x2040 (8,256 B)
 
@@ -188,24 +218,28 @@ class DumpTarget:
     size: int
     mode: int
     flags: int = 0
+    desc: str = ""
 
 
 DUMP_TARGETS: tuple[DumpTarget, ...] = (
-    DumpTarget("DIAG.BIN", 0x00000000, DIAG_SIZE, MODE_DIAG),
-    DumpTarget("OPT_MEM.BIN", 0x00120040, 0x00000040, MODE_MEM),
-    DumpTarget("FCU_FW.BIN", FCU_FW_SRC, 0x00001000, MODE_FCU),
-    DumpTarget("DATAFLSH.BIN", 0x00100000, 0x00010000, MODE_MEM, FLAG_SET_DFLCTL),
-    DumpTarget("EEPROM.BIN", 0x00000000, 0x00040000, MODE_EEPROM),
-    DumpTarget("CODE_LO.BIN", 0xFFC00000, 0x00200000, MODE_MEM),
-    DumpTarget("CODE_HI.BIN", 0xFFE00000, 0x00200000, MODE_MEM),
-    DumpTarget("NOR_P0.BIN", 0x05000000, 0x01000000, MODE_MEM),
-    DumpTarget("NOR_P1.BIN", 0x05000000, 0x01000000, MODE_NOR_P1),
-    DumpTarget("SPI_NOR.BIN", 0x00000000, 0x00080000, MODE_SPI),
-    # Optional volatile RAM targets (enabled via [UP/DN] on confirm screen)
-    DumpTarget("RX_RAM.BIN", 0x00000000, 0x00080000, MODE_DIRECT),
-    DumpTarget("ECCRAM.BIN", 0x00FF8000, 0x00008000, MODE_MEM),
-    DumpTarget("EXT_SRAM.BIN", 0x07000000, 0x00200000, MODE_MEM),
+    DumpTarget("DIAG.BIN", 0x00000000, DIAG_SIZE, MODE_DIAG, 0, "DIAG/SPCC/ID"),
+    DumpTarget("OPT_MEM.BIN", 0x00120040, 0x00000040, MODE_MEM, 0, "OPTION MEM"),
+    DumpTarget("FCU_FW.BIN", FCU_FW_SRC, 0x00001000, MODE_FCU, 0, "FCU FIRMWARE"),
+    DumpTarget("DATAFLSH.BIN", 0x00100000, 0x00010000, MODE_MEM, FLAG_SET_DFLCTL, "DATA FLASH"),
+    DumpTarget("EEPROM.BIN", 0x00000000, 0x00040000, MODE_EEPROM, 0, "IC31+IC32 EEPROM"),
+    DumpTarget("CODE_LO.BIN", 0xFFC00000, 0x00200000, MODE_MEM, 0, "CODE FLASH LO"),
+    DumpTarget("CODE_HI.BIN", 0xFFE00000, 0x00200000, MODE_MEM, 0, "CODE FLASH HI"),
+    DumpTarget("NOR_P0.BIN", 0x05000000, 0x01000000, MODE_MEM, 0, "IC27 NOR PAGE 0"),
+    DumpTarget("NOR_P1.BIN", 0x05000000, 0x01000000, MODE_NOR_P1, 0, "IC27 NOR PAGE 1"),
+    DumpTarget("SPI_NOR.BIN", 0x00000000, 0x00080000, MODE_SPI, 0, "IC20 SPI NOR"),
+    # Optional volatile RAM targets (toggleable individually or via ALL preset)
+    DumpTarget("RX_RAM.BIN", 0x00000000, 0x00080000, MODE_DIRECT, 0, "RX71M SRAM (RAM)"),
+    DumpTarget("ECCRAM.BIN", 0x00FF8000, 0x00008000, MODE_MEM, 0, "ECC RAM (RAM)"),
+    DumpTarget("EXT_SRAM.BIN", 0x07000000, 0x00200000, MODE_MEM, 0, "IC28 SRAM (RAM)"),
 )
+TARGET_COUNT = len(DUMP_TARGETS)
+MASK_NVM = (1 << NVM_TARGET_COUNT) - 1  # 0x03FF (10 NVM targets)
+MASK_ALL = (1 << TARGET_COUNT) - 1      # 0x1FFF (all 13 targets)
 TOTAL_NVM_BYTES = sum(t.size for t in DUMP_TARGETS[:NVM_TARGET_COUNT])
 TOTAL_DUMP_BYTES = sum(t.size for t in DUMP_TARGETS)
 TARGET_REC_SIZE = 16
@@ -215,12 +249,22 @@ def _pad4(n: int) -> int:
     return (n + 3) & ~3
 
 
+def _format_size_col(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size // 1024} K"
+    return f"{size // (1024 * 1024)} M"
+
+
 def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
-    """Build unswapped rodata: 12-entry target table + ASCII strings (no embedded font)."""
-    str_start = len(DUMP_TARGETS) * TARGET_REC_SIZE
+    """Build unswapped rodata: 13-entry target table + row offset table + ASCII strings."""
+    row_tbl_off = TARGET_COUNT * TARGET_REC_SIZE
+    str_start = _pad4(row_tbl_off + TARGET_COUNT * 2)
     blob = bytearray(str_start)
     sym: dict[str, int] = {
         "target_tbl": rodata_base,
+        "row_tbl": rodata_base + row_tbl_off,
     }
 
     def add_cstr(key: str, text: str) -> int:
@@ -238,16 +282,16 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
     for i, tgt in enumerate(DUMP_TARGETS):
         path_vas.append(add_cstr(f"path_{i}", f"C:\\ID-52\\Dump\\{tgt.filename}"))
         add_cstr(f"label_{i}", f"[{i + 1:02d}] {tgt.filename}")
+        row_text = f"{i + 1:02d} {tgt.filename:<13s} {tgt.desc:<17s} {_format_size_col(tgt.size):>6s}"
+        add_cstr(f"row_{i}", row_text)
 
-    add_cstr("title", "ID-52 STORAGE DUMP v1.3.2")
-    add_cstr("dest", "DIR: SD:/ID-52/Dump")
-    add_cstr("mode_nvm", f"MODE: NVM ({NVM_TARGET_COUNT} FILES, {TOTAL_NVM_BYTES // 1024} KB)")
-    add_cstr("mode_all", f"MODE: NVM+RAM ({len(DUMP_TARGETS)} FILES, {TOTAL_DUMP_BYTES // 1024} KB)")
-    add_cstr("mode_hint", "[UP/DN] MODE   [MENU] OSIS")
+    add_cstr("title", "ID-52 STORAGE DUMP v1.4.0       SD:/ID-52/Dump")
     add_cstr("osis_mask", "OSIS: ** ** ** ** ** ** ** **")
-    add_cstr("osis_hint", "      [MENU] SHOW/HIDE OSIS")
-    add_cstr("confirm", "[ENT] START     [VFO] EXIT")
-    add_cstr("running", "DUMPING...      [VFO] STOP")
+    add_cstr("osis_mask2", "      ** ** ** ** ** ** ** **")
+    add_cstr("hint_confirm", "[R]CHK [L]PRESET [ENT]START [MENU]OSIS [VFO]EXIT")
+    add_cstr("hint_none", "[R]CHK [L]PRESET  (SELECT >=1)         [VFO]EXIT")
+    add_cstr("hint_running", "DUMPING...                            [VFO] STOP")
+    add_cstr("hint_exit", "[ENT/VFO] EXIT                       [MENU] OSIS")
     add_cstr("done", "ALL FILES SAVED TO SD!")
     add_cstr("done_skip", "DONE (WITH SKIPS)")
     add_cstr("err_open", "ERR: OPEN FAILED")
@@ -255,7 +299,6 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("err_abort", "STOPPED BY USER")
     add_cstr("err_spi", "ERR: SPI READ TIMEOUT")
     add_cstr("err_eeprom", "ERR: EEPROM READ FAILED")
-    add_cstr("exit_hint", "[ENT/VFO] EXIT  [MENU] OSIS")
 
     while len(blob) & 3:
         blob.append(0)
@@ -272,6 +315,8 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
             tgt.flags,
             label_rel,
         )
+        row_rel = sym[f"row_{i}"] - rodata_base
+        pack_into(">H", blob, row_tbl_off + i * 2, row_rel)
 
     return bytes(blob), sym
 
@@ -287,7 +332,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_ERR = bss_base + OFF_S_ERR
     S_ABORT = bss_base + OFF_S_ABORT
     S_SPI = bss_base + OFF_S_SPI
-    S_RAM_ON = bss_base + OFF_S_RAM_ON
+    S_CURSOR = bss_base + OFF_S_CURSOR
     S_OSIS_SHOW = bss_base + OFF_S_OSIS_SHOW
     S_FD_OPEN = bss_base + OFF_S_FD_OPEN
     S_FD = bss_base + OFF_S_FD
@@ -299,15 +344,20 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_DIAG_SPI = bss_base + OFF_S_DIAG_SPI
     S_DIAG_DF = bss_base + OFF_S_DIAG_DF
     S_SPI_ERR = bss_base + OFF_S_SPI_ERR
+    S_TOP = bss_base + OFF_S_TOP
     S_DIAG_JEDEC = bss_base + OFF_S_DIAG_JEDEC
     S_DF_FSTATR = bss_base + OFF_S_DF_FSTATR
     S_DF_FASTAT = bss_base + OFF_S_DF_FASTAT
+    S_SEL_CNT = bss_base + OFF_S_SEL_CNT
     S_DF_FENTRYR = bss_base + OFF_S_DF_FENTRYR
     S_DF_FPCKAR = bss_base + OFF_S_DF_FPCKAR
     S_DF_BLK = bss_base + OFF_S_DF_BLK
+    S_SEL_MASK = bss_base + OFF_S_SEL_MASK
+    S_DONE_CNT = bss_base + OFF_S_DONE_CNT
+    S_TOTAL_BYTES = bss_base + OFF_S_TOTAL_BYTES
     COPY_BUF = bss_base + OFF_COPY_BUF
 
-    buf = bytearray(0x2000)
+    buf = bytearray(0x3000)
     c = RxAsm(buf, 0)
 
     def call_api(api_off: int) -> None:
@@ -326,6 +376,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(R1, ind(R14))
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_CONFIRM, ind(R14))
+    c.mov_l(S_CURSOR, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(S_TOP, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(S_SEL_MASK, R14)
+    c.mov_l(MASK_NVM, R2)
+    c.mov_w(R2, ind(R14))
     c.mov_l(0, R1)
     c.rts()
 
@@ -372,7 +429,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.rts()
 
     # =========================================================================
-    # 3. fmt_hex8 / fmt_hex32(R1 = dst, R2 = val) -> R1 = advanced dst
+    # 3. Formatting helpers: fmt_hex8 / fmt_hex16 / fmt_hex32 / fmt_u32_dec
     # =========================================================================
     c.label("fmt_hex8")
     hex8_pc = c.pc
@@ -399,6 +456,72 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.shll(4, R2)
     c.sub(1, R3)
     c.bne("fh_loop")
+    c.rts()
+
+    c.label("fmt_u32_dec")
+    dec_pc = c.pc
+    c.pushm(R6, R8)
+    c.sub(16, R0)
+    c.mov_l(0, R6)
+    c.cmp(0, R2)
+    c.bne("fd_loop")
+    c.mov_l(ord("0"), R3)
+    c.mov_b(R3, postinc(R1))
+    c.bra("fd_done")
+    c.label("fd_loop")
+    c.mov_l(R2, R7)
+    c.mov_l(10, R8)
+    c.divu(R8, R2)
+    c.mov_l(R2, R3)
+    c.mul(10, R3)
+    c.sub(R3, R7)
+    c.add(ord("0"), R7)
+    c.mov_b(R7, idx(R6, R0))
+    c.add(1, R6)
+    c.cmp(0, R2)
+    c.bne("fd_loop")
+    c.label("fd_rev")
+    c.sub(1, R6)
+    c.movu_b(idx(R6, R0), R3)
+    c.mov_b(R3, postinc(R1))
+    c.cmp(0, R6)
+    c.bne("fd_rev")
+    c.label("fd_done")
+    c.add(16, R0)
+    c.popm(R6, R8)
+    c.rts()
+
+    # =========================================================================
+    # 3b. calc_sel_totals() -> R1 = selected_count, R2 = selected_total_bytes
+    # =========================================================================
+    c.label("calc_sel_totals")
+    calc_sel_pc = c.pc
+    c.pushm(R6, R9)
+    c.mov_l(S_SEL_MASK, R14)
+    c.movu_w(ind(R14), R6)                   # R6 = bitmask
+    c.mov_l(0, R7)                           # R7 = count
+    c.mov_l(0, R8)                           # R8 = total bytes
+    c.mov_l(0, R9)                           # R9 = index 0..12
+    c.label("cst_loop")
+    c.mov_l(1, R3)
+    c.shll(R9, R3)
+    c.and_(R6, R3)
+    c.cmp(0, R3)
+    c.beq("cst_next")
+    c.add(1, R7)
+    c.mov_l(R9, R1)
+    c.shll(4, R1)
+    c.mov_l(sym["target_tbl"], R2)
+    c.add(R2, R1)
+    c.mov_l(disp(R1, 4), R1)
+    c.add(R1, R8)
+    c.label("cst_next")
+    c.add(1, R9)
+    c.cmp(TARGET_COUNT, R9)
+    c.bltu("cst_loop")
+    c.mov_l(R7, R1)
+    c.mov_l(R8, R2)
+    c.popm(R6, R9)
     c.rts()
 
     # =========================================================================
@@ -445,7 +568,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(COPY_BUF, R1)
-    c.mov_l(0xD4, R2)
+    c.mov_l(SPCC_Y, R2)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
@@ -454,12 +577,12 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.cmp(0, R6)
     c.bne("do_plain")
     c.mov_l(sym["osis_mask"], R1)
-    c.mov_l(0xE8, R2)
+    c.mov_l(OSIS_Y1, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
-    c.mov_l(sym["osis_hint"], R1)
-    c.mov_l(0xFC, R2)
+    c.mov_l(sym["osis_mask2"], R1)
+    c.mov_l(OSIS_Y2, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -467,10 +590,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     c.label("do_plain")
     c.mov_l(OSIS_ADDR, R6)
-    c.mov_l(0xE8, R7)
+    c.mov_l(OSIS_Y1, R7)
     c.label("do_line")
     c.mov_l(COPY_BUF, R1)
-    c.cmp(0xE8, R7)
+    c.cmp(OSIS_Y1, R7)
     c.bne("do_spaces")
     c.store_ascii(R1, R4, "OSIS: ")
     c.bra("do_bytes")
@@ -498,19 +621,19 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
-    c.add(20, R7)
-    c.cmp(0xFC, R7)
+    c.add(OSIS_Y2 - OSIS_Y1, R7)
+    c.cmp(OSIS_Y2, R7)
     c.beq("do_line", wide=True)
     c.label("do_ret")
     c.popm(R6, R9)
     c.rts()
 
     # =========================================================================
-    # 5. render_ui() -- draws full 320x280 Storage Dump v1.1 status screen
+    # 5. render_ui() -- draws full 320x280 Storage Dump v1.4.0 screen
     # =========================================================================
     c.label("render_ui")
     render_pc = c.pc
-    c.pushm(R6, R9)
+    c.pushm(R6, R13)
     c.mov_l(COL_BG, R1)
     call_api(API_FN_FILL_STRIP)
     c.mov_l(0, R6)
@@ -524,109 +647,285 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(264, R1)
     call_api(API_FN_BLIT_STRIP)
 
+    # Top header bar (y=0)
     c.mov_l(sym["title"], R1)
     c.mov_l(0, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
-    c.mov_l(sym["dest"], R1)
-    c.mov_l(0x1C, R2)
+
+    # Sub-header bar (y=18): SEL X/13  YYYYY KB  [NVM/ALL/NONE/CUSTOM]  (#N/13 in ST_CONFIRM)
+    c.mov_l(S_STATE, R14)
+    c.movu_b(ind(R14), R6)                   # R6 = state
+    c.call(calc_sel_pc)
+    c.mov_l(R1, R7)                          # R7 = selected count
+    c.mov_l(R2, R8)                          # R8 = selected total bytes
+
+    c.mov_l(COPY_BUF, R1)
+    c.store_ascii(R1, R4, "SEL ")
+    c.mov_l(R7, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, "/13  ")
+    c.mov_l(1024, R3)
+    c.cmp(R3, R8)
+    c.bltu("ru_sub_bytes")
+    c.mov_l(R8, R2)
+    c.shlr(10, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " KB  ")
+    c.bra("ru_sub_preset")
+    c.label("ru_sub_bytes")
+    c.mov_l(R8, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " B  ")
+    c.label("ru_sub_preset")
+    c.mov_l(S_SEL_MASK, R14)
+    c.movu_w(ind(R14), R9)
+    c.mov_l(MASK_NVM, R3)
+    c.cmp(R3, R9)
+    c.bne("ru_pr_all")
+    c.store_ascii(R1, R4, "[NVM]")
+    c.bra("ru_sub_cur", wide=True)
+    c.label("ru_pr_all")
+    c.mov_l(MASK_ALL, R3)
+    c.cmp(R3, R9)
+    c.bne("ru_pr_none")
+    c.store_ascii(R1, R4, "[ALL]")
+    c.bra("ru_sub_cur")
+    c.label("ru_pr_none")
+    c.cmp(0, R9)
+    c.bne("ru_pr_custom")
+    c.store_ascii(R1, R4, "[NONE]")
+    c.bra("ru_sub_cur")
+    c.label("ru_pr_custom")
+    c.store_ascii(R1, R4, "[CUSTOM]")
+    c.label("ru_sub_cur")
+    c.cmp(ST_CONFIRM, R6)
+    c.bne("ru_sub_draw")
+    c.store_ascii(R1, R4, "  #")
+    c.mov_l(S_CURSOR, R14)
+    c.movu_b(ind(R14), R2)
+    c.add(1, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, "/13")
+    c.label("ru_sub_draw")
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(18, R2)
     c.mov_l(COL_CYAN, R3)
-    c.mov_l(COL_BG, R4)
+    c.mov_l(COL_SUB_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
-    c.mov_l(S_STATE, R6)
-    c.movu_b(ind(R6), R6)
-    c.mov_l(S_RAM_ON, R1)
-    c.movu_b(ind(R1), R1)
-    c.cmp(0, R1)
-    c.bne("ru_mode_all")
-    c.mov_l(sym["mode_nvm"], R1)
-    c.bra("ru_mode_col")
-    c.label("ru_mode_all")
-    c.mov_l(sym["mode_all"], R1)
-    c.label("ru_mode_col")
-    c.cmp(ST_CONFIRM, R6)
-    c.beq("ru_mode_hi")
-    c.mov_l(COL_MUTED, R3)
-    c.bra("ru_mode_draw")
-    c.label("ru_mode_hi")
-    c.mov_l(COL_YELLOW, R3)
-    c.label("ru_mode_draw")
-    c.mov_l(0x32, R2)
-    c.mov_l(COL_BG, R4)
-    call_api(API_FN_DRAW_TEXT)
+    # SPCC + OSIS panel (y=204..255)
     c.call(osis_pc)
 
-    c.cmp(ST_ERROR, R6)
-    c.beq("ru_error", wide=True)
-
-    # Progress bar
-    c.mov_l(S_DONE, R1)
-    c.mov_l(ind(R1), R1)
-    c.shlr(10, R1)
-    c.mov_l(304, R2)
-    c.mul(R2, R1)
-    c.mov_l(S_RAM_ON, R3)
-    c.movu_b(ind(R3), R3)
-    c.cmp(0, R3)
-    c.bne("ru_tot_all")
-    c.mov_l(TOTAL_NVM_BYTES >> 10, R2)
-    c.bra("ru_div")
-    c.label("ru_tot_all")
-    c.mov_l(TOTAL_DUMP_BYTES >> 10, R2)
-    c.label("ru_div")
-    c.divu(R2, R1)
-    c.mov_l(304, R2)
-    c.cmp(R2, R1)
-    c.bleu("ru_bar_ok")
-    c.mov_l(R2, R1)
-    c.label("ru_bar_ok")
-    c.mov_l(0x88, R2)
-    c.call(bar_pc)
-
+    # Dispatch main area + footer by state
     c.cmp(ST_CONFIRM, R6)
     c.beq("ru_confirm", wide=True)
+    c.cmp(ST_ERROR, R6)
+    c.beq("ru_error", wide=True)
     c.cmp(ST_DONE, R6)
     c.beq("ru_done", wide=True)
 
-    # Running (ST_MKDIR..ST_COPY)
+    # --- Running (ST_MKDIR..ST_COPY) ---
     c.mov_l(S_FIDX, R1)
     c.movu_b(ind(R1), R1)
-    c.cmp(len(DUMP_TARGETS), R1)
-    c.bgeu("ru_run_hint")
+    c.cmp(TARGET_COUNT, R1)
+    c.bgeu("ru_run_bar")
     c.shll(4, R1)
     c.mov_l(sym["target_tbl"], R2)
     c.add(R2, R1)
     c.movu_w(disp(R1, 14), R1)
     c.mov_l(rodata_base, R2)
     c.add(R2, R1)
-    c.mov_l(0x6C, R2)
+    c.mov_l(STATUS_TITLE_Y, R2)
     c.mov_l(COL_YELLOW, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
-    c.label("ru_run_hint")
-    c.mov_l(sym["running"], R1)
-    c.mov_l(0xB4, R2)
+
+    c.label("ru_run_bar")
+    # Compute safe progress bar width (0..304) using S_TOTAL_BYTES (fallback R8)
+    c.mov_l(S_TOTAL_BYTES, R14)
+    c.mov_l(ind(R14), R9)                    # R9 = total_bytes
+    c.cmp(0, R9)
+    c.bne("ru_tot_ok")
+    c.mov_l(R8, R9)
+    c.label("ru_tot_ok")
+    c.mov_l(S_DONE, R14)
+    c.mov_l(ind(R14), R10)                   # R10 = done_bytes
+    c.mov_l(0, R1)
+    c.cmp(0, R9)
+    c.beq("ru_bar_draw")
+    c.cmp(R9, R10)
+    c.bltu("ru_bar_calc")
+    c.mov_l(304, R1)
+    c.bra("ru_bar_draw")
+    c.label("ru_bar_calc")
+    c.mov_l(0x00400000, R3)
+    c.cmp(R3, R9)
+    c.bgeu("ru_bar_kb")
+    c.mov_l(R10, R1)
+    c.mov_l(304, R2)
+    c.mul(R2, R1)
+    c.divu(R9, R1)
+    c.bra("ru_bar_clamp")
+    c.label("ru_bar_kb")
+    c.mov_l(R10, R1)
+    c.shlr(10, R1)
+    c.mov_l(304, R2)
+    c.mul(R2, R1)
+    c.mov_l(R9, R2)
+    c.shlr(10, R2)
+    c.divu(R2, R1)
+    c.label("ru_bar_clamp")
+    c.mov_l(304, R2)
+    c.cmp(R2, R1)
+    c.bleu("ru_bar_draw")
+    c.mov_l(R2, R1)
+    c.label("ru_bar_draw")
+    c.mov_l(STATUS_BAR_Y, R2)
+    c.call(bar_pc)
+
+    # Progress bytes line (y=116)
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(1024, R3)
+    c.cmp(R3, R9)
+    c.bltu("ru_prog_b")
+    c.mov_l(R10, R2)
+    c.shlr(10, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " / ")
+    c.mov_l(R9, R2)
+    c.shlr(10, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " KB")
+    c.bra("ru_prog_draw")
+    c.label("ru_prog_b")
+    c.mov_l(R10, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " / ")
+    c.mov_l(R9, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " B")
+    c.label("ru_prog_draw")
+    c.mov_l(0, R4)
+    c.mov_b(R4, postinc(R1))
+    c.mov_l(COPY_BUF, R1)
+    c.mov_l(STATUS_SUB_Y, R2)
+    c.mov_l(COL_CYAN, R3)
+    c.mov_l(COL_BG, R4)
+    call_api(API_FN_DRAW_TEXT)
+
+    c.mov_l(sym["hint_running"], R1)
+    c.mov_l(FOOTER_Y, R2)
     c.mov_l(COL_WHITE, R3)
-    c.mov_l(COL_BG, R4)
+    c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
+    # --- Target Selection Checklist (ST_CONFIRM) ---
     c.label("ru_confirm")
-    c.mov_l(sym["mode_hint"], R1)
-    c.mov_l(0x48, R2)
+    c.mov_l(S_SEL_MASK, R14)
+    c.movu_w(ind(R14), R10)                  # R10 = selection bitmask
+    c.mov_l(S_CURSOR, R14)
+    c.movu_b(ind(R14), R11)                  # R11 = cursor index
+    c.mov_l(0, R7)                           # R7 = visible row 0..9
+    c.label("rc_row_loop")
+    c.mov_l(S_TOP, R14)
+    c.movu_b(ind(R14), R8)
+    c.add(R7, R8)                            # R8 = target index
+    c.cmp(TARGET_COUNT, R8)
+    c.bltu("rc_row_ok")
+    c.bra("rc_footer", wide=True)
+    c.label("rc_row_ok")
+
+    c.mov_l(COPY_BUF, R1)
+    c.cmp(R11, R8)
+    c.bne("rc_unsel_pfx")
+    c.store_ascii(R1, R4, "> ")
+    c.bra("rc_chk_bit")
+    c.label("rc_unsel_pfx")
+    c.store_ascii(R1, R4, "  ")
+
+    c.label("rc_chk_bit")
+    c.mov_l(1, R3)
+    c.shll(R8, R3)
+    c.and_(R10, R3)
+    c.cmp(0, R3)
+    c.beq("rc_unchecked")
+    c.store_ascii(R1, R4, "[x] ")
+    c.mov_l(1, R9)                           # R9 = is_checked
+    c.bra("rc_copy_row")
+    c.label("rc_unchecked")
+    c.store_ascii(R1, R4, "[ ] ")
+    c.mov_l(0, R9)
+
+    c.label("rc_copy_row")
+    c.mov_l(R8, R12)
+    c.shll(1, R12)
+    c.mov_l(sym["row_tbl"], R2)
+    c.add(R2, R12)
+    c.movu_w(ind(R12), R12)
+    c.mov_l(rodata_base, R2)
+    c.add(R2, R12)
+    c.label("rc_cp_ch")
+    c.movu_b(postinc(R12), R4)
+    c.mov_b(R4, postinc(R1))
+    c.cmp(0, R4)
+    c.bne("rc_cp_ch")
+
+    # Pick FG color: unchecked -> MUTED, checked RAM -> YELLOW, checked NVM -> WHITE
+    c.cmp(0, R9)
+    c.bne("rc_fg_checked")
     c.mov_l(COL_MUTED, R3)
+    c.bra("rc_bg_pick")
+    c.label("rc_fg_checked")
+    c.cmp(NVM_TARGET_COUNT, R8)
+    c.bltu("rc_fg_nvm")
+    c.mov_l(COL_YELLOW, R3)
+    c.bra("rc_bg_pick")
+    c.label("rc_fg_nvm")
+    c.mov_l(COL_WHITE, R3)
+    c.label("rc_bg_pick")
+    c.cmp(R11, R8)
+    c.bne("rc_bg_norm")
+    c.mov_l(COL_SEL_BG, R4)
+    c.bra("rc_draw_row")
+    c.label("rc_bg_norm")
     c.mov_l(COL_BG, R4)
+    c.label("rc_draw_row")
+    c.mov_l(R7, R2)
+    c.mul(LIST_ROW_H, R2)
+    c.add(LIST_Y0, R2)
+    c.mov_l(COPY_BUF, R1)
     call_api(API_FN_DRAW_TEXT)
-    c.mov_l(sym["confirm"], R1)
-    c.mov_l(0xB4, R2)
-    c.mov_l(COL_GREEN, R3)
-    c.mov_l(COL_BG, R4)
+
+    c.add(1, R7)
+    c.cmp(VISIBLE_ROWS, R7)
+    c.bgeu("rc_footer")
+    c.bra("rc_row_loop", wide=True)
+
+    c.label("rc_footer")
+    c.cmp(0, R10)
+    c.bne("rc_foot_ok")
+    c.mov_l(sym["hint_none"], R1)
+    c.mov_l(COL_YELLOW, R3)
+    c.bra("rc_foot_draw")
+    c.label("rc_foot_ok")
+    c.mov_l(sym["hint_confirm"], R1)
+    c.mov_l(COL_MUTED, R3)
+    c.label("rc_foot_draw")
+    c.mov_l(FOOTER_Y, R2)
+    c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
+    # --- Done (ST_DONE) ---
     c.label("ru_done")
+    c.mov_l(304, R1)
+    c.mov_l(STATUS_BAR_Y, R2)
+    c.call(bar_pc)
     c.mov_l(S_SPI_ERR, R14)
     c.movu_b(ind(R14), R9)
     c.mov_l(S_DIAG_DF, R14)
@@ -642,7 +941,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(sym["done_skip"], R1)
     c.mov_l(COL_YELLOW, R3)
     c.label("ru_done_title")
-    c.mov_l(0x6C, R2)
+    c.mov_l(STATUS_TITLE_Y, R2)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.mov_l(R9, R1)
@@ -664,18 +963,19 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(COPY_BUF, R1)
-    c.mov_l(0x9E, R2)
+    c.mov_l(STATUS_SUB_Y, R2)
     c.mov_l(COL_YELLOW, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.label("ru_done_hint")
-    c.mov_l(sym["exit_hint"], R1)
-    c.mov_l(0xB4, R2)
-    c.mov_l(COL_WHITE, R3)
-    c.mov_l(COL_BG, R4)
+    c.mov_l(sym["hint_exit"], R1)
+    c.mov_l(FOOTER_Y, R2)
+    c.mov_l(COL_MUTED, R3)
+    c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
+    # --- Error / Abort (ST_ERROR) ---
     c.label("ru_error")
     c.mov_l(S_ERR, R1)
     c.movu_b(ind(R1), R7)
@@ -701,7 +1001,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("ru_e5")
     c.mov_l(sym["err_eeprom"], R1)
     c.label("ru_eshow")
-    c.mov_l(0x6C, R2)
+    c.mov_l(STATUS_TITLE_Y, R2)
     c.mov_l(COL_RED, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -720,7 +1020,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(COPY_BUF, R1)
-    c.mov_l(0x84, R2)
+    c.mov_l(STATUS_BAR_Y, R2)
     c.mov_l(COL_YELLOW, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -739,20 +1039,20 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(COPY_BUF, R1)
-    c.mov_l(0x98, R2)
+    c.mov_l(STATUS_SUB_Y, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
     c.label("ru_ehint")
-    c.mov_l(sym["exit_hint"], R1)
-    c.mov_l(0xB4, R2)
-    c.mov_l(COL_WHITE, R3)
-    c.mov_l(COL_BG, R4)
+    c.mov_l(sym["hint_exit"], R1)
+    c.mov_l(FOOTER_Y, R2)
+    c.mov_l(COL_MUTED, R3)
+    c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
     c.label("ru_ret")
-    c.popm(R6, R9)
+    c.popm(R6, R13)
     c.rts()
 
     # =========================================================================
@@ -1150,7 +1450,17 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_OP_RC, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
-    for addr in (S_FIDX, S_ERR, S_ABORT, S_SPI, S_FD_OPEN, S_DIAG_SPI, S_DIAG_DF, S_SPI_ERR):
+    for addr in (
+        S_FIDX,
+        S_ERR,
+        S_ABORT,
+        S_SPI,
+        S_FD_OPEN,
+        S_DIAG_SPI,
+        S_DIAG_DF,
+        S_SPI_ERR,
+        S_DONE_CNT,
+    ):
         c.mov_l(addr, R14)
         c.mov_b(0, ind(R14))
     c.mov_l(S_DIAG_JEDEC, R14)
@@ -1162,6 +1472,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_DONE, R14)
     c.mov_l(0, R1)
     c.mov_l(R1, ind(R14))
+    c.call(calc_sel_pc)
+    c.mov_l(S_SEL_CNT, R14)
+    c.mov_b(R1, ind(R14))
+    c.mov_l(S_TOTAL_BYTES, R14)
+    c.mov_l(R2, ind(R14))
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_OPEN, ind(R14))
     c.bra("st_done_step", wide=True)
@@ -1176,24 +1491,34 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.bne("st_abort_now", wide=True)
     c.mov_l(S_FIDX, R14)
     c.movu_b(ind(R14), R7)
-    c.mov_l(S_RAM_ON, R14)
-    c.movu_b(ind(R14), R1)
-    c.cmp(0, R1)
-    c.bne("st_lim_all")
-    c.mov_l(NVM_TARGET_COUNT, R2)
-    c.bra("st_lim_cmp")
-    c.label("st_lim_all")
-    c.mov_l(len(DUMP_TARGETS), R2)
-    c.label("st_lim_cmp")
-    c.cmp(R2, R7)
-    c.bltu("st_open_go")
+    c.mov_l(S_SEL_MASK, R14)
+    c.movu_w(ind(R14), R2)
+    c.cmp(0, R2)
+    c.bne("st_skip_scan")
+    # Defensive fallback if S_SEL_MASK was never initialized (direct unit test calls)
+    c.mov_l(MASK_NVM, R2)
+    c.label("st_skip_scan")
+    c.cmp(TARGET_COUNT, R7)
+    c.bgeu("st_all_done")
+    c.mov_l(1, R3)
+    c.shll(R7, R3)
+    c.and_(R2, R3)
+    c.cmp(0, R3)
+    c.bne("st_open_sel")
+    c.add(1, R7)
+    c.bra("st_skip_scan")
+    c.label("st_all_done")
+    c.mov_l(S_FIDX, R14)
+    c.mov_b(R7, ind(R14))
     c.mov_l(REG_PORTF_PODR, R14)
     c.bclr(5, ind(R14))
     c.mov_l(S_STATE, R14)
     c.mov_b(ST_DONE, ind(R14))
     c.bra("st_done_step", wide=True)
 
-    c.label("st_open_go")
+    c.label("st_open_sel")
+    c.mov_l(S_FIDX, R14)
+    c.mov_b(R7, ind(R14))
     c.mov_l(R7, R8)
     c.shll(4, R8)
     c.mov_l(sym["target_tbl"], R1)
@@ -1582,6 +1907,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.beq("st_next_file")
     c.call(spi_td_pc)
     c.label("st_next_file")
+    c.mov_l(S_DONE_CNT, R14)
+    c.movu_b(ind(R14), R1)
+    c.add(1, R1)
+    c.mov_b(R1, ind(R14))
     c.mov_l(S_FIDX, R14)
     c.movu_b(ind(R14), R1)
     c.add(1, R1)
@@ -1645,7 +1974,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     # =========================================================================
     c.label("on_key")
     off_on_key = c.pc
-    # Remap to R4=row0 (MENU=b2), R1=row1 (DOWN=b0, ENT=b1, UP=b2), R3=row2 (VFO=b2)
+    # Remap to R4=row0 (LEFT=b1, MENU=b2), R1=row1 (DOWN=b0, ENT=b1, UP=b2), R3=row2 (RIGHT=b1, VFO=b2)
     c.mov_l(R1, R4)
     c.mov_l(R2, R1)
 
@@ -1654,30 +1983,101 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.cmp(ST_CONFIRM, R5)
     c.beq("kh_st_confirm")
     c.cmp(ST_DONE, R5)
-    c.bgeu("kh_st_end")
+    c.bltu("kh_st_run")
+    c.bra("kh_st_end", wide=True)
 
     # Running (ST_MKDIR..ST_COPY): [VFO] requests clean abort
+    c.label("kh_st_run")
     c.btst(2, R3)
-    c.beq("ok_noop")
+    c.beq("ok_noop", wide=True)
     c.mov_l(S_ABORT, R5)
     c.mov_b(1, ind(R5))
-    c.bra("ok_noop")
+    c.bra("ok_noop", wide=True)
 
+    # --- ST_CONFIRM ---
     c.label("kh_st_confirm")
-    c.mov_l(R1, R2)
-    c.and_(0x05, R2)                         # [UP] (b2) or [DOWN] (b0)
-    c.cmp(0, R2)
-    c.beq("kh_chk_ent")
-    c.mov_l(S_RAM_ON, R5)
+    c.btst(2, R1)                            # [UP] -> cursor up
+    c.beq("kh_chk_down")
+    c.mov_l(S_CURSOR, R5)
     c.movu_b(ind(R5), R2)
-    c.mov_l(1, R3)
-    c.sub(R2, R3)
+    c.cmp(0, R2)
+    c.beq("ok_noop", wide=True)
+    c.sub(1, R2)
+    c.mov_b(R2, ind(R5))
+    c.mov_l(S_TOP, R5)
+    c.movu_b(ind(R5), R3)
+    c.cmp(R3, R2)
+    c.bltu("kh_up_scroll")
+    c.bra("ok_redraw", wide=True)
+    c.label("kh_up_scroll")
+    c.mov_b(R2, ind(R5))
+    c.bra("ok_redraw", wide=True)
+
+    c.label("kh_chk_down")
+    c.btst(0, R1)                            # [DOWN] -> cursor down
+    c.beq("kh_chk_right")
+    c.mov_l(S_CURSOR, R5)
+    c.movu_b(ind(R5), R2)
+    c.add(1, R2)
+    c.cmp(TARGET_COUNT, R2)
+    c.bltu("kh_dn_ok")
+    c.bra("ok_noop", wide=True)
+    c.label("kh_dn_ok")
+    c.mov_b(R2, ind(R5))
+    c.mov_l(S_TOP, R5)
+    c.movu_b(ind(R5), R3)
+    c.add(VISIBLE_ROWS, R3, R14)
+    c.cmp(R14, R2)
+    c.bgeu("kh_dn_scroll")
+    c.bra("ok_redraw", wide=True)
+    c.label("kh_dn_scroll")
+    c.mov_l(R2, R3)
+    c.sub(VISIBLE_ROWS - 1, R3)
     c.mov_b(R3, ind(R5))
-    c.bra("ok_redraw")
+    c.bra("ok_redraw", wide=True)
+
+    c.label("kh_chk_right")
+    c.btst(1, R3)                            # [RIGHT] -> toggle highlighted item
+    c.beq("kh_chk_left")
+    c.mov_l(S_CURSOR, R5)
+    c.movu_b(ind(R5), R2)
+    c.mov_l(1, R14)
+    c.shll(R2, R14)
+    c.mov_l(S_SEL_MASK, R5)
+    c.movu_w(ind(R5), R2)
+    c.xor(R14, R2)
+    c.mov_w(R2, ind(R5))
+    c.bra("ok_redraw", wide=True)
+
+    c.label("kh_chk_left")
+    c.btst(1, R4)                            # [LEFT] -> cycle preset NVM -> ALL -> NONE -> NVM
+    c.beq("kh_chk_ent")
+    c.mov_l(S_SEL_MASK, R5)
+    c.movu_w(ind(R5), R2)
+    c.mov_l(MASK_NVM, R14)
+    c.cmp(R14, R2)
+    c.bne("kh_pr_chk_all")
+    c.mov_l(MASK_ALL, R2)
+    c.bra("kh_pr_store")
+    c.label("kh_pr_chk_all")
+    c.mov_l(MASK_ALL, R14)
+    c.cmp(R14, R2)
+    c.bne("kh_pr_to_nvm")
+    c.mov_l(0, R2)
+    c.bra("kh_pr_store")
+    c.label("kh_pr_to_nvm")
+    c.mov_l(MASK_NVM, R2)
+    c.label("kh_pr_store")
+    c.mov_w(R2, ind(R5))
+    c.bra("ok_redraw", wide=True)
 
     c.label("kh_chk_ent")
-    c.btst(1, R1)                            # [ENT] -> start dump
+    c.btst(1, R1)                            # [ENT] -> start dump (if >= 1 selected)
     c.beq("kh_chk_menu")
+    c.mov_l(S_SEL_MASK, R5)
+    c.movu_w(ind(R5), R2)
+    c.cmp(0, R2)
+    c.beq("ok_noop")
     c.mov_l(S_STATE, R5)
     c.mov_b(ST_MKDIR, ind(R5))
     c.bra("ok_redraw")
@@ -1753,6 +2153,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
         "off_on_render": off_on_render,
         "off_on_exit": off_on_exit,
         "bar_pc": bar_pc,
+        "calc_sel_pc": calc_sel_pc,
         "osis_pc": osis_pc,
         "diag_pc": diag_pc,
         "render_pc": render_pc,

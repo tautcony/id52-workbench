@@ -36,6 +36,7 @@ CAP_FS_READ = 1 << 2        # Managed read-only FS: open(RO)/read/lseek/close/op
 CAP_FS_WRITE = 1 << 3       # Managed write FS: open(RW)/write/mkdir/rmdir/unlink
 CAP_EEPROM = 1 << 4         # Native eeprom_read
 CAP_SPI_FLASH = 1 << 5      # External SPI NOR Flash (SCIFA10) init/reset/read/pin_a/pin_b
+CAP_FS_EXT = 1 << 6         # Extended FS & clock metadata: media_info/stat/rename/setattr/sync/utc_offset
 HOST_CAPS_V1 = (
     CAP_CORE_UI
     | CAP_TICK
@@ -43,6 +44,7 @@ HOST_CAPS_V1 = (
     | CAP_FS_WRITE
     | CAP_EEPROM
     | CAP_SPI_FLASH
+    | CAP_FS_EXT
 )
 
 # =============================================================================
@@ -159,6 +161,13 @@ HOST_API_SPEC: tuple[ApiEntry, ...] = (
     ApiEntry("API_FN_SPI_READ", 0x7C, "fn", CAP_SPI_FLASH, "(R1=off,R2=len,R3=dst)->R1=busy timeout (0=success,1=timeout)", "on_render", True, "caller-owned dst"),
     ApiEntry("API_FN_SPI_PIN_A", 0x80, "fn", CAP_SPI_FLASH, "(R1=pin,R2=val)->void", "on_render/on_exit", False, "hardware pin"),
     ApiEntry("API_FN_SPI_PIN_B", 0x84, "fn", CAP_SPI_FLASH, "(R1=pin,R2=mode)->void", "on_render/on_exit", False, "hardware pin"),
+    # Extended FS & Clock Metadata APIs (0x88..0x9C, additive ABI v1.1 under CAP_FS_EXT)
+    ApiEntry("API_FN_FS_MEDIA_INFO", 0x88, "fn", CAP_FS_EXT, "(R1=max_entries,R2=entries_buf,R3=&out_count)->R1=rc", "on_enter/on_render/on_exit", True, "caller-owned 128B*N buf"),
+    ApiEntry("API_FN_FS_STAT", 0x8C, "fn", CAP_FS_EXT, "(R1=path,R2=attr_52B_out)->R1=rc", "on_enter/on_render/on_exit", True, "caller-owned 52B attr buf"),
+    ApiEntry("API_FN_FS_RENAME", 0x90, "fn", CAP_FS_EXT, "(R1=old_path,R2=new_path)->R1=rc", "on_enter/on_render/on_exit", True, "none"),
+    ApiEntry("API_FN_FS_SETATTR", 0x94, "fn", CAP_FS_EXT, "(R1=path,R2=attr_52B)->R1=rc", "on_enter/on_render/on_exit", True, "caller-owned 52B attr buf"),
+    ApiEntry("API_FN_FS_SYNC", 0x98, "fn", CAP_FS_EXT, "(R1=dev_or_path,R2=flags)->R1=rc", "on_enter/on_render/on_exit", True, "none"),
+    ApiEntry("API_UTC_OFFSET_ADDR", 0x9C, "addr", CAP_FS_EXT, "u8*/s16* radio UTC Offset setting RAM address", "any", False, "read-only"),
 )
 
 # Derived layout tables & integrity assertions

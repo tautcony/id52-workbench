@@ -1,27 +1,35 @@
-"""ID-52E SD Card File Manager — dynamically loaded microSD ``.APP`` (ABI v1).
+"""ID-52E SD Card File Manager — dynamically loaded microSD ``.APP`` (ABI v1.1).
 
 Interactive microSD card file browser, HEX/TEXT file viewer, and file/empty-directory
 deleter built as a standalone ``SD_FILES.APP`` binary for ``sd_loader``. Runs inside
 the 32 KiB SRAM App Arena (``0x0006C000..0x00073FFF``) using ``HostApiTable``
 (zero Flash code or component4 NOR footprint).
 
+Features (v2.1.0):
+    - Full-width 50-char, 14-row layout on the 320x280 LCD (6x12 font)
+    - Modified timestamp (``YY-MM-DD HH:MM`` in radio local time) for every entry
+    - SD card filesystem format & free/total capacity readout via ``API_FN_FS_MEDIA_INFO``
+    - Optimized 14x10 HEX preview (140 B/page, 24-bit offset) and 14x50 TEXT preview
+    - Directory navigation cursor & scroll stack (up to 16 levels deep)
+
 Deploy to microSD:
     ``C:\\ID-52\\Apps\\SD_FILES.APP``
 
 Launch path on the radio:
+    Main MENU Page 2 -> SD Apps -> SD_FILES.APP -> [ENT]
     SET -> Others -> Information -> App Hub -> SD App Loader -> SD_FILES.APP -> [ENT]
 
 Controls:
     Browser:
       [UP/DOWN]    Move cursor
       [ENT/RIGHT]  Open directory or view file
-      [LEFT]       Go to parent directory
+      [LEFT]       Go to parent directory (restores cursor & scroll)
       [MENU]       Delete selected file or empty directory (with confirmation)
       [VFO]        Exit to SD App Loader
 
     File Viewer:
-      [UP/DOWN]    Previous / next page (88 B in HEX mode, screenful in TEXT mode)
-      [LEFT/RIGHT] Fast jump (-/+ 4 pages in HEX mode, -/+ 256 B in TEXT mode)
+      [UP/DOWN]    Previous / next page (140 B in HEX mode, screenful in TEXT mode)
+      [LEFT/RIGHT] Fast jump (-/+ 560 B in HEX mode, -/+ 512 B in TEXT mode)
       [MENU]       Toggle HEX / TEXT view mode
       [VFO]        Back to directory browser
 """
@@ -62,6 +70,7 @@ from tools.apps.sd_loader.format import (
     API_FN_FS_CLOSE,
     API_FN_FS_CLOSEDIR,
     API_FN_FS_LSEEK,
+    API_FN_FS_MEDIA_INFO,
     API_FN_FS_OPEN,
     API_FN_FS_OPENDIR,
     API_FN_FS_READ,
@@ -69,27 +78,42 @@ from tools.apps.sd_loader.format import (
     API_FN_FS_RMDIR,
     API_FN_FS_UNLINK,
     API_SD_STATE_ADDR,
+    API_UTC_OFFSET_ADDR,
     APP_LOAD_BASE,
     CAP_CORE_UI,
+    CAP_FS_EXT,
     CAP_FS_READ,
     CAP_FS_WRITE,
     pack_sd_app,
 )
 
 APP_TITLE = "SD_FILES"
-APP_VER = 0x00020000  # v2.0.0 (SD .APP)
+APP_VER = 0x00020100  # v2.1.0 (SD .APP, ABI v1.1 + CAP_FS_EXT)
 
 MAX_ENTRIES = 128
 MAX_NAV_DEPTH = 16       # max saved (sel, top) frames when navigating subdirectories
-ENTRY_STRIDE = 76        # +0: is_dir (u8), +1: name_len (u8), +2: pad (u16), +4: size (u32), +8: name (68 B)
+# Entry layout (80 B): +0 is_dir (u8), +1 name_len (u8), +2 pad (u16), +4 size (u32), +8 mtime (u32), +12 name (68 B)
+ENTRY_STRIDE = 80
+ENTRY_NAME_OFF = 12
 ENTRY_NAME_MAX = 67      # max chars stored per entry name (excl. NUL)
 DIRENT_NAME_CAP = 70     # 0x46: native GRP_FS dirent name buffer size
 
-VISIBLE_ROWS = 11
-LIST_Y0 = 36
-LIST_ROW_H = 19
-VIEW_PAGE_HEX = 88       # 11 lines * 8 bytes/line
-VIEW_PAGE_TXT = 256      # max bytes read per TEXT screen
+# grp_fs_media_info_t field offsets (128 B struct)
+MI_OFF_FS_TYPE = 0x2C
+MI_OFF_CLST_SIZE = 0x54
+MI_OFF_TOTAL_CLST = 0x5C
+MI_OFF_FREE_CLST = 0x60
+
+# Full-width 320x280 layout (6x12 font inside 16px strips = 50 chars/line)
+VISIBLE_ROWS = 14
+LIST_Y0 = 34
+LIST_ROW_H = 16
+FOOTER_Y = 264
+
+VIEW_HEX_COLS = 10
+VIEW_PAGE_HEX = VISIBLE_ROWS * VIEW_HEX_COLS  # 140 B/page (14 rows * 10 B/row)
+VIEW_BUF_SIZE = 1024
+VIEW_PAGE_TXT = 700                           # 14 rows * 50 chars/row
 
 # State machine values
 ST_LOAD_DIR = 1
@@ -122,11 +146,12 @@ COL_YELLOW = 0xFFE0
 COL_RED = 0xF800
 COL_MUTED = 0xAD55
 
-# BSS layout relative to bss_base (total 11,072 B = 0x2B40)
+# BSS layout relative to bss_base (total 12,608 B = 0x3140)
 OFF_S_API = 0x0000
 OFF_S_STATE = 0x0004
 OFF_S_VMODE = 0x0005
 OFF_S_ERR_KIND = 0x0006
+OFF_S_MEDIA_OK = 0x0007
 OFF_S_COUNT = 0x0008
 OFF_S_SEL = 0x000A
 OFF_S_TOP = 0x000C
@@ -139,6 +164,10 @@ OFF_S_RC = 0x0020
 OFF_S_DIR_CNT = 0x0024
 OFF_S_VNEXT = 0x0026
 OFF_S_DEPTH = 0x0028
+OFF_S_VMTIME = 0x002C
+OFF_S_FREE_KB = 0x0030
+OFF_S_TOT_KB = 0x0034
+OFF_S_MI_CNT = 0x0038
 
 OFF_CUR_PATH = 0x0040       # 256 B
 OFF_TMP_PATH = 0x0140       # 256 B
@@ -147,10 +176,12 @@ OFF_FS_DIRENT_BUF = 0x0280  # 64 B
 OFF_FS_NAME_BUF = 0x02C0    # 128 B
 OFF_LFN_BUF = 0x0340        # 128 B
 OFF_LINE_BUF = 0x03C0       # 128 B
-OFF_VIEW_BUF = 0x0440       # 256 B
-OFF_ENTRY_TABLE = 0x0540    # 128 * 76 B = 9,728 B (0x2600)
+OFF_MEDIA_INFO = 0x0440     # 128 B
+OFF_FS_TYPE_STR = 0x04C0    # 16 B
+OFF_VIEW_BUF = 0x0500       # 1024 B
+OFF_ENTRY_TABLE = 0x0900    # 128 * 80 B = 10,240 B (0x2800)
 OFF_NAV_STACK = OFF_ENTRY_TABLE + MAX_ENTRIES * ENTRY_STRIDE  # 16 * 4 B = 64 B
-BSS_SIZE = OFF_NAV_STACK + MAX_NAV_DEPTH * 4                  # 0x2B80 (11,136 B)
+BSS_SIZE = OFF_NAV_STACK + MAX_NAV_DEPTH * 4                  # 0x3140 (12,608 B)
 
 
 def _pad4(n: int) -> int:
@@ -158,7 +189,7 @@ def _pad4(n: int) -> int:
 
 
 def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
-    """Build unswapped rodata ASCII string table."""
+    """Build unswapped rodata ASCII string and constant table."""
     blob = bytearray()
     sym: dict[str, int] = {}
 
@@ -179,6 +210,11 @@ def _build_rodata(rodata_base: int) -> tuple[bytes, dict[str, int]]:
     add_cstr("err_opendir", "ERR: CANNOT OPEN DIRECTORY")
     add_cstr("err_openfile", "ERR: CANNOT OPEN FILE")
     add_cstr("err_delete", "ERR: DELETE FAILED")
+    add_cstr("no_mtime", "--/--/-- --:--")
+
+    # Days per month table (non-leap year; 12 bytes)
+    sym["mdays"] = rodata_base + len(blob)
+    blob.extend(bytes([31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]))
 
     while len(blob) & 3:
         blob.append(0)
@@ -194,6 +230,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_STATE = bss_base + OFF_S_STATE
     S_VMODE = bss_base + OFF_S_VMODE
     S_ERR_KIND = bss_base + OFF_S_ERR_KIND
+    S_MEDIA_OK = bss_base + OFF_S_MEDIA_OK
     S_COUNT = bss_base + OFF_S_COUNT
     S_SEL = bss_base + OFF_S_SEL
     S_TOP = bss_base + OFF_S_TOP
@@ -206,6 +243,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     S_DIR_CNT = bss_base + OFF_S_DIR_CNT
     S_VNEXT = bss_base + OFF_S_VNEXT
     S_DEPTH = bss_base + OFF_S_DEPTH
+    S_VMTIME = bss_base + OFF_S_VMTIME
+    S_FREE_KB = bss_base + OFF_S_FREE_KB
+    S_TOT_KB = bss_base + OFF_S_TOT_KB
+    S_MI_CNT = bss_base + OFF_S_MI_CNT
 
     CUR_PATH = bss_base + OFF_CUR_PATH
     TMP_PATH = bss_base + OFF_TMP_PATH
@@ -214,11 +255,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     FS_NAME_BUF = bss_base + OFF_FS_NAME_BUF
     LFN_BUF = bss_base + OFF_LFN_BUF
     LINE_BUF = bss_base + OFF_LINE_BUF
+    MEDIA_INFO = bss_base + OFF_MEDIA_INFO
+    FS_TYPE_STR = bss_base + OFF_FS_TYPE_STR
     VIEW_BUF = bss_base + OFF_VIEW_BUF
     ENTRY_TABLE = bss_base + OFF_ENTRY_TABLE
     NAV_STACK = bss_base + OFF_NAV_STACK
 
-    buf = bytearray(0x2000)
+    buf = bytearray(0x2800)
     c = RxAsm(buf, 0)
 
     def call_api(api_off: int) -> None:
@@ -244,6 +287,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_b(VMODE_HEX, ind(R14))
     c.mov_l(S_ERR_KIND, R14)
     c.mov_b(ERR_NONE, ind(R14))
+    c.mov_l(S_MEDIA_OK, R14)
+    c.mov_b(0, ind(R14))
     c.mov_l(S_DEPTH, R14)
     c.mov_w(0, ind(R14))
     c.mov_l(S_STATE, R14)
@@ -252,7 +297,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.rts()
 
     # =========================================================================
-    # 2. Formatting helpers: fmt_hex8, fmt_hex16, fmt_hex32, fmt_u32_dec, fmt_size_r8
+    # 2. Formatting helpers: hex8/hex24/hex32, dec, dec2, size_r8, kb_compact, mtime
     # =========================================================================
     c.label("fmt_hex8")
     hex8_pc = c.pc
@@ -260,10 +305,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(2, R3)
     c.bra("fh_loop")
 
-    c.label("fmt_hex16")
-    hex16_pc = c.pc
-    c.shll(16, R2)
-    c.mov_l(4, R3)
+    c.label("fmt_hex24")
+    hex24_pc = c.pc
+    c.shll(8, R2)
+    c.mov_l(6, R3)
     c.bra("fh_loop")
 
     c.label("fmt_hex32")
@@ -281,6 +326,21 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.shll(4, R2)
     c.sub(1, R3)
     c.bne("fh_loop")
+    c.rts()
+
+    # fmt_dec2(R1 = dst, R2 = 0..99) -> advances R1 by 2
+    c.label("fmt_dec2")
+    dec2_pc = c.pc
+    c.mov_l(R2, R3)
+    c.mov_l(10, R4)
+    c.divu(R4, R2)
+    c.mov_l(R2, R4)
+    c.mul(10, R4)
+    c.sub(R4, R3)
+    c.add(ord("0"), R2)
+    c.mov_b(R2, postinc(R1))
+    c.add(ord("0"), R3)
+    c.mov_b(R3, postinc(R1))
     c.rts()
 
     c.label("fmt_u32_dec")
@@ -316,6 +376,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.popm(R6, R8)
     c.rts()
 
+    # fmt_size_r8(R1 = dst, R2 = size_bytes) -> writes 8-char right-aligned size
     c.label("fmt_size_r8")
     size_r8_pc = c.pc
     c.pushm(R6, R9)
@@ -367,8 +428,175 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.popm(R6, R9)
     c.rts()
 
+    # fmt_kb_compact(R1 = dst, R2 = kib) -> "<N>K" / "<M>.<T>M" / "<G>.<T>G"
+    c.label("fmt_kb_compact")
+    kb_compact_pc = c.pc
+    c.pushm(R6, R7)
+    c.mov_l(R2, R6)
+    c.mov_l(1024, R7)
+    c.cmp(R7, R6)
+    c.bgeu("fkc_mb")
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, "K")
+    c.popm(R6, R7)
+    c.rts()
+    c.label("fkc_mb")
+    c.mov_l(1024 * 1024, R7)
+    c.cmp(R7, R6)
+    c.bgeu("fkc_gb")
+    c.mov_l(R6, R2)
+    c.shlr(10, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, ".")
+    c.mov_l(R6, R2)
+    c.and_(1023, R2)
+    c.mul(10, R2)
+    c.shlr(10, R2)
+    c.add(ord("0"), R2)
+    c.mov_b(R2, postinc(R1))
+    c.store_ascii(R1, R4, "M")
+    c.popm(R6, R7)
+    c.rts()
+    c.label("fkc_gb")
+    c.mov_l(R6, R2)
+    c.shlr(20, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, ".")
+    c.mov_l(R6, R2)
+    c.shlr(10, R2)
+    c.and_(1023, R2)
+    c.mul(10, R2)
+    c.shlr(10, R2)
+    c.add(ord("0"), R2)
+    c.mov_b(R2, postinc(R1))
+    c.store_ascii(R1, R4, "G")
+    c.popm(R6, R7)
+    c.rts()
+
+    # fmt_mtime(R1 = dst, R2 = unix_epoch_u32) -> writes 14 chars "YY-MM-DD HH:MM" (or "--/--/-- --:--")
+    c.label("fmt_mtime")
+    mtime_pc = c.pc
+    c.pushm(R6, R10)
+    c.cmp(0, R2)
+    c.bne("fm_valid")
+    c.mov_l(sym["no_mtime"], R6)
+    c.label("fm_none_cp")
+    c.movu_b(postinc(R6), R4)
+    c.cmp(0, R4)
+    c.beq("fm_ret_early")
+    c.mov_b(R4, postinc(R1))
+    c.bra("fm_none_cp")
+    c.label("fm_ret_early")
+    c.popm(R6, R10)
+    c.rts()
+
+    c.label("fm_valid")
+    # Apply radio local UTC offset from *HostApiTable[API_UTC_OFFSET_ADDR]
+    # Signed 15-minute units (-56..+56 => -14:00..+14:00); ignore out-of-range values
+    c.mov_l(S_API, R14)
+    c.mov_l(ind(R14), R14)
+    c.mov_l(disp(R14, API_UTC_OFFSET_ADDR), R14)
+    c.cmp(0, R14)
+    c.beq("fm_tz_done")
+    c.movu_b(ind(R14), R6)
+    c.cmp(128, R6)
+    c.bltu("fm_tz_pos")
+    # Negative signed byte: mag = 256 - R6
+    c.mov_l(256, R7)
+    c.sub(R6, R7)
+    c.cmp(56, R7)
+    c.bgtu("fm_tz_done")
+    c.mul(900, R7)
+    c.cmp(R7, R2)
+    c.bltu("fm_tz_done")
+    c.sub(R7, R2)
+    c.bra("fm_tz_done")
+    c.label("fm_tz_pos")
+    c.cmp(56, R6)
+    c.bgtu("fm_tz_done")
+    c.mul(900, R6)
+    c.add(R6, R2)
+    c.label("fm_tz_done")
+
+    # days = epoch // 86400 (R6), rem = epoch % 86400 (R7)
+    c.mov_l(R2, R6)
+    c.mov_l(86400, R8)
+    c.divu(R8, R6)
+    c.mov_l(R6, R7)
+    c.mul(86400, R7)
+    c.sub(R7, R2, R7)                        # R7 = seconds within day
+
+    # Year loop (1970..2099: leap iff (year & 3) == 0)
+    c.mov_l(1970, R8)
+    c.label("fm_yr_loop")
+    c.mov_l(365, R9)
+    c.mov_l(R8, R10)
+    c.and_(3, R10)
+    c.cmp(0, R10)
+    c.bne("fm_yr_chk")
+    c.mov_l(366, R9)
+    c.label("fm_yr_chk")
+    c.cmp(R9, R6)
+    c.bltu("fm_yr_done")
+    c.sub(R9, R6)
+    c.add(1, R8)
+    c.bra("fm_yr_loop")
+    c.label("fm_yr_done")
+
+    # Month loop: R10 = 0 if leap else non-zero; R9 = month idx (0..11)
+    c.mov_l(0, R9)
+    c.label("fm_mo_loop")
+    c.mov_l(sym["mdays"], R14)
+    c.movu_b(idx(R9, R14), R4)
+    c.cmp(1, R9)
+    c.bne("fm_mo_chk")
+    c.cmp(0, R10)
+    c.bne("fm_mo_chk")
+    c.add(1, R4)                             # Feb = 29 in leap year
+    c.label("fm_mo_chk")
+    c.cmp(R4, R6)
+    c.bltu("fm_mo_done")
+    c.sub(R4, R6)
+    c.add(1, R9)
+    c.cmp(11, R9)
+    c.bltu("fm_mo_loop")
+    c.label("fm_mo_done")
+    c.add(1, R9)                             # month 1..12
+    c.add(1, R6)                             # day 1..31
+
+    # YY = year % 100
+    c.mov_l(R8, R2)
+    c.mov_l(100, R4)
+    c.divu(R4, R2)
+    c.mul(100, R2)
+    c.sub(R2, R8, R2)
+    c.call(dec2_pc)
+    c.store_ascii(R1, R4, "-")
+    c.mov_l(R9, R2)
+    c.call(dec2_pc)
+    c.store_ascii(R1, R4, "-")
+    c.mov_l(R6, R2)
+    c.call(dec2_pc)
+    c.store_ascii(R1, R4, " ")
+
+    # HH = rem // 3600, MM = (rem % 3600) // 60
+    c.mov_l(R7, R2)
+    c.mov_l(3600, R4)
+    c.divu(R4, R2)
+    c.mov_l(R2, R8)                          # save HH
+    c.call(dec2_pc)
+    c.store_ascii(R1, R4, ":")
+    c.mul(3600, R8)
+    c.sub(R8, R7, R2)
+    c.mov_l(60, R4)
+    c.divu(R4, R2)
+    c.call(dec2_pc)
+
+    c.popm(R6, R10)
+    c.rts()
+
     # =========================================================================
-    # 3. Path helpers
+    # 3. Path & Media Info helpers
     # =========================================================================
     c.label("entry_ptr")
     entry_ptr_pc = c.pc
@@ -399,7 +627,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
     c.call(entry_ptr_pc)
-    c.add(8, R1, R6)
+    c.add(ENTRY_NAME_OFF, R1, R6)
     c.label("bp_nm_loop")
     c.movu_b(postinc(R6), R1)
     c.mov_b(R1, postinc(R7))
@@ -445,8 +673,95 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.popm(R6, R7)
     c.rts()
 
+    # load_media_info(): queries API_FN_FS_MEDIA_INFO(1, MEDIA_INFO, &S_MI_CNT)
+    c.label("load_media_info")
+    media_info_pc = c.pc
+    c.pushm(R6, R8)
+    c.mov_l(S_MEDIA_OK, R14)
+    c.mov_b(0, ind(R14))
+    c.mov_l(MEDIA_INFO, R1)
+    c.mov_l(0, R2)
+    c.mov_l(128, R3)
+    c.sstr_b()
+    c.mov_l(S_MI_CNT, R14)
+    c.mov_l(0, R1)
+    c.mov_l(R1, ind(R14))
+
+    c.mov_l(1, R1)
+    c.mov_l(MEDIA_INFO, R2)
+    c.mov_l(S_MI_CNT, R3)
+    call_api(API_FN_FS_MEDIA_INFO)
+    c.cmp(0, R1)
+    c.bne("lmi_done", wide=True)
+    c.mov_l(S_MI_CNT, R14)
+    c.mov_l(ind(R14), R1)
+    c.cmp(0, R1)
+    c.beq("lmi_done", wide=True)
+
+    # Copy uppercase FS type string (MEDIA_INFO + MI_OFF_FS_TYPE, up to 7 chars)
+    c.mov_l(MEDIA_INFO + MI_OFF_FS_TYPE, R6)
+    c.mov_l(FS_TYPE_STR, R7)
+    c.mov_l(0, R8)
+    c.label("lmi_fs_cp")
+    c.cmp(7, R8)
+    c.beq("lmi_fs_end")
+    c.movu_b(postinc(R6), R4)
+    c.cmp(0, R4)
+    c.beq("lmi_fs_end")
+    c.cmp(ord("a"), R4)
+    c.bltu("lmi_fs_put")
+    c.cmp(ord("z") + 1, R4)
+    c.bgeu("lmi_fs_put")
+    c.sub(0x20, R4)
+    c.label("lmi_fs_put")
+    c.mov_b(R4, postinc(R7))
+    c.add(1, R8)
+    c.bra("lmi_fs_cp")
+    c.label("lmi_fs_end")
+    c.cmp(0, R8)
+    c.bne("lmi_fs_nul")
+    c.store_ascii(R7, R4, "FAT")
+    c.label("lmi_fs_nul")
+    c.mov_l(0, R4)
+    c.mov_b(R4, ind(R7))
+
+    # Compute total_kb and free_kb from clst_size, total_clst, free_clst
+    # Supports both clst_size >= 1024 (mul by clst_size >> 10) and 512B clusters (>> 1)
+    c.mov_l(MEDIA_INFO, R6)
+    c.mov_l(disp(R6, MI_OFF_CLST_SIZE), R7)
+    c.cmp(0, R7)
+    c.beq("lmi_done")
+    c.shlr(10, R7)                           # clst_kb = clst_size >> 10
+    c.cmp(0, R7)
+    c.beq("lmi_half_kb")
+    c.mov_l(disp(R6, MI_OFF_TOTAL_CLST), R1)
+    c.mul(R7, R1)
+    c.mov_l(S_TOT_KB, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(disp(R6, MI_OFF_FREE_CLST), R1)
+    c.mul(R7, R1)
+    c.mov_l(S_FREE_KB, R14)
+    c.mov_l(R1, ind(R14))
+    c.bra("lmi_set_ok")
+    c.label("lmi_half_kb")
+    c.mov_l(disp(R6, MI_OFF_TOTAL_CLST), R1)
+    c.shlr(1, R1)
+    c.mov_l(S_TOT_KB, R14)
+    c.mov_l(R1, ind(R14))
+    c.mov_l(disp(R6, MI_OFF_FREE_CLST), R1)
+    c.shlr(1, R1)
+    c.mov_l(S_FREE_KB, R14)
+    c.mov_l(R1, ind(R14))
+    c.label("lmi_set_ok")
+    c.mov_l(S_MEDIA_OK, R14)
+    c.mov_b(1, ind(R14))
+
+    c.label("lmi_done")
+    c.popm(R6, R8)
+    c.rts()
+
     # =========================================================================
-    # 4. load_dir() -- enumerates CUR_PATH via HostApiTable GRP_FS calls
+    # 4. load_dir() -- enumerates CUR_PATH + caches SD media_info
     # =========================================================================
     c.label("load_dir")
     load_dir_pc = c.pc
@@ -460,7 +775,6 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(LFN_BUF, R14)
     c.mov_b(0, ind(R14))
 
-    # opendir(CUR_PATH, &S_FD, FS_ATTR_BUF) via managed Loader wrapper
     c.mov_l(CUR_PATH, R1)
     c.mov_l(S_FD, R2)
     c.mov_l(FS_ATTR_BUF, R3)
@@ -470,7 +784,6 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.cmp(0, R1)
     c.beq("ld_open_ok")
 
-    # Determine ERR_NO_SD vs ERR_OPENDIR via *HostApiTable[API_SD_STATE_ADDR]
     c.mov_l(S_API, R14)
     c.mov_l(ind(R14), R14)
     c.mov_l(disp(R14, API_SD_STATE_ADDR), R14)
@@ -593,10 +906,12 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R1)
     c.mov_w(R1, disp(R10, 2))
     c.mov_l(FS_DIRENT_BUF, R9)
-    c.mov_l(disp(R9, 0x14), R1)
+    c.mov_l(disp(R9, 0x14), R1)              # size
     c.mov_l(R1, disp(R10, 4))
+    c.mov_l(disp(R9, 0x1C), R1)              # mtime (UTC UNIX epoch seconds)
+    c.mov_l(R1, disp(R10, 8))
 
-    c.add(8, R10, R1)
+    c.add(ENTRY_NAME_OFF, R10, R1)
     c.mov_l(0, R3)
     c.label("ld_cp_name")
     c.movu_b(postinc(R12), R4)
@@ -644,6 +959,9 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_FD, R14)
     c.mov_l(ind(R14), R1)
     call_api(API_FN_FS_CLOSEDIR)
+
+    # Refresh SD card filesystem format & capacity info
+    c.call(media_info_pc)
 
     c.mov_l(S_COUNT, R14)
     c.mov_w(R6, ind(R14))
@@ -828,7 +1146,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(272, R1)
     c.cmp(R1, R6)
     c.bltu("ru_clr")
-    c.mov_l(264, R1)
+    c.mov_l(FOOTER_Y, R1)
     call_api(API_FN_BLIT_STRIP)
 
     c.mov_l(S_STATE, R14)
@@ -841,6 +1159,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.beq("ru_err", wide=True)
 
     # --- 7a. Browser UI (ST_BROWSE) ---
+    # Header (y=0)
     c.mov_l(CUR_PATH, R7)
     c.mov_l(0, R8)
     c.label("rb_plen")
@@ -870,10 +1189,47 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
-    # Sub-header (y=18)
+    # Sub-header (y=16): "<FS> <FREE>/<TOT>  <N> ITM <SEL>/<N>" (or fallback without media_info)
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_COUNT, R14)
     c.movu_w(ind(R14), R7)
+    c.mov_l(S_MEDIA_OK, R14)
+    c.movu_b(ind(R14), R8)
+    c.cmp(0, R8)
+    c.beq("rb_sub_nomedia", wide=True)
+    c.mov_l(FS_TYPE_STR, R8)
+    c.label("rb_sub_fscp")
+    c.movu_b(postinc(R8), R4)
+    c.cmp(0, R4)
+    c.beq("rb_sub_fsdone")
+    c.mov_b(R4, postinc(R1))
+    c.bra("rb_sub_fscp")
+    c.label("rb_sub_fsdone")
+    c.store_ascii(R1, R4, " ")
+    c.mov_l(S_FREE_KB, R14)
+    c.mov_l(ind(R14), R2)
+    c.call(kb_compact_pc)
+    c.store_ascii(R1, R4, "/")
+    c.mov_l(S_TOT_KB, R14)
+    c.mov_l(ind(R14), R2)
+    c.call(kb_compact_pc)
+    c.store_ascii(R1, R4, "  ")
+    c.mov_l(R7, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, " ITM")
+    c.cmp(0, R7)
+    c.beq("rb_sub_end", wide=True)
+    c.store_ascii(R1, R4, " ")
+    c.mov_l(S_SEL, R14)
+    c.movu_w(ind(R14), R2)
+    c.add(1, R2)
+    c.call(dec_pc)
+    c.store_ascii(R1, R4, "/")
+    c.mov_l(R7, R2)
+    c.call(dec_pc)
+    c.bra("rb_sub_end", wide=True)
+
+    c.label("rb_sub_nomedia")
     c.mov_l(R7, R2)
     c.call(dec_pc)
     c.store_ascii(R1, R4, " ITEMS")
@@ -891,7 +1247,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(LINE_BUF, R1)
-    c.mov_l(18, R2)
+    c.mov_l(16, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_SUB_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -905,6 +1261,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     call_api(API_FN_DRAW_TEXT)
     c.bra("rb_footer", wide=True)
 
+    # Browser list: 14 rows x 50 chars: "> "(2) + name(24, padded to 25) + "YY-MM-DD HH:MM "(15) + size(8)
     c.label("rb_list")
     c.mov_l(0, R8)
     c.label("rb_row_loop")
@@ -931,10 +1288,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.store_ascii(R1, R4, "  ")
 
     c.label("rb_name_cp")
-    c.add(8, R10, R12)
+    c.add(ENTRY_NAME_OFF, R10, R12)
     c.mov_l(0, R13)
     c.label("rb_nm_ch")
-    c.cmp(39, R13)
+    c.cmp(24, R13)
     c.beq("rb_nm_pad")
     c.movu_b(postinc(R12), R4)
     c.cmp(0, R4)
@@ -943,16 +1300,22 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.add(1, R13)
     c.bra("rb_nm_ch")
     c.label("rb_nm_pad")
-    c.mov_l(40, R2)
+    c.mov_l(25, R2)
     c.mov_l(ord(" "), R4)
     c.label("rb_pad_loop")
     c.cmp(R2, R13)
-    c.bgeu("rb_size_col")
+    c.bgeu("rb_mtime_col")
     c.mov_b(R4, postinc(R1))
     c.add(1, R13)
     c.bra("rb_pad_loop")
 
-    c.label("rb_size_col")
+    # Modified time column: "YY-MM-DD HH:MM " (15 chars)
+    c.label("rb_mtime_col")
+    c.mov_l(disp(R10, 8), R2)
+    c.call(mtime_pc)
+    c.store_ascii(R1, R4, " ")
+
+    # Size / <DIR> column (8 chars right-aligned)
     c.movu_b(ind(R10), R12)
     c.cmp(0, R12)
     c.beq("rb_file_sz")
@@ -992,13 +1355,13 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     c.label("rb_footer")
     c.mov_l(sym["hint_browse"], R1)
-    c.mov_l(260, R2)
+    c.mov_l(FOOTER_Y, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
     c.bra("ru_ret", wide=True)
 
-    # --- 7b. File Viewer UI (ST_VIEW: HEX or TEXT) ---
+    # --- 7b. File Viewer UI (ST_VIEW: HEX 14x10 or TEXT 14x50) ---
     c.label("ru_view")
     c.mov_l(LINE_BUF, R1)
     c.mov_l(S_VMODE, R14)
@@ -1014,7 +1377,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_SEL, R1)
     c.movu_w(ind(R1), R1)
     c.call(entry_ptr_pc)
-    c.add(8, R1, R8)
+    c.add(ENTRY_NAME_OFF, R1, R8)
     c.pop(R1)
     c.mov_l(44, R9)
     c.label("rv_nm_cp")
@@ -1033,20 +1396,24 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
+    # Viewer sub-header (y=16): "OFF 00000000 / 123634B  26-12-20 11:52"
     c.mov_l(LINE_BUF, R1)
     c.store_ascii(R1, R4, "OFF ")
     c.mov_l(S_VOFF, R14)
     c.mov_l(ind(R14), R2)
     c.call(hex32_pc)
-    c.store_ascii(R1, R4, "  SIZE ")
+    c.store_ascii(R1, R4, " / ")
     c.mov_l(S_VSIZE, R14)
     c.mov_l(ind(R14), R2)
     c.call(dec_pc)
-    c.store_ascii(R1, R4, " B")
+    c.store_ascii(R1, R4, "B  ")
+    c.mov_l(S_VMTIME, R14)
+    c.mov_l(ind(R14), R2)
+    c.call(mtime_pc)
     c.mov_l(0, R4)
     c.mov_b(R4, postinc(R1))
     c.mov_l(LINE_BUF, R1)
-    c.mov_l(18, R2)
+    c.mov_l(16, R2)
     c.mov_l(COL_CYAN, R3)
     c.mov_l(COL_SUB_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -1068,11 +1435,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.cmp(VMODE_HEX, R7)
     c.bne("rv_text_mode", wide=True)
 
-    # HEX mode
+    # HEX mode: 14 rows x 10 bytes/row (48 chars/line: "000000: XX ... XX ..........")
     c.mov_l(0, R9)
     c.label("rvh_row")
     c.mov_l(R9, R10)
-    c.shll(3, R10)
+    c.mul(VIEW_HEX_COLS, R10)
     c.cmp(R8, R10)
     c.bltu("rvh_row_has")
     c.bra("rv_footer", wide=True)
@@ -1082,7 +1449,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(S_VOFF, R14)
     c.mov_l(ind(R14), R2)
     c.add(R10, R2)
-    c.call(hex16_pc)
+    c.call(hex24_pc)
     c.store_ascii(R1, R4, ": ")
 
     c.mov_l(0, R11)
@@ -1099,7 +1466,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.store_ascii(R1, R4, "   ")
     c.label("rvh_hex_next")
     c.add(1, R11)
-    c.cmp(8, R11)
+    c.cmp(VIEW_HEX_COLS, R11)
     c.bltu("rvh_hex")
 
     c.mov_l(0, R11)
@@ -1118,7 +1485,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("rvh_put")
     c.mov_b(R4, postinc(R1))
     c.add(1, R11)
-    c.cmp(8, R11)
+    c.cmp(VIEW_HEX_COLS, R11)
     c.bltu("rvh_asc")
     c.label("rvh_asc_end")
     c.mov_l(0, R4)
@@ -1139,7 +1506,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.label("rvh_end")
     c.bra("rv_footer", wide=True)
 
-    # TEXT mode
+    # TEXT mode: 14 rows x 50 chars/row
     c.label("rv_text_mode")
     c.mov_l(0, R9)
     c.mov_l(0, R10)
@@ -1191,7 +1558,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     c.label("rv_footer")
     c.mov_l(sym["hint_view"], R1)
-    c.mov_l(260, R2)
+    c.mov_l(FOOTER_Y, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -1216,7 +1583,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
 
-    c.add(8, R7, R1)
+    c.add(ENTRY_NAME_OFF, R7, R1)
     c.mov_l(64, R2)
     c.mov_l(COL_WHITE, R3)
     c.mov_l(COL_BG, R4)
@@ -1238,7 +1605,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
     c.label("rdc_foot")
     c.mov_l(sym["hint_del"], R1)
-    c.mov_l(260, R2)
+    c.mov_l(FOOTER_Y, R2)
     c.mov_l(COL_RED, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -1296,7 +1663,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     call_api(API_FN_DRAW_TEXT)
 
     c.mov_l(sym["hint_err"], R1)
-    c.mov_l(260, R2)
+    c.mov_l(FOOTER_Y, R2)
     c.mov_l(COL_MUTED, R3)
     c.mov_l(COL_HDR_BG, R4)
     call_api(API_FN_DRAW_TEXT)
@@ -1310,7 +1677,6 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     # =========================================================================
     c.label("on_key")
     off_on_key = c.pc
-    # Remap to match internal register layout: R4=row0, R1=row1, R3=row2
     c.mov_l(R1, R4)
     c.mov_l(R2, R1)
 
@@ -1338,8 +1704,8 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.call(parent_pc)
     c.cmp(0, R1)
     c.beq("ok_noop", wide=True)
-    c.mov_l(0, R2)                           # default sel = 0
-    c.mov_l(0, R3)                           # default top = 0
+    c.mov_l(0, R2)
+    c.mov_l(0, R3)
     c.mov_l(S_DEPTH, R5)
     c.movu_w(ind(R5), R4)
     c.cmp(0, R4)
@@ -1450,8 +1816,11 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.bra("ok_redraw", wide=True)
 
     c.label("kb_open_file")
-    c.mov_l(disp(R1, 4), R2)
+    c.mov_l(disp(R1, 4), R2)                 # size
     c.mov_l(S_VSIZE, R5)
+    c.mov_l(R2, ind(R5))
+    c.mov_l(disp(R1, 8), R2)                 # mtime
+    c.mov_l(S_VMTIME, R5)
     c.mov_l(R2, ind(R5))
     c.mov_l(S_VOFF, R5)
     c.mov_l(0, R2)
@@ -1497,7 +1866,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(VIEW_PAGE_HEX, R2)
     c.bra("kv_sub_off")
     c.label("kv_up_txt")
-    c.mov_l(128, R2)
+    c.mov_l(256, R2)
     c.bra("kv_sub_off")
 
     c.label("kv_chk_down")
@@ -1526,7 +1895,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(VIEW_PAGE_HEX * 4, R2)
     c.bra("kv_sub_off")
     c.label("kv_lt_txt")
-    c.mov_l(VIEW_PAGE_TXT, R2)
+    c.mov_l(512, R2)
 
     c.label("kv_sub_off")
     c.mov_l(S_VOFF, R5)
@@ -1553,7 +1922,7 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
     c.mov_l(VIEW_PAGE_HEX * 4, R2)
     c.bra("kv_add_off")
     c.label("kv_rt_txt")
-    c.mov_l(VIEW_PAGE_TXT, R2)
+    c.mov_l(512, R2)
 
     c.label("kv_add_off")
     c.mov_l(S_VOFF, R5)
@@ -1639,6 +2008,9 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
         "off_on_exit": off_on_exit,
         "dec_pc": dec_pc,
         "size_r8_pc": size_r8_pc,
+        "kb_compact_pc": kb_compact_pc,
+        "mtime_pc": mtime_pc,
+        "media_info_pc": media_info_pc,
         "entry_ptr_pc": entry_ptr_pc,
         "build_path_pc": build_path_pc,
         "parent_pc": parent_pc,
@@ -1651,12 +2023,10 @@ def _assemble(rodata_base: int, bss_base: int) -> tuple[bytes, bytes, dict[str, 
 
 def build_sd_files_app_with_info() -> tuple[bytes, dict[str, int]]:
     """Build ``SD_FILES.APP`` binary using two-pass linking, returning ``(blob, info)``."""
-    # Pass 1: measure exact code + rodata sizes using same-width APP_LOAD_BASE placeholders
-    p1_code, p1_ro, _ = _assemble(APP_LOAD_BASE + 0x1000, APP_LOAD_BASE + 0x1400)
+    p1_code, p1_ro, _ = _assemble(APP_LOAD_BASE + 0x1800, APP_LOAD_BASE + 0x1C00)
     rodata_base = APP_LOAD_BASE + _pad4(len(p1_code))
     bss_base = rodata_base + _pad4(len(p1_ro))
 
-    # Pass 2: assemble with final linked addresses and verify stability
     rx_code, rodata, info = _assemble(rodata_base, bss_base)
     assert _pad4(len(rx_code)) == _pad4(len(p1_code)), (
         f"Two-pass code size drift: {len(p1_code)} -> {len(rx_code)}"
@@ -1672,14 +2042,14 @@ def build_sd_files_app_with_info() -> tuple[bytes, dict[str, int]]:
         off_on_key=info["off_on_key"],
         off_on_render=info["off_on_render"],
         off_on_exit=info["off_on_exit"],
-        required_caps=CAP_CORE_UI | CAP_FS_READ | CAP_FS_WRITE,
+        required_caps=CAP_CORE_UI | CAP_FS_READ | CAP_FS_WRITE | CAP_FS_EXT,
         app_ver=APP_VER,
     )
     return blob, info
 
 
 def build_sd_files_app() -> bytes:
-    """Build and return the complete ``SD_FILES.APP`` binary (ABI v1)."""
+    """Build and return the complete ``SD_FILES.APP`` binary (ABI v1.1)."""
     blob, _ = build_sd_files_app_with_info()
     return blob
 

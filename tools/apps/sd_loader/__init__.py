@@ -100,7 +100,7 @@ from tools.apps.sd_loader.font6x12 import (
     build_font_blob,
 )
 
-APP_VER = 0x00010001  # v1.0.1
+APP_VER = 0x00010100  # v1.1.0 (ABI v1.1 + CAP_FS_EXT)
 RES_VER = 1
 CODE_RESERVE = 0x1800  # 6 KiB slot in component1 Code Pool
 
@@ -421,9 +421,22 @@ def install(
         c.mov_b(R5, ind(R14))
         c.label(lbl_done)
 
+    # Shared zero-buffer helper for GRP_FS ops that reject NULL attr pointers
+    # Preserves R1..R3 so callers can simply assign FS_ATTR_BUF to their attr reg.
+    c.label("zero_fs_attr_buf")
+    zero_fs_attr_pc = c.pc
+    c.pushm(R1, R3)
+    c.mov_l(FS_ATTR_BUF, R1)
+    c.mov_l(0, R2)
+    c.mov_l(64, R3)
+    c.sstr_b()
+    c.popm(R1, R3)
+    c.rts()
+
     # Shared wait + inflight decrement tail for submit-and-wait wrappers
     c.label("fs_wait_inflight")
     c.mov_l(0x46, R2)
+    c.label("fs_wait_inflight_r2")
     c.call(p.fn_fs_wait)
     _dec_inflight("fwi_ret")
     c.rts()
@@ -515,6 +528,11 @@ def install(
     c.rts()
     c.label("wfod_slot_ok")
     c.mov_l(R2, R7)                          # R7 = &dir_fd_out
+    c.cmp(0, R3)
+    c.bne("wfod_attr_ok")
+    c.call(zero_fs_attr_pc)
+    c.mov_l(FS_ATTR_BUF, R3)
+    c.label("wfod_attr_ok")
     _inc_inflight()
     c.call(p.fn_fs_opendir_submit)
     c.mov_l(0x46, R2)
@@ -578,20 +596,25 @@ def install(
     wrap_fs_read_pc = _emit_submit_wrapper("wrap_fs_read", p.fn_fs_read_submit)
     wrap_fs_write_pc = _emit_submit_wrapper("wrap_fs_write", p.fn_fs_write_submit)
     wrap_fs_lseek_pc = _emit_submit_wrapper("wrap_fs_lseek", p.fn_fs_lseek_submit)
-    wrap_fs_mkdir_pc = _emit_submit_wrapper("wrap_fs_mkdir", p.fn_fs_mkdir_submit)
 
-    # Stock fn_fs_rmdir_submit does NOT accept R2 == 0 (returns 0xFFFFB9F3);
+    # Stock fn_fs_mkdir_submit / fn_fs_rmdir_submit do NOT accept NULL attr pointers;
     # supply a zeroed 64-byte FS_ATTR_BUF when the app passes NULL.
+    c.label("wrap_fs_mkdir")
+    wrap_fs_mkdir_pc = c.pc
+    c.cmp(0, R3)
+    c.bne("wfmk_call")
+    c.call(zero_fs_attr_pc)
+    c.mov_l(FS_ATTR_BUF, R3)
+    c.label("wfmk_call")
+    _inc_inflight()
+    c.call(p.fn_fs_mkdir_submit)
+    c.bra("fs_wait_inflight", wide=True)
+
     c.label("wrap_fs_rmdir")
     wrap_fs_rmdir_pc = c.pc
     c.cmp(0, R2)
     c.bne("wfrd_call")
-    c.push_l(R1)
-    c.mov_l(FS_ATTR_BUF, R1)
-    c.mov_l(0, R2)
-    c.mov_l(64, R3)
-    c.sstr_b()
-    c.pop(R1)
+    c.call(zero_fs_attr_pc)
     c.mov_l(FS_ATTR_BUF, R2)
     c.label("wfrd_call")
     _inc_inflight()
@@ -600,6 +623,19 @@ def install(
 
     wrap_fs_readdir_pc = _emit_submit_wrapper("wrap_fs_readdir", p.fn_fs_readdir_submit)
     wrap_fs_unlink_pc = _emit_submit_wrapper("wrap_fs_unlink", p.fn_fs_unlink_submit)
+
+    # Extended FS wrappers (CAP_FS_EXT, ABI v1.1): media_info waits on flag 0x44!
+    c.label("wrap_fs_media_info")
+    wrap_fs_media_info_pc = c.pc
+    _inc_inflight()
+    c.call(p.fn_fs_media_info_submit)
+    c.mov_l(0x44, R2)
+    c.bra("fs_wait_inflight_r2", wide=True)
+
+    wrap_fs_stat_pc = _emit_submit_wrapper("wrap_fs_stat", p.fn_fs_stat_submit)
+    wrap_fs_rename_pc = _emit_submit_wrapper("wrap_fs_rename", p.fn_fs_rename_submit)
+    wrap_fs_setattr_pc = _emit_submit_wrapper("wrap_fs_setattr", p.fn_fs_setattr_submit)
+    wrap_fs_sync_pc = _emit_submit_wrapper("wrap_fs_sync", p.fn_fs_sync_submit)
 
     # =========================================================================
     # 1c. Unified App Cleanup: cleanup_app() -> R1 = 0 (clean) / 1 (blocked: inflight > 0)
@@ -2339,6 +2375,11 @@ def install(
         "wrap_fs_readdir_pc": wrap_fs_readdir_pc,
         "wrap_fs_closedir_pc": wrap_fs_closedir_pc,
         "wrap_fs_unlink_pc": wrap_fs_unlink_pc,
+        "wrap_fs_media_info_pc": wrap_fs_media_info_pc,
+        "wrap_fs_stat_pc": wrap_fs_stat_pc,
+        "wrap_fs_rename_pc": wrap_fs_rename_pc,
+        "wrap_fs_setattr_pc": wrap_fs_setattr_pc,
+        "wrap_fs_sync_pc": wrap_fs_sync_pc,
         "build_path_pc": build_path_pc,
         "load_dir_pc": load_dir_pc,
         "load_app_pc": load_app_pc,
@@ -2396,6 +2437,12 @@ def populate_host_api_table(
         BASE + p.fn_spi_read,               # 0x7C API_FN_SPI_READ
         BASE + p.fn_spi_pin_a,              # 0x80 API_FN_SPI_PIN_A
         BASE + p.fn_spi_pin_b,              # 0x84 API_FN_SPI_PIN_B
+        BASE + info["wrap_fs_media_info_pc"],  # 0x88 API_FN_FS_MEDIA_INFO
+        BASE + info["wrap_fs_stat_pc"],     # 0x8C API_FN_FS_STAT
+        BASE + info["wrap_fs_rename_pc"],   # 0x90 API_FN_FS_RENAME
+        BASE + info["wrap_fs_setattr_pc"],  # 0x94 API_FN_FS_SETATTR
+        BASE + info["wrap_fs_sync_pc"],     # 0x98 API_FN_FS_SYNC
+        p.ram_utc_offset,                   # 0x9C API_UTC_OFFSET_ADDR
     )
     assert len(entries) == HOST_API_COUNT
     pack_into(f">{HOST_API_COUNT}I", buf, api_off, *entries)
