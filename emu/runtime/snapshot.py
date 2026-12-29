@@ -124,10 +124,18 @@ def build_manifest(session: EmuMachine) -> dict[str, Any]:
             "status": str(session.status),
             "firmware_warning": session.firmware_warning,
             "active_key": session._active_key,
-            "pressed_key": session._pressed_key,
-            "key_events": [[int(t), k] for t, k in session._key_events],
-            "key_ready": int(session._key_ready),
-            "hold_start": session._hold_start,
+            "active_keys": sorted(session._active_keys),
+            "pressed_keys": sorted(session._pressed_keys),
+            "key_events": [
+                [int(ev[0]), ev[1], bool(ev[2])] if len(ev) == 3 else [int(ev[0]), ev[1], ev[1] is not None]
+                for ev in session._key_events
+            ],
+            "key_ready": (
+                {str(k): int(v) for k, v in session._key_ready.items()}
+                if isinstance(session._key_ready, dict)
+                else int(session._key_ready)
+            ),
+            "held_keys": {str(k): int(v) for k, v in session._held_keys.items()},
             "encoders": [int(x) for x in session._encoders],
             "encoder_events": [[int(t), int(i), int(d)] for t, i, d in session._encoder_events],
             "stall_anchor": session._stall_anchor,
@@ -629,11 +637,23 @@ def apply_snapshot(
     session.exec_wall_ms = float(sess_d["exec_wall_ms"])
     session.status = str(sess_d["status"])
     session.firmware_warning = sess_d.get("firmware_warning")
-    session._active_key = sess_d["active_key"]
-    session._pressed_key = sess_d["pressed_key"]
-    session._key_events = deque((int(t), k) for t, k in sess_d["key_events"])
-    session._key_ready = int(sess_d["key_ready"])
-    session._hold_start = sess_d["hold_start"]
+    if "active_keys" in sess_d:
+        session._active_keys = {str(k) for k in sess_d["active_keys"]}
+    else:
+        session._active_keys = {str(sess_d["active_key"])} if sess_d.get("active_key") else set()
+    if "pressed_keys" in sess_d:
+        session._pressed_keys = {str(k) for k in sess_d["pressed_keys"]}
+    else:
+        session._pressed_keys = {str(sess_d["pressed_key"])} if sess_d.get("pressed_key") else set()
+    raw_events = sess_d["key_events"]
+    session._key_events = deque(
+        (int(ev[0]), ev[1], bool(ev[2])) if len(ev) == 3 else (int(ev[0]), ev[1], ev[1] is not None)
+        for ev in raw_events
+    )
+    raw_ready = sess_d["key_ready"]
+    session._key_ready = {str(k): int(v) for k, v in raw_ready.items()} if isinstance(raw_ready, dict) else {}
+    raw_held = sess_d.get("held_keys")
+    session._held_keys = {str(k): int(v) for k, v in raw_held.items()} if isinstance(raw_held, dict) else {}
     session._encoders = [int(x) for x in sess_d["encoders"]]
     session._encoder_events = deque((int(t), int(i), int(d)) for t, i, d in sess_d["encoder_events"])
     session._stall_anchor = sess_d["stall_anchor"]
@@ -700,6 +720,7 @@ def apply_snapshot(
     _copy_into_bytearray(icu.irqflte, _hex_to_bytes(icu_d["irqflte"], expected_len=len(icu.irqflte), name="icu.irqflte"), "icu.irqflte")
     _copy_into_bytearray(icu.irqfltc, _hex_to_bytes(icu_d["irqfltc"], expected_len=len(icu.irqfltc), name="icu.irqfltc"), "icu.irqfltc")
     icu.delivered = [int(x) for x in icu_d["delivered"]]
+    icu.sync_route_cache()
 
     # Apply TimerUnit.
     timers = session.timers

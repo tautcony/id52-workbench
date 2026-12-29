@@ -139,7 +139,7 @@ class SnapshotTests(unittest.TestCase):
         session.firmware_warning = "test warning"
         session._active_key = "MENU"
         session._pressed_key = "MENU"
-        session._key_events.append((1240, None))
+        session._key_events.append((1240, None, False))
         session._key_ready = 1230
         session._hold_start = 1200
         session._encoders = [3, -2]
@@ -248,7 +248,7 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(restored.status, "max_steps")
         self.assertEqual(restored.firmware_warning, "test warning")
         self.assertEqual(restored._active_key, "MENU")
-        self.assertEqual(list(restored._key_events), [(1240, None)])
+        self.assertEqual(list(restored._key_events), [(1240, None, False)])
         self.assertEqual(restored._encoders, [3, -2])
         self.assertEqual(list(restored._encoder_events), [(1250, 0, 1)])
 

@@ -189,6 +189,13 @@ def emit_bus(c, b):
             c.shll(8, R2, R4)
             c.and_(0x3FFF, R4)
             put(R4, ADDR)
+            # First $2006 write also updates t[11:10] (base nametable select in CTRL[1:0]).
+            get(CTRL, R4)
+            c.and_(0xFC, R4)
+            c.shlr(2, R2, R5)
+            c.and_(3, R5)
+            c.or_(R5, R4)
+            put(R4, CTRL)
             c.rts()
             c.label("low")
             get(ADDR, R4)

@@ -229,6 +229,7 @@ class EmuMachine:
         )
         self.timers.install(self.mem)
         self.icu.before_ir_read = self.timers.sync_irqs
+        self.icu._on_ier_enable = self.timers.check_deadline_after_route_change
         self.gpio = GpioController()
         self.gpio.install(self.mem)
         self.adc = S12AdController()
@@ -322,15 +323,18 @@ class EmuMachine:
         if hasattr(self.dsp, "attach_audio"):
             self.dsp.attach_audio(self.audio)
 
-        self._active_key: str | None = None
-        self._pressed_key: str | None = None
-        self._key_events: deque[tuple[int, str | None]] = deque()
-        self._key_ready = 0
-        self._hold_start: int | None = None
+        self._active_keys: set[str] = set()
+        self._pressed_keys: set[str] = set()
+        self._key_events: deque[tuple[int, str | None, bool]] = deque()
+        self._key_ready: dict[str, int] = {}
+        self._last_release_ready = 0
+        self._held_keys: dict[str, int] = {}
         self._encoders = [0, 0]
         self._encoder_events: deque[tuple[int, int, int]] = deque()
 
         self.cpu = RxCpu(self.mem, self.hooks)
+        cpu = self.cpu
+        self.timers._get_steps = lambda: cpu.steps
         self.display_text = DisplayText(self)
         self.cpu.pc = self.mem.read_u32(0xFFFFFFFC)
         self.mem.current_tick = 0
@@ -403,12 +407,13 @@ class EmuMachine:
             "rtc_start": self.rtc.start,
             "rtc_epoch": self.rtc.epoch_ms,
             "key_events": list(self._key_events),
-            "key_ready": self._key_ready,
-            "hold_start": self._hold_start,
+            "key_ready": dict(self._key_ready),
+            "last_release_ready": self._last_release_ready,
+            "held_keys": dict(self._held_keys),
             "encoders": list(self.subcpu.encoders) if self.subcpu is not None else list(self._encoders),
             "encoder_events": list(self._encoder_events),
-            "active_key": self._active_key,
-            "pressed_key": self._pressed_key,
+            "active_keys": set(self._active_keys),
+            "pressed_keys": set(self._pressed_keys),
             "keypad": self.keypad.snapshot() if self.keypad is not None else None,
         }
         self._reset(boot_steps=0)
@@ -428,18 +433,37 @@ class EmuMachine:
         self.rtc.epoch_ms = saved["rtc_epoch"]
         self.rtc._last_second = self.rtc.seconds(self.ticks)
         self._key_events = deque(saved["key_events"])
-        self._key_ready = saved["key_ready"]
-        self._hold_start = saved["hold_start"]
+        self._key_ready = dict(saved["key_ready"])
+        self._last_release_ready = saved["last_release_ready"]
+        self._held_keys = dict(saved["held_keys"])
         if self.subcpu is not None:
             self.subcpu.encoders = list(saved["encoders"])
         self._encoders = list(saved["encoders"])
         self._encoder_events = deque(saved["encoder_events"])
-        self._active_key = saved["active_key"]
-        self._pressed_key = saved["pressed_key"]
+        self._active_keys = set(saved["active_keys"])
+        self._pressed_keys = set(saved["pressed_keys"])
         if self.keypad is not None:
             self.keypad.restore(saved["keypad"])
         self._deep_standby = False
         self._deep_wake_pending = False
+        self.status = "reset"
+
+    def _apply_software_reset(self) -> None:
+        resets = self.system.software_resets
+        ticks = self.ticks
+        exec_wall_ms = self.exec_wall_ms
+        utc_epoch = self.utc_epoch
+        rtc_start = self.rtc.start
+        rtc_epoch = self.rtc.epoch_ms
+        self._reset(boot_steps=0)
+        self.system.software_resets = resets
+        self.ticks = ticks
+        self.mem.current_tick = ticks
+        self.exec_wall_ms = exec_wall_ms
+        self.utc_epoch = utc_epoch
+        self.rtc.start = rtc_start
+        self.rtc.epoch_ms = rtc_epoch
+        self.rtc._last_second = self.rtc.seconds(ticks)
         self.status = "reset"
 
     def _run_steps(self, count: int) -> None:
@@ -451,45 +475,43 @@ class EmuMachine:
             self._wake_from_deep_standby()
         end_steps = self.cpu.steps + count
         try:
-            while self.cpu.steps < end_steps:
-                self.timers.sync(self.cpu.steps)
-                self.icu.deliver_to(self.cpu)
-                next_ev = self.timers.next_event_steps(self.cpu.steps, sync_first=False)
-                limit = end_steps if next_ev is None else min(end_steps, next_ev)
-                budget = limit - self.cpu.steps
-                if budget <= 0:
-                    break
-                if self.cpu.waiting:
-                    if self.system.dpsby:
+            native_status = self.cpu.run_until(end_steps)
+            if native_status is not None:
+                if self._software_reset_pending or native_status == "reset":
+                    self._apply_software_reset()
+                elif native_status == "deep_standby" or (self.cpu.waiting and self.system.dpsby):
+                    self._enter_deep_standby()
+                else:
+                    self.status = native_status
+            else:
+                while self.cpu.steps < end_steps:
+                    self.timers.sync(self.cpu.steps)
+                    self.icu.deliver_to(self.cpu)
+                    next_ev = self.timers.next_interrupt_steps(self.cpu.steps, sync_first=False)
+                    limit = end_steps if next_ev is None else min(end_steps, next_ev)
+                    budget = limit - self.cpu.steps
+                    if budget <= 0:
+                        break
+                    if self.cpu.waiting:
+                        if self.system.dpsby:
+                            self._enter_deep_standby()
+                            break
+                        self.cpu.steps = limit
+                        self.status = "waiting"
+                        continue
+                    self.timers._slice_limit = limit
+                    try:
+                        self.status = self.cpu.run(max_steps=budget)
+                    finally:
+                        self.timers._slice_limit = 0
+                    if self._software_reset_pending:
+                        self._apply_software_reset()
+                        break
+                    if self.cpu.waiting and self.system.dpsby:
                         self._enter_deep_standby()
                         break
-                    self.cpu.steps = limit
-                    self.status = "waiting"
-                    continue
-                self.status = self.cpu.run(max_steps=budget)
-                if self._software_reset_pending:
-                    resets = self.system.software_resets
-                    ticks = self.ticks
-                    exec_wall_ms = self.exec_wall_ms
-                    utc_epoch = self.utc_epoch
-                    rtc_start = self.rtc.start
-                    rtc_epoch = self.rtc.epoch_ms
-                    self._reset(boot_steps=0)
-                    self.system.software_resets = resets
-                    self.ticks = ticks
-                    self.mem.current_tick = ticks
-                    self.exec_wall_ms = exec_wall_ms
-                    self.utc_epoch = utc_epoch
-                    self.rtc.start = rtc_start
-                    self.rtc.epoch_ms = rtc_epoch
-                    self.rtc._last_second = self.rtc.seconds(ticks)
-                    self.status = "reset"
-                    break
-                if self.cpu.waiting and self.system.dpsby:
-                    self._enter_deep_standby()
-                    break
-                if self.status == "breakpoint":
-                    break
+                    if self.status == "breakpoint":
+                        break
         except (RxTrap, MemoryErrorTrap) as exc:
             status = f"trap: {exc}"
             if self.status != status:
@@ -499,59 +521,119 @@ class EmuMachine:
             self.timers.sync(self.cpu.steps)
         self.seq += 1
 
+    def _queue_key_event(self, tick: int, key: str | None, pressed: bool) -> None:
+        if not self._key_events or self._key_events[-1][0] <= tick:
+            self._key_events.append((tick, key, pressed))
+            return
+        items = list(self._key_events)
+        idx = len(items)
+        while idx > 0 and items[idx - 1][0] > tick:
+            idx -= 1
+        items.insert(idx, (tick, key, pressed))
+        self._key_events = deque(items)
+
+    @property
+    def _hold_start(self) -> int | None:
+        return next(iter(self._held_keys.values()), None)
+
+    @_hold_start.setter
+    def _hold_start(self, value: int | None) -> None:
+        self._held_keys.clear()
+        if value is not None:
+            key = self._active_key or "MENU"
+            self._held_keys[key] = value
+
     def begin_hold(self, action: dict[str, Any]) -> None:
         name = str(action.get("key", ""))
         if name not in ALL_KEY_NAMES:
             raise ValueError(f"未知按键：{name!r}")
-        if self._hold_start is not None:
+        if name in self._held_keys:
             raise ValueError("已有按键按下")
         if len(self._key_events) >= 64:
             raise ValueError("按键队列已满")
-        self._hold_start = max(self.ticks, self._key_ready)
-        self._key_events.append((self._hold_start, name))
+        ready = self._key_ready.get(name, 0)
+        if not self._held_keys:
+            ready = max(ready, self._last_release_ready)
+        start = max(self.ticks, ready)
+        self._held_keys[name] = start
+        self._queue_key_event(start, name, True)
 
-    def end_hold(self, minimum: int = KEY_PRESS_TICKS, *, paused: bool = False) -> None:
-        if self._hold_start is None:
+    def end_hold(self, minimum: int = KEY_PRESS_TICKS, *, paused: bool = False, key: str | None = None) -> None:
+        if key is None:
+            for k in list(self._held_keys):
+                self.end_hold(minimum, paused=paused, key=k)
+            return
+        start = self._held_keys.pop(key, None)
+        if start is None:
             return
         if paused:
             # A paused tap is delivered only when guest time advances.
             minimum = max(KEY_PRESS_TICKS, min(minimum, 3000))
-        end = max(self.ticks, self._hold_start + minimum)
-        self._hold_start = None
-        self._key_events.append((end, None))
-        self._key_ready = end + KEY_RELEASE_TICKS
+        end = max(self.ticks, start + minimum)
+        self._queue_key_event(end, key, False)
+        ready = end + KEY_RELEASE_TICKS
+        self._key_ready[key] = ready
+        if not self._held_keys:
+            self._last_release_ready = max(self._last_release_ready, ready)
 
-    def cancel_hold(self) -> None:
-        if self._hold_start is None:
+    def cancel_hold(self, key: str | None = None) -> None:
+        if key is None:
+            for k in list(self._held_keys):
+                self.cancel_hold(k)
             return
-        if self._hold_start >= self.ticks:
-            self._key_events.pop()
+        start = self._held_keys.pop(key, None)
+        if start is None:
+            return
+        if start >= self.ticks:
+            items = list(self._key_events)
+            for i in range(len(items) - 1, -1, -1):
+                if items[i] == (start, key, True):
+                    del items[i]
+                    break
+            self._key_events = deque(items)
         else:
-            self._set_key(None)
-            self._key_ready = self.ticks + KEY_RELEASE_TICKS
-        self._hold_start = None
+            self._set_key(key, False)
+            ready = self.ticks + KEY_RELEASE_TICKS
+            self._key_ready[key] = ready
+            if not self._held_keys:
+                self._last_release_ready = max(self._last_release_ready, ready)
 
     def schedule_key(self, action: dict[str, Any]) -> None:
         """Queue a pulse on the guest timeline without jumping ahead of real time."""
+        name = str(action.get("key", ""))
         duration = _clamp_int(action.get("ticks"), 1, 3000, KEY_PRESS_TICKS)
         self.begin_hold(action)
-        self.end_hold(duration)
+        self.end_hold(duration, key=name)
 
-    def _set_key(self, key: str | None) -> None:
-        self._active_key = key
+    @property
+    def _active_key(self) -> str | None:
+        return next(iter(self._active_keys), None)
+
+    @_active_key.setter
+    def _active_key(self, value: str | None) -> None:
+        self._active_keys.clear()
+        if value is not None:
+            self._active_keys.add(value)
+
+    def _set_key(self, key: str | None, pressed: bool = True) -> None:
+        if key is None:
+            self._active_keys.clear()
+        elif pressed:
+            self._active_keys.add(key)
+        else:
+            self._active_keys.discard(key)
         self._sync_keypad()
 
     def _sync_keypad(self) -> None:
         if self.keypad is None:
             return
-        key = self._active_key
-        if key == self._pressed_key:
+        if self._active_keys == self._pressed_keys:
             return
-        if self._pressed_key is not None:
-            self.keypad.release(self._pressed_key)
-        if key is not None:
-            self.keypad.press(key)
-        self._pressed_key = key
+        for k in self._pressed_keys - self._active_keys:
+            self.keypad.release(k)
+        for k in self._active_keys - self._pressed_keys:
+            self.keypad.press(k)
+        self._pressed_keys = set(self._active_keys)
 
     def _apply_encoder(self, idx: int, delta: int) -> None:
         if self.subcpu is not None:
@@ -604,8 +686,13 @@ class EmuMachine:
                 continue
             count -= 1
             while self._key_events and self._key_events[0][0] <= self.ticks:
-                _, key = self._key_events.popleft()
-                self._set_key(key)
+                ev = self._key_events.popleft()
+                if len(ev) == 3:
+                    _, key, pressed = ev
+                else:
+                    _, key = ev
+                    pressed = key is not None
+                self._set_key(key, pressed)
             while self._encoder_events and self._encoder_events[0][0] <= self.ticks:
                 if self.keypad is not None and self.keypad.encoder_busy():
                     break
@@ -763,20 +850,21 @@ class EmuMachine:
                 if key_name not in ALL_KEY_NAMES:
                     raise ValueError(f"未知按键：{key_name!r}")
                 hold = _clamp_int(payload.get("ticks"), 1, 3000, KEY_PRESS_TICKS)
-                self._set_key(key_name)
+                self._set_key(key_name, True)
                 try:
                     self._advance_ticks(hold)
                 finally:
-                    self._set_key(None)
+                    self._set_key(key_name, False)
                 self._advance_ticks(KEY_RELEASE_TICKS)
                 self.exec_wall_ms += (time.perf_counter() - t0) * 1000.0
             elif kind == "key_hold":
                 key_name = str(payload.get("key", ""))
                 if key_name not in ALL_KEY_NAMES:
                     raise ValueError(f"未知按键：{key_name!r}")
-                self._set_key(key_name)
+                self._set_key(key_name, True)
             elif kind == "key_release":
-                self._set_key(None)
+                key_name = payload.get("key")
+                self._set_key(str(key_name) if key_name else None, False)
             elif kind == "encoder":
                 self.schedule_encoder(payload)
                 settle = _clamp_int(payload.get("ticks"), 1, 200, ENCODER_SETTLE_TICKS)

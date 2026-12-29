@@ -1,6 +1,6 @@
 """Render dirty 16-line bands into the loader LCD buffer."""
 
-from tools.apps.rx_asm import R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, disp, idx
+from tools.apps.rx_asm import R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, disp, idx, ind
 from tools.apps.sd_loader import LCD_BUF
 from tools.apps.sd_loader.format import API_FN_LCD_BLIT
 
@@ -19,6 +19,9 @@ from .cpu import (
     TILE_SCRATCH,
     TILE_VALID,
 )
+
+LCD_CMD = 0x0600FFFE
+LCD_DATA = 0x0601FFFE
 
 # A band has one extra tile for fine horizontal scrolling.
 STRIDE = 264 * 2
@@ -269,6 +272,53 @@ def emit_video(c, b, palette, api):
     c.bge("spr_scan")
     c.label("spr_list_done")
     c.mov_l(R3, disp(R4, 0))
+    # Compute contiguous dirty band span [first..last] and open one atomic ST7796S RAMWR window.
+    c.mov_l(0, R1)
+    c.mov_l(R10, R3)
+    c.label("span_lo")
+    c.btst(0, R3)
+    c.bne("span_lo_done")
+    c.shlr(1, R3)
+    c.add(1, R1)
+    c.bra("span_lo")
+    c.label("span_lo_done")
+    c.mov_l(14, R2)
+    c.mov_l(R10, R3)
+    c.label("span_hi")
+    c.btst(14, R3)
+    c.bne("span_hi_done")
+    c.shll(1, R3)
+    c.sub(1, R2)
+    c.bra("span_hi")
+    c.label("span_hi_done")
+    c.mov_l(2, R10)
+    c.shll(R2, R10)
+    c.sub(1, R10)
+    c.mov_l(1, R3)
+    c.shll(R1, R3)
+    c.sub(1, R3)
+    c.sub(R3, R10)
+    c.mov_l(LCD_CMD, R4)
+    c.mov_l(LCD_DATA, R5)
+    c.mov_w(0x2A, ind(R4))
+    c.mov_w(0x00, ind(R5))
+    c.mov_w(0x20, ind(R5))
+    c.mov_w(0x01, ind(R5))
+    c.mov_w(0x1F, ind(R5))
+    c.shll(4, R1)
+    c.add(20, R1)
+    c.shll(4, R2)
+    c.add(35, R2)
+    c.mov_w(0x2B, ind(R4))
+    c.shlr(8, R1, R3)
+    c.mov_w(R3, ind(R5))
+    c.and_(0xFF, R1)
+    c.mov_w(R1, ind(R5))
+    c.shlr(8, R2, R3)
+    c.mov_w(R3, ind(R5))
+    c.and_(0xFF, R2)
+    c.mov_w(R2, ind(R5))
+    c.mov_w(0x2C, ind(R4))
     c.mov_w(32, disp(R6, XY))
     c.mov_l(disp(R6, CHR), R13)
     c.mov_l(0, R7)
@@ -579,6 +629,15 @@ def emit_video(c, b, palette, api):
     c.add(8, R0)
     c.mov_l(disp(R6, CHR), R13)
     c.label("next")
+    c.mov_l(LCD_DATA, R1)
+    c.mov_l(LCD_BUF, R2)
+    c.mov_l(512, R3)
+    c.label("lcd_stream")
+    for off in range(0, 16, 2):
+        c.mov_w(disp(R2, off), ind(R1))
+    c.add(16, R2)
+    c.sub(1, R3)
+    c.bne("lcd_stream")
     c.add(16, R7)
     c.mov_l(16, R1)
     c.mov_l(256, R2)

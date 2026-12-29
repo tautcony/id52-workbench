@@ -115,6 +115,9 @@ class _RegisterBinding:
         "zero_clear_mask",
         "read_clear_mask",
         "on_read",
+        "full_mask",
+        "direct_write",
+        "direct_read",
     )
 
     def __init__(
@@ -140,6 +143,10 @@ class _RegisterBinding:
         self.zero_clear_mask = zero_clear_mask
         self.read_clear_mask = read_clear_mask
         self.on_read = on_read
+        full = (1 << (width * 8)) - 1
+        self.full_mask = full
+        self.direct_write = write_mask == full and zero_clear_mask == 0
+        self.direct_read = on_read is None and read_clear_mask == 0
 
 
 class _DeviceRegion:
@@ -617,21 +624,26 @@ class MemoryBus:
     # -- Device dispatch -----------------------------------------------------
 
     def _read_mmio(self, addr: int, size: int) -> int:
-        mask = (1 << (size * 8)) - 1
         if self.mmio_reads:
             cb = self.mmio_reads.get(addr)
             if cb is not None:
-                value = cb(addr, size) & mask
+                value = cb(addr, size) & ((1 << (size * 8)) - 1)
                 if self.diagnostics_enabled:
                     self._record_mmio_access(addr, size, False, value, implemented=True)
                 return value
         mapped = self._register_at.get(addr)
         if mapped is not None:
             binding, offset = mapped
+            if offset == 0 and size == binding.width and binding.direct_read:
+                value = binding.get() & binding.read_mask
+                if self.diagnostics_enabled:
+                    self._record_mmio_access(addr, size, False, value, implemented=True)
+                return value
             if offset + size > binding.width:
                 return self._illegal_access(addr, size, False)
+            mask = (1 << (size * 8)) - 1
             shift = (binding.width - offset - size) * 8
-            raw = binding.get() & self._full_mask(binding.width)
+            raw = binding.get() & binding.full_mask
             value = (raw >> shift) & mask & (
                 (binding.read_mask >> shift) & mask
             )
@@ -647,6 +659,7 @@ class MemoryBus:
         if region is not None:
             if addr + size > region.end:
                 return self._illegal_access(addr, size, False)
+            mask = (1 << (size * 8)) - 1
             value = region.read(addr, size) & mask if region.read is not None else 0
             if self.diagnostics_enabled:
                 self._record_mmio_access(addr, size, False, value, implemented=True)
@@ -675,12 +688,18 @@ class MemoryBus:
         mapped = self._register_at.get(addr)
         if mapped is not None:
             binding, offset = mapped
+            if offset == 0 and size == binding.width and binding.direct_write:
+                if binding.set is not None:
+                    binding.set(value & binding.full_mask)
+                if self.diagnostics_enabled:
+                    self._record_mmio_access(addr, size, True, value, implemented=True)
+                return
             if offset + size > binding.width:
                 self._illegal_access(addr, size, True, value)
                 return
             if binding.set is not None:
                 shift = (binding.width - offset - size) * 8
-                full = self._full_mask(binding.width)
+                full = binding.full_mask
                 val_mask = ((1 << (size * 8)) - 1) << shift
                 raw_written = (value << shift) & val_mask
                 effective = val_mask & binding.write_mask

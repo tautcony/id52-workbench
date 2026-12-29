@@ -190,9 +190,16 @@ class SubCpuBitBangTests(unittest.TestCase):
 
     def test_tx_rx_bitbang_round_trip(self) -> None:
         mem, gpio, subcpu = self._make_bus()
-        tx_frame = encode_frame(0x00, b"\x01\x02\x03")
-        self.assertTrue(self._master_tx(mem, gpio, tx_frame))
+        # Pure PLL/control writes without TX_REG[0x29..0x2B] request bits do not queue an RX status frame.
+        pll_frame = encode_frame(0x00, b"\x01\x02\x03")
+        self.assertTrue(self._master_tx(mem, gpio, pll_frame))
         self.assertEqual(subcpu.tx_frames, 1)
+        self.assertEqual(subcpu.last_tx_frame, pll_frame)
+        self.assertEqual(gpio.read_pin(PORTG, PIN_MISO), 1)
+
+        tx_frame = encode_frame(0x29, b"\x03")
+        self.assertTrue(self._master_tx(mem, gpio, tx_frame))
+        self.assertEqual(subcpu.tx_frames, 2)
         self.assertEqual(subcpu.last_tx_frame, tx_frame)
         self.assertEqual(gpio.read_pin(PORTG, PIN_ACK), 1)
 
@@ -205,8 +212,23 @@ class SubCpuBitBangTests(unittest.TestCase):
         self.assertEqual(len(payload), 53)
         self.assertEqual(payload[0:6], b"302E00")
         self.assertEqual(payload[6:12], b"010000")
-        self.assertEqual(payload[51:53], b"\x01\x0C")
+        self.assertEqual(payload[50:53], b"\x1F\x01\x0C")
         self.assertEqual(gpio.read_pin(PORTG, PIN_MISO), 1)
+
+    def test_selective_status_slices_match_stm32l051(self) -> None:
+        mem, gpio, subcpu = self._make_bus()
+        subcpu.key_columns = 0xFF
+        # TX_REG[0x29].bit1 requests only offsets 48..52 with payload[50] masked to 5 bits (& 0x1F).
+        self.assertTrue(self._master_tx(mem, gpio, encode_frame(0x29, b"\x02")))
+        rx_in = self._master_rx(mem, gpio)
+        self.assertEqual(rx_in[1], ENCODER_OFFSET)
+        self.assertEqual(unescape_payload(rx_in[2:-1]), b"\x00\x00\x1F\x01\x0C")
+
+        # TX_REG[0x2B].bit3 requests only ADC offset 46..47 without resending payload[48..52].
+        self.assertTrue(self._master_tx(mem, gpio, encode_frame(0x2B, b"\x08")))
+        rx_adc = self._master_rx(mem, gpio)
+        self.assertEqual(rx_adc[1], 46)
+        self.assertEqual(unescape_payload(rx_adc[2:-1]), b"\x0C\x00")
 
     def test_escape_0xfb_to_0xff(self) -> None:
         raw = bytes([0x00, 0xFA, 0xFB, 0xFC, 0xFD, 0xFE, 0xFF, 0x42])
@@ -264,7 +286,7 @@ class SubCpuBitBangTests(unittest.TestCase):
         status_raw = self._master_rx(mem, gpio)
         self.assertEqual(status_raw[1], 0x00)
         payload = unescape_payload(status_raw[2:-1])
-        self.assertEqual(payload[50], 0xFB)
+        self.assertEqual(payload[50], 0x1B)
         self.assertEqual(gpio.read_pin(PORTG, PIN_MISO), 1)
 
 

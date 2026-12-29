@@ -164,6 +164,18 @@ class HoldTests(unittest.TestCase):
         self.assertIsNone(self.session._active_key)
 
 
+    def test_simultaneous_multi_key_hold_and_independent_release(self):
+        self.send({"type": "run"}, {"type": "key_hold", "key": "RIGHT"}, {"type": "key_hold", "key": "MAIN"})
+        s = self.session
+        s._advance_ticks(1)
+        self.assertEqual(s._active_keys, {"RIGHT", "MAIN"})
+        self.send({"type": "key_release", "key": "MAIN"})
+        s._advance_ticks(KEY_PRESS_TICKS)
+        self.assertEqual(s._active_keys, {"RIGHT"})
+        self.send({"type": "key_release", "key": "RIGHT"})
+        s._advance_ticks(1)
+        self.assertEqual(s._active_keys, set())
+
     def test_inputs_do_not_buy_time(self):
         for _ in range(10):
             self.stream.remote_action({"type": "key", "key": "MENU"})

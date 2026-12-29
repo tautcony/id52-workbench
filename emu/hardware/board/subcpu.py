@@ -26,9 +26,12 @@ FRAME_ESC = 0xFF
 STATUS_PAYLOAD_LEN = 53
 TX_REG_LEN = 64
 ENCODER_OFFSET = 48
+KEY_COLUMNS_MASK = 0x1F
 INPUT_STATUS_OFFSET = 51
+INPUT_STATUS_MASK = 0x07
 PLL_LOCK_OFFSET = 52
 PLL_LOCK_BITS = 0x0C
+PLL_LOCK_MASK = 0x0D
 DEFAULT_VERSION = b"302E00"
 # 副控固件镜像（加载于 08000000）内固定的 8 字节版本串，如 "2.20-E00"；
 # 其前 8 字节是另一个版本串（1.00-E00 / 1.01-E00，含义未确认），其后是 2 个指针。
@@ -95,7 +98,7 @@ class SubCpuDevice:
         self.version = find_version(firmware)
         self.connected: bool = connected
         self.encoders: list[int] = [0, 0]
-        self.key_columns: int = 0xFF
+        self.key_columns: int = KEY_COLUMNS_MASK
         self.ptt_pressed = False
         self.mic_ptt_pressed = False
         self.power = PowerSupply(self._drive_power)
@@ -192,27 +195,47 @@ class SubCpuDevice:
             buf[offset:offset + 2] = bytes(divmod(sample, 128))
         buf[48] = self.encoders[0] & 0xFF
         buf[49] = self.encoders[1] & 0xFF
-        buf[50] = self.key_columns & 0xFF  # active-LOW key-matrix columns (bits 0..4 idle HIGH)
-        # Input status bit 0 (INTPTT) is active low; bit 1 (MIC_PTT) is active high.
+        buf[50] = self.key_columns & KEY_COLUMNS_MASK  # STM32L051 0x8003d78: active-LOW bits 0..4 (& 0x1F)
+        # Input status bit 0 (INTPTT) is active low; bit 1 (MIC_PTT) is active high (STM32L051 & 0x07).
         status = 0 if self.ptt_pressed else 0x01
         if self.mic_ptt_pressed:
             status |= 0x02
-        buf[INPUT_STATUS_OFFSET] = status
-        # Firmware reads bit 3 for the main receiver and bit 2 for the secondary receiver.
-        buf[PLL_LOCK_OFFSET] = PLL_LOCK_BITS
+        buf[INPUT_STATUS_OFFSET] = status & INPUT_STATUS_MASK
+        # Firmware reads bit 3 for the main receiver and bit 2 for the secondary receiver (STM32L051 & 0x0D).
+        buf[PLL_LOCK_OFFSET] = PLL_LOCK_BITS & PLL_LOCK_MASK
         return bytes(buf)
 
-    def queue_status_frame(self) -> None:
-        """Queue a full 53-byte status frame at offset 0, replacing any pending one."""
-        frame = encode_frame(0, self.build_status_payload())
-        prefix = bytes((FRAME_START, 0))
+    @staticmethod
+    def _is_encoder_delta_frame(frame: bytes) -> bool:
+        return (
+            len(frame) >= 5
+            and frame[0] == FRAME_START
+            and frame[1] == ENCODER_OFFSET
+            and len(unescape_payload(frame[2:-1])) == 2
+        )
+
+    def queue_status_slice(self, start: int, end: int) -> None:
+        """Queue a status slice [start, end), coalescing with any pending status slice in _rx_queue."""
+        start = max(0, min(STATUS_PAYLOAD_LEN, start))
+        end = max(start, min(STATUS_PAYLOAD_LEN, end))
+        if start >= end:
+            return
+        payload = self.build_status_payload()
         for idx, queued in enumerate(self._rx_queue):
-            if queued.startswith(prefix):
-                self._rx_queue[idx] = frame
+            if queued and queued[0] == FRAME_START and not self._is_encoder_delta_frame(queued):
+                q_start = queued[1]
+                q_end = min(STATUS_PAYLOAD_LEN, q_start + len(unescape_payload(queued[2:-1])))
+                m_start = min(q_start, start)
+                m_end = max(q_end, end)
+                self._rx_queue[idx] = encode_frame(m_start, payload[m_start:m_end])
                 if not self._rx_active:
                     self._set_miso(0)
                 return
-        self._queue_frame(frame)
+        self._queue_frame(encode_frame(start, payload[start:end]))
+
+    def queue_status_frame(self) -> None:
+        """Queue a full 53-byte status frame at offset 0, replacing any pending status slice."""
+        self.queue_status_slice(0, STATUS_PAYLOAD_LEN)
 
     def adjust_encoder(self, idx: int, delta: int) -> None:
         """Update encoder counter (0=DIAL, 1=VOL) and queue a 2-byte delta frame."""
@@ -322,6 +345,31 @@ class SubCpuDevice:
             raise ValueError(f"invalid TX register range: [{start}, {start + length})")
         self._tx_range_watchers.append((start, length, callback))
 
+    def _requested_status_slice(self) -> tuple[int, int] | None:
+        """Decode STM32L051 TX_REG[0x29..0x2B] request bits (component2 0x8003a6e..0x8003da8)."""
+        b29 = self._tx_regs[0x29] & 0x03
+        b2a = self._tx_regs[0x2A] & 0x0F
+        b2b = self._tx_regs[0x2B] & 0x0F
+        if not (b29 or b2a or b2b):
+            return None
+        self._tx_regs[0x29] &= ~0x03
+        self._tx_regs[0x2A] &= ~0x0F
+        self._tx_regs[0x2B] &= ~0x0F
+        start = 0xFF
+        if b29 & 0x01:
+            start = 0
+        else:
+            for reg_val, base_off in ((b2a, 32), (b2b, 40)):
+                for bit in range(4):
+                    if reg_val & (1 << bit):
+                        start = min(start, base_off + bit * 2)
+                        break
+                if start != 0xFF:
+                    break
+        if start != 0xFF:
+            return (start, STATUS_PAYLOAD_LEN if (b29 & 0x02) else ENCODER_OFFSET)
+        return (ENCODER_OFFSET, STATUS_PAYLOAD_LEN)
+
     def _process_tx_frame(self, frame: bytes) -> None:
         if not frame:
             return
@@ -342,6 +390,8 @@ class SubCpuDevice:
                 for start, length, callback in self._tx_range_watchers:
                     if base < start + length and end > start:
                         callback(bytes(self._tx_regs[start:start + length]))
-            self.queue_status_frame()
+                req_slice = self._requested_status_slice()
+                if req_slice is not None:
+                    self.queue_status_slice(*req_slice)
         elif frame[0] == FRAME_SYNC:
             self.queue_status_frame()

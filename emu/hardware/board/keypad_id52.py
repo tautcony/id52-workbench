@@ -14,10 +14,11 @@ PIN_CK = 5      # PORTC.bit5 (0x20)
 PIN_DATA = 6    # PORTC.bit6 (0x40)
 PIN_LIOSTB = 3  # PORTJ.bit3 (0x08)
 
-# Active-LOW column bits in SubCpuDevice status payload[50].
-SUBTXD_BIT = 0x04     # payload[50] bit 2
-SUBRXD_BIT = 0x08     # payload[50] bit 3
-SUB_YOBI2_BIT = 0x10  # payload[50] bit 4
+# Active-LOW column mask in SubCpuDevice status payload[50] (STM32L051 masks bits 0..4 with & 0x1F).
+KEY_COLUMNS_IDLE = 0x1F
+SUBTXD_BIT = 0x04     # payload[50] bit 2 (PA9)
+SUBRXD_BIT = 0x08     # payload[50] bit 3 (PA10)
+SUB_YOBI2_BIT = 0x10  # payload[50] bit 4 (PD2)
 
 # Side-key IDs (Service Manual) -> PORT3 pin number.
 SIDE_KEYS: dict[str, int] = {
@@ -100,9 +101,9 @@ class KeypadMatrix(KeypadDevice):
         }
 
     def active_columns(self, row_mask: int | None = None) -> int:
-        """Return 8-bit active-LOW column byte for Sub-CPU status payload[50]."""
+        """Return 5-bit active-LOW column byte (& 0x1F) for Sub-CPU status payload[50]."""
         mask = self._latched_rows if row_mask is None else row_mask
-        cols = 0xFF
+        cols = KEY_COLUMNS_IDLE
         for key in self.pressed_keys:
             entry = MATRIX_KEYS.get(key)
             if entry is None:
@@ -110,7 +111,7 @@ class KeypadMatrix(KeypadDevice):
             row_bit, col_bit = entry
             if (mask & row_bit) == 0:
                 cols &= ~col_bit
-        return cols & 0xFF
+        return cols & KEY_COLUMNS_IDLE
 
     def _reset_state(self) -> None:
         self._shift_reg = 0xFFFF

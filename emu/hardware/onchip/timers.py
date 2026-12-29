@@ -7,11 +7,13 @@ from collections.abc import Callable
 from emu.core.memory import MemoryBus
 
 PCLKB_HZ = 60_000_000
-STEPS_PER_MS = 15_000
-CYCLES_PER_STEP = 4
+STEPS_PER_MS = 60_000
+CYCLES_PER_STEP = 1
 
 CMT_PRESCALERS: dict[int, int] = {0: 8, 1: 32, 2: 128, 3: 512}
 _CMT_PRESCALE_TUPLE = (8, 32, 128, 512)
+_CMT_SHIFT_TUPLE = (3, 5, 7, 9)
+_CMT_MASK_TUPLE = (7, 31, 127, 511)
 TPU_PRESCALERS: dict[int, int] = {
     0: 1,
     1: 4,
@@ -23,8 +25,12 @@ TPU_PRESCALERS: dict[int, int] = {
     7: 1024,
 }
 _TPU_PRESCALE_TUPLE = (1, 4, 16, 64, 256, 1024, 256, 1024)
+_TPU_SHIFT_TUPLE = (0, 2, 4, 6, 8, 10, 8, 10)
+_TPU_MASK_TUPLE = (0, 3, 15, 63, 255, 1023, 255, 1023)
 CMTW_PRESCALERS: dict[int, int] = {0: 8, 1: 32, 2: 128, 3: 512}
 _CMTW_PRESCALE_TUPLE = (8, 32, 128, 512)
+_CMTW_SHIFT_TUPLE = (3, 5, 7, 9)
+_CMTW_MASK_TUPLE = (7, 31, 127, 511)
 
 TPU_VECTORS: dict[int, dict[str, int]] = {
     1: {"A": 144, "B": 135},
@@ -63,11 +69,11 @@ class CmtChannel:
     def advance(self, delta_cycles: int, icu) -> None:
         if not self.running or delta_cycles <= 0:
             return
-        presc = _CMT_PRESCALE_TUPLE[self.cmcr & 0x3]
+        idx = self.cmcr & 0x3
         total = self.rem + delta_cycles
-        ticks = total // presc
-        self.rem = total % presc
-        if ticks == 0:
+        ticks = total >> _CMT_SHIFT_TUPLE[idx]
+        self.rem = total & _CMT_MASK_TUPLE[idx]
+        if not ticks:
             return
 
         if self.cmcnt <= self.cmcor:
@@ -162,11 +168,11 @@ class TpuChannel:
     def advance(self, delta_cycles: int, icu) -> None:
         if not self.running or delta_cycles <= 0:
             return
-        presc = _TPU_PRESCALE_TUPLE[self.tcr & 0x7]
+        idx = self.tcr & 0x7
         total = self.rem + delta_cycles
-        ticks = total // presc
-        self.rem = total % presc
-        if ticks == 0:
+        ticks = total >> _TPU_SHIFT_TUPLE[idx]
+        self.rem = total & _TPU_MASK_TUPLE[idx]
+        if not ticks:
             return
 
         cclr = (self.tcr >> 5) & 0x7
@@ -321,10 +327,10 @@ class CmtwChannel:
     def advance(self, delta_cycles: int) -> None:
         if not (self.cmwstr & 0x01) or delta_cycles <= 0:
             return
-        presc = _CMTW_PRESCALE_TUPLE[self.cmwcr & 0x3]
+        idx = self.cmwcr & 0x3
         total = self.rem + delta_cycles
-        ticks = total // presc
-        self.rem = total % presc
+        ticks = total >> _CMTW_SHIFT_TUPLE[idx]
+        self.rem = total & _CMTW_MASK_TUPLE[idx]
         if ticks:
             self.cmwcnt = (self.cmwcnt + ticks) & 0xFFFFFFFF
 
@@ -349,20 +355,28 @@ class TmrPair:
         count = self.regs[8] << 8 | self.regs[9]
         return ((compare - count) & 0xFFFF) + 1
 
+    def _advance_ticks(self, ticks: int, icu) -> None:
+        regs = self.regs
+        compare = (regs[4] << 8) | regs[5]
+        count = (regs[8] << 8) | regs[9]
+        distance = ((compare - count) & 0xFFFF) + 1
+        if ticks >= distance:
+            count = (ticks - distance) % (compare + 1)
+            if regs[0] & 0x40:
+                icu.raise_irq(self.VECTOR)
+        else:
+            count = (count + ticks) & 0xFFFF
+        regs[8] = count >> 8
+        regs[9] = count & 0xFF
+
     def advance(self, cycles: int, icu) -> None:
         if not self.running():
             return
-        ticks, self.rem = divmod(self.rem + cycles, self.DIVISOR)
-        if not ticks:
-            return
-        distance = self.distance()
-        if ticks >= distance:
-            count = (ticks - distance) % ((self.regs[4] << 8 | self.regs[5]) + 1)
-            if self.regs[0] & 0x40:
-                icu.raise_irq(self.VECTOR)
-        else:
-            count = ((self.regs[8] << 8 | self.regs[9]) + ticks) & 0xFFFF
-        self.regs[8], self.regs[9] = divmod(count, 256)
+        total = self.rem + cycles
+        ticks = total >> 10
+        self.rem = total & 1023
+        if ticks:
+            self._advance_ticks(ticks, icu)
 
 
 class TimerUnit:
@@ -392,6 +406,10 @@ class TimerUnit:
         self._cmtw_active = False
         self._deadline_valid = False
         self._cached_deadline: int | None = None
+        self._sched_deadline_valid = False
+        self._cached_sched_deadline: int | None = None
+        self._sched_route_gen = -1
+        self._slice_limit = 0
         self._cmt_start_cbs: dict[int, list[Callable[[bool], None]]] = {
             i: [] for i in range(4)
         }
@@ -403,11 +421,83 @@ class TimerUnit:
         self._cmtw_active = bool(self._cmtw.cmwstr & 0x01)
         self._deadline_valid = False
         self._cached_deadline = None
+        self._sched_deadline_valid = False
+        self._cached_sched_deadline = None
 
-    def _notify_deadline(self) -> None:
+    @staticmethod
+    def _tpu_channel_deadline(ch: TpuChannel, now: int, active_mask: int) -> int | None:
+        if not ch.running:
+            return None
+        cclr = (ch.tcr >> 5) & 0x7
+        best: int | None = None
+        if (ch.tier & 0x01) and ch._vec_a and ((active_mask >> ch._vec_a) & 1):
+            if cclr == 1:
+                d = (ch.tgra - ch.tcnt) + 1 if ch.tcnt <= ch.tgra else (65536 - ch.tcnt) + ch.tgra + 1
+            else:
+                d = ((ch.tgra - ch.tcnt) & 0xFFFF) or 65536
+            best = d
+        if (ch.tier & 0x02) and ch._vec_b and ((active_mask >> ch._vec_b) & 1):
+            if cclr == 2:
+                d = (ch.tgrb - ch.tcnt) + 1 if ch.tcnt <= ch.tgrb else (65536 - ch.tcnt) + ch.tgrb + 1
+            else:
+                d = ((ch.tgrb - ch.tcnt) & 0xFFFF) or 65536
+            best = d if best is None or d < best else best
+        if best is None:
+            return None
+        cycles_needed = (best << _TPU_SHIFT_TUPLE[ch.tcr & 0x7]) - ch.rem
+        if CYCLES_PER_STEP == 1:
+            return now + (cycles_needed if cycles_needed > 1 else 1)
+        steps_needed = (cycles_needed + CYCLES_PER_STEP - 1) // CYCLES_PER_STEP
+        return now + (steps_needed if steps_needed > 1 else 1)
+
+    def _notify_tpu_channel(self, ch: TpuChannel, vec_a: int, vec_b: int = 0) -> None:
         self._deadline_valid = False
-        if self._on_deadline_changed is not None:
-            self._on_deadline_changed()
+        self._sched_deadline_valid = False
+        cb = self._on_deadline_changed
+        if cb is None or not ch.running:
+            return
+        active_mask = self._icu._active_mask
+        if not ((vec_a and ((active_mask >> vec_a) & 1)) or (vec_b and ((active_mask >> vec_b) & 1))):
+            return
+        limit = self._slice_limit
+        if limit > 0:
+            dl = self._tpu_channel_deadline(ch, self._last_steps, active_mask)
+            if dl is None or dl >= limit:
+                return
+        cb()
+
+    def _notify_deadline(self, vec_a: int | None = None, vec_b: int | None = None) -> None:
+        self._deadline_valid = False
+        self._sched_deadline_valid = False
+        cb = self._on_deadline_changed
+        if cb is None:
+            return
+        if vec_a is not None:
+            active_mask = self._icu._active_mask
+            if not (
+                (vec_a and ((active_mask >> vec_a) & 1))
+                or (vec_b and ((active_mask >> vec_b) & 1))
+            ):
+                return
+        limit = self._slice_limit
+        if limit > 0:
+            next_irq = self.next_interrupt_steps(self._last_steps, sync_first=False)
+            if next_irq is None or next_irq >= limit:
+                return
+        cb()
+
+    def check_deadline_after_route_change(self) -> None:
+        self._sched_deadline_valid = False
+        cb = self._on_deadline_changed
+        if cb is None:
+            return
+        limit = self._slice_limit
+        if limit > 0:
+            now = self._get_steps()
+            next_irq = self.next_interrupt_steps(now, sync_first=True)
+            if next_irq is None or next_irq >= limit:
+                return
+        cb()
 
     def cmt_channel(self, ch: int) -> CmtChannel:
         return self._cmt[ch]
@@ -431,6 +521,9 @@ class TimerUnit:
         self._cmtw_active = False
         self._deadline_valid = False
         self._cached_deadline = None
+        self._sched_deadline_valid = False
+        self._cached_sched_deadline = None
+        self._sched_route_gen = -1
 
     def sync(self, current_steps: int | None = None) -> None:
         now = self._get_steps() if current_steps is None else current_steps
@@ -438,18 +531,31 @@ class TimerUnit:
         if delta_steps <= 0:
             return
         self._last_steps = now
-        delta_cycles = delta_steps * CYCLES_PER_STEP
+        delta_cycles = delta_steps if CYCLES_PER_STEP == 1 else delta_steps * CYCLES_PER_STEP
         icu = self._icu
         if self._tmr_active:
-            self._tmr.advance(delta_cycles, icu)
+            tmr = self._tmr
+            total = tmr.rem + delta_cycles
+            tmr.rem = total & 1023
+            ticks = total >> 10
+            if ticks:
+                tmr._advance_ticks(ticks, icu)
         for ch in self._active_cmt:
             ch.advance(delta_cycles, icu)
         for ch in self._active_tpu:
             ch.advance(delta_cycles, icu)
         if self._cmtw_active:
-            self._cmtw.advance(delta_cycles)
+            cmtw = self._cmtw
+            idx = cmtw.cmwcr & 0x3
+            total = cmtw.rem + delta_cycles
+            cmtw.rem = total & _CMTW_MASK_TUPLE[idx]
+            ticks = total >> _CMTW_SHIFT_TUPLE[idx]
+            if ticks:
+                cmtw.cmwcnt = (cmtw.cmwcnt + ticks) & 0xFFFFFFFF
         if self._deadline_valid and self._cached_deadline is not None and now >= self._cached_deadline:
             self._deadline_valid = False
+        if self._sched_deadline_valid and self._cached_sched_deadline is not None and now >= self._cached_sched_deadline:
+            self._sched_deadline_valid = False
 
     def sync_irqs(self, current_steps: int | None = None) -> None:
         """Fast sync for ICU IR polling: skip full sync before the next timer IRQ deadline."""
@@ -506,6 +612,70 @@ class TimerUnit:
         if now == self._last_steps:
             self._cached_deadline = earliest
             self._deadline_valid = True
+        return earliest
+
+    def next_interrupt_steps(
+        self, current_steps: int | None = None, *, sync_first: bool = True
+    ) -> int | None:
+        """Earliest step where a timer with an enabled ICU IRQ or DMAC route fires."""
+        now = self._get_steps() if current_steps is None else current_steps
+        if sync_first:
+            self.sync(now)
+        icu = self._icu
+        route_gen = icu._route_gen
+        if self._sched_deadline_valid and self._sched_route_gen == route_gen:
+            deadline = self._cached_sched_deadline
+            if deadline is None or now < deadline:
+                return deadline
+        earliest: int | None = None
+        active_mask = icu._active_mask
+        cps = CYCLES_PER_STEP
+
+        for ch in self._active_cmt:
+            if not (ch.cmcr & 0x40) or not ((active_mask >> ch.vector) & 1):
+                continue
+            ticks = (ch.cmcor - ch.cmcnt) + 1 if ch.cmcnt <= ch.cmcor else (65536 - ch.cmcnt) + ch.cmcor + 1
+            cycles_needed = (ticks << _CMT_SHIFT_TUPLE[ch.cmcr & 0x3]) - ch.rem
+            steps_needed = (cycles_needed if cycles_needed > 1 else 1) if cps == 1 else max(1, (cycles_needed + cps - 1) // cps)
+            cand = now + steps_needed
+            if earliest is None or cand < earliest:
+                earliest = cand
+
+        for ch in self._active_tpu:
+            cclr = (ch.tcr >> 5) & 0x7
+            best: int | None = None
+            if (ch.tier & 0x01) and ch._vec_a and ((active_mask >> ch._vec_a) & 1):
+                if cclr == 1:
+                    d = (ch.tgra - ch.tcnt) + 1 if ch.tcnt <= ch.tgra else (65536 - ch.tcnt) + ch.tgra + 1
+                else:
+                    d = ((ch.tgra - ch.tcnt) & 0xFFFF) or 65536
+                best = d
+            if (ch.tier & 0x02) and ch._vec_b and ((active_mask >> ch._vec_b) & 1):
+                if cclr == 2:
+                    d = (ch.tgrb - ch.tcnt) + 1 if ch.tcnt <= ch.tgrb else (65536 - ch.tcnt) + ch.tgrb + 1
+                else:
+                    d = ((ch.tgrb - ch.tcnt) & 0xFFFF) or 65536
+                best = d if best is None or d < best else best
+            if best is not None:
+                cycles_needed = (best << _TPU_SHIFT_TUPLE[ch.tcr & 0x7]) - ch.rem
+                steps_needed = (cycles_needed if cycles_needed > 1 else 1) if cps == 1 else max(1, (cycles_needed + cps - 1) // cps)
+                cand = now + steps_needed
+                if earliest is None or cand < earliest:
+                    earliest = cand
+
+        if self._tmr_active:
+            tmr = self._tmr
+            regs = tmr.regs
+            if (regs[0] & 0x40) and ((active_mask >> 146) & 1):
+                dist = (((regs[4] << 8) | regs[5]) - ((regs[8] << 8) | regs[9]) & 0xFFFF) + 1
+                cycles = (dist << 10) - tmr.rem
+                deadline = now + (cycles if cps == 1 else (cycles + cps - 1) // cps)
+                if earliest is None or deadline < earliest:
+                    earliest = deadline
+        if now == self._last_steps:
+            self._cached_sched_deadline = earliest
+            self._sched_route_gen = route_gen
+            self._sched_deadline_valid = True
         return earliest
 
     # -- Register installation -----------------------------------------------
@@ -607,11 +777,34 @@ class TimerUnit:
 
         def set_tstr(v: int) -> None:
             self.sync()
-            self._tstr = v & 0x3F
+            new_tstr = v & 0x3F
+            old_tstr = self._tstr
+            if new_tstr == old_tstr:
+                return
+            self._tstr = new_tstr
             for i, ch in enumerate(self._tpu):
-                ch.running = bool(self._tstr & (1 << i))
+                ch.running = bool(new_tstr & (1 << i))
             self._active_tpu = tuple(c for c in self._tpu if c.running)
-            self._notify_deadline()
+            self._deadline_valid = False
+            self._sched_deadline_valid = False
+            newly_started = new_tstr & ~old_tstr
+            if not newly_started:
+                return
+            cb = self._on_deadline_changed
+            if cb is None:
+                return
+            limit = self._slice_limit
+            if limit > 0:
+                active_mask = self._icu._active_mask
+                now = self._last_steps
+                for i, ch in enumerate(self._tpu):
+                    if newly_started & (1 << i):
+                        dl = self._tpu_channel_deadline(ch, now, active_mask)
+                        if dl is not None and dl < limit:
+                            cb()
+                            return
+                return
+            cb()
 
         def get_tsyr() -> int:
             self.sync()
@@ -629,62 +822,76 @@ class TimerUnit:
 
             def _make_tpu_regs(c: TpuChannel, b: int, i: int) -> None:
                 def get_tcr() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tcr
 
                 def set_tcr(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tcr = v & 0xFF
-                    self._notify_deadline()
+                    self._notify_tpu_channel(c, c._vec_a, c._vec_b)
 
                 def get_tmdr() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tmdr
 
                 def set_tmdr(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tmdr = v & 0xFF
 
                 def get_tior() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tior
 
                 def set_tior(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tior = v & 0xFF
 
                 def get_tier() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tier
 
                 def set_tier(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tier = v & 0xFF
-                    self._notify_deadline()
+                    self._notify_tpu_channel(c, c._vec_a, c._vec_b)
 
                 def get_tsr() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tsr
 
                 def set_tsr(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tsr = v & 0xFF
 
                 def get_tcnt() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tcnt
 
                 def set_tcnt(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tcnt = v & 0xFFFF
-                    self._notify_deadline()
+                    self._notify_tpu_channel(c, c._vec_a, c._vec_b)
 
                 def get_tgra() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tgra
 
                 def set_tgra(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     val = v & 0xFFFF
                     if c.running and ((c.tcr >> 5) & 0x7) == 0:
                         ahead = (val - c.tcnt) & 0xFFFF
@@ -694,16 +901,18 @@ class TimerUnit:
                                 val = (c.tcnt + 1) & 0xFFFF
                             c.rem = 0
                     c.tgra = val
-                    self._notify_deadline()
+                    self._notify_tpu_channel(c, c._vec_a)
 
                 def get_tgrb() -> int:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     return c.tgrb
 
                 def set_tgrb(v: int) -> None:
-                    self.sync()
+                    if c.running:
+                        self.sync()
                     c.tgrb = v & 0xFFFF
-                    self._notify_deadline()
+                    self._notify_tpu_channel(c, c._vec_b)
 
                 mem.bind_register(b + 0x00, 1, get_tcr, set_tcr, name=f"TPU{i}.TCR")
                 mem.bind_register(b + 0x01, 1, get_tmdr, set_tmdr, name=f"TPU{i}.TMDR")

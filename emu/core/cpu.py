@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import struct
 from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus
@@ -66,6 +69,323 @@ _DISPLAY_OFFSETS = (0, 2, 4, 6, 8, 10, 12, 16, 18, 20, 22, 24)
 FAST_PATH_NAMES = ("startup_wait", "display_blit", "byte_compare", "poll")
 DEFAULT_DISABLED_FAST_PATHS: frozenset[str] = frozenset()
 _IS_BATCH_OP = tuple(op in (0x47, 0x58, 0x5C, 0x5F, 0xF4) for op in range(256))
+_TPU_PRESCALE_TUPLE = (1, 4, 16, 64, 256, 1024, 256, 1024)
+
+
+_RX_IO_READ_CB = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32)
+_RX_IO_WRITE_CB = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32)
+_RX_FETCH_CB = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32)
+_RX_TRACE_CB = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32)
+_RX_HOOK_CB = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_uint32)
+_RX_BATCH_CB = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_uint32, ctypes.c_int32)
+_RX_ICU_DMA_CB = ctypes.CFUNCTYPE(ctypes.c_int32, ctypes.c_uint32)
+_RX_CMT_START_CB = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32)
+_RX_SW_RESET_CB = ctypes.CFUNCTYPE(None)
+_RX_GPIO_WRITE_CB = ctypes.CFUNCTYPE(None, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32)
+
+_NULL_U8_PTR = ctypes.POINTER(ctypes.c_uint8)()
+_NULL_U32_PTR = ctypes.POINTER(ctypes.c_uint32)()
+
+_STOP_MAX_STEPS = 0
+_STOP_WAITING = 1
+_STOP_RESCHEDULE = 2
+_STOP_BREAKPOINT = 3
+_STOP_TRAP = 4
+_STOP_DEEP_STANDBY = 5
+_STOP_SW_RESET = 6
+
+_TRAP_BRK = 1
+_TRAP_UNHANDLED = 2
+_TRAP_FLOAT = 3
+_TRAP_RANGE = 4
+
+
+class _RxCmtState(ctypes.Structure):
+    _fields_ = (
+        ("cmcr", ctypes.c_uint16),
+        ("cmcnt", ctypes.c_uint16),
+        ("cmcor", ctypes.c_uint16),
+        ("running", ctypes.c_uint8),
+        ("vector", ctypes.c_uint8),
+        ("rem", ctypes.c_uint32),
+    )
+
+
+class _RxTpuState(ctypes.Structure):
+    _fields_ = (
+        ("tcr", ctypes.c_uint8),
+        ("tmdr", ctypes.c_uint8),
+        ("tior", ctypes.c_uint8),
+        ("tiorl", ctypes.c_uint8),
+        ("tier", ctypes.c_uint8),
+        ("tsr", ctypes.c_uint8),
+        ("running", ctypes.c_uint8),
+        ("has_cd", ctypes.c_uint8),
+        ("vec_a", ctypes.c_uint8),
+        ("vec_b", ctypes.c_uint8),
+        ("tcnt", ctypes.c_uint16),
+        ("tgra", ctypes.c_uint16),
+        ("tgrb", ctypes.c_uint16),
+        ("tgrc", ctypes.c_uint16),
+        ("tgrd", ctypes.c_uint16),
+        ("rem", ctypes.c_uint32),
+    )
+
+
+class _RxCmtwState(ctypes.Structure):
+    _fields_ = (
+        ("cmwstr", ctypes.c_uint16),
+        ("cmwcr", ctypes.c_uint16),
+        ("cmwior", ctypes.c_uint16),
+        ("active", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8),
+        ("cmwcnt", ctypes.c_uint32),
+        ("cmwcor", ctypes.c_uint32),
+        ("cmwicr0", ctypes.c_uint32),
+        ("cmwicr1", ctypes.c_uint32),
+        ("cmwocr0", ctypes.c_uint32),
+        ("cmwocr1", ctypes.c_uint32),
+        ("rem", ctypes.c_uint32),
+    )
+
+
+class _RxOnchipState(ctypes.Structure):
+    _fields_ = (
+        ("sys_enabled", ctypes.c_uint8),
+        ("icu_enabled", ctypes.c_uint8),
+        ("timers_enabled", ctypes.c_uint8),
+        ("gpio_enabled", ctypes.c_uint8),
+        ("adc_enabled", ctypes.c_uint8),
+        ("sdhi_enabled", ctypes.c_uint8),
+        ("usb_enabled", ctypes.c_uint8),
+        ("subcpu_enabled", ctypes.c_uint8),
+        ("sys_dirty", ctypes.c_uint8),
+        ("icu_dirty", ctypes.c_uint8),
+        ("timers_dirty", ctypes.c_uint8),
+        ("adc_dirty", ctypes.c_uint8),
+        ("sdhi_dirty", ctypes.c_uint8),
+        ("subcpu_dirty", ctypes.c_uint8),
+        ("sw_reset_pending", ctypes.c_uint8),
+        ("_pad0", ctypes.c_uint8),
+        # SYSTEM / CGC
+        ("sys_syscr0", ctypes.c_uint16),
+        ("sys_syscr1", ctypes.c_uint16),
+        ("sys_sbycr", ctypes.c_uint16),
+        ("sys_sckcr2", ctypes.c_uint16),
+        ("sys_sckcr3", ctypes.c_uint16),
+        ("sys_pllcr", ctypes.c_uint16),
+        ("sys_prcr", ctypes.c_uint16),
+        ("_sys_pad", ctypes.c_uint16),
+        ("sys_mstpcra", ctypes.c_uint32),
+        ("sys_mstpcrb", ctypes.c_uint32),
+        ("sys_mstpcrc", ctypes.c_uint32),
+        ("sys_mstpcrd", ctypes.c_uint32),
+        ("sys_sckcr", ctypes.c_uint32),
+        ("sys_software_resets", ctypes.c_uint32),
+        ("sys_pllcr2", ctypes.c_uint8),
+        ("sys_mosccr", ctypes.c_uint8),
+        ("sys_sosccr", ctypes.c_uint8),
+        ("sys_lococr", ctypes.c_uint8),
+        ("sys_ilococr", ctypes.c_uint8),
+        ("sys_hococr", ctypes.c_uint8),
+        ("sys_moscwtcr", ctypes.c_uint8),
+        ("sys_mofcr", ctypes.c_uint8),
+        ("sys_hocopcr", ctypes.c_uint8),
+        ("sys_volsr", ctypes.c_uint8),
+        ("sys_rstsr2", ctypes.c_uint8),
+        ("sys_rstsr0", ctypes.c_uint8),
+        ("sys_rstsr1", ctypes.c_uint8),
+        ("sys_dpsbycr", ctypes.c_uint8),
+        ("sys_rstsr0_lp", ctypes.c_uint8),
+        ("sys_rstsr1_lp", ctypes.c_uint8),
+        ("sys_dpsier", ctypes.POINTER(ctypes.c_uint8)),
+        ("sys_dpsifr", ctypes.POINTER(ctypes.c_uint8)),
+        ("sys_dpsiegr", ctypes.POINTER(ctypes.c_uint8)),
+        # ICU
+        ("icu_ir", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_ier", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_ipr", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_dmrsr_raw", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_irqcr", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_irqflte", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_irqfltc", ctypes.POINTER(ctypes.c_uint8)),
+        ("icu_dmrsr", ctypes.c_uint8 * 8),
+        ("icu_ier_mask", ctypes.c_uint64 * 4),
+        ("icu_dmrsr_mask", ctypes.c_uint64 * 4),
+        ("icu_active_mask", ctypes.c_uint64 * 4),
+        ("icu_route_gen", ctypes.c_uint32),
+        ("_icu_pad", ctypes.c_uint32),
+        ("icu_delivered", ctypes.c_uint32 * 256),
+        # Timers
+        ("cmt", _RxCmtState * 4),
+        ("tpu", _RxTpuState * 6),
+        ("cmtw", _RxCmtwState),
+        ("tmr_regs", ctypes.POINTER(ctypes.c_uint8)),
+        ("tmr_rem", ctypes.c_uint32),
+        ("tmr_cps", ctypes.c_uint32),
+        ("tpu_tstr", ctypes.c_uint8),
+        ("tpu_tsyr", ctypes.c_uint8),
+        ("tmr_active", ctypes.c_uint8),
+        ("deadline_valid", ctypes.c_uint8),
+        ("has_deadline", ctypes.c_uint8),
+        ("sched_deadline_valid", ctypes.c_uint8),
+        ("has_sched_deadline", ctypes.c_uint8),
+        ("_tmr_pad", ctypes.c_uint8),
+        ("sched_route_gen", ctypes.c_uint32),
+        ("_tmr_pad2", ctypes.c_uint32),
+        ("timers_last_steps", ctypes.c_uint64),
+        ("cached_deadline", ctypes.c_uint64),
+        ("cached_sched_deadline", ctypes.c_uint64),
+        ("slice_limit", ctypes.c_uint64),
+        # GPIO + Sub-CPU
+        ("gpio_pdr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_podr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_pmr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_odr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_pcr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_dscr", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_ext_mask", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_ext_drive", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_default_pull", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_od_mask", ctypes.POINTER(ctypes.c_uint8)),
+        ("gpio_watched_mask", ctypes.POINTER(ctypes.c_uint8)),
+        ("subcpu_tx_active", ctypes.c_uint8),
+        ("subcpu_ack_level", ctypes.c_uint8),
+        ("subcpu_tx_bit_idx", ctypes.c_uint8),
+        ("subcpu_tx_cur_byte", ctypes.c_uint8),
+        ("subcpu_rx_active", ctypes.c_uint8),
+        ("subcpu_rx_bit_idx", ctypes.c_uint8),
+        ("subcpu_miso_level", ctypes.c_uint8),
+        ("_subcpu_pad", ctypes.c_uint8),
+        ("subcpu_rx_byte_idx", ctypes.c_uint32),
+        ("subcpu_rx_len", ctypes.c_uint32),
+        ("subcpu_tx_len", ctypes.c_uint32),
+        ("subcpu_rx_buf", ctypes.POINTER(ctypes.c_uint8)),
+        ("subcpu_tx_buf", ctypes.c_uint8 * 256),
+        # S12AD
+        ("adc_regs", ctypes.POINTER(ctypes.c_uint8) * 2),
+        ("adc_channels", (ctypes.c_uint16 * 21) * 2),
+        ("adc_conversions", ctypes.c_uint32),
+        ("adc_unit_conversions", ctypes.c_uint32 * 2),
+        # SDHI
+        ("sdhi_info1", ctypes.c_uint32),
+        ("sdhi_info2", ctypes.c_uint32),
+        ("sdhi_argument", ctypes.c_uint32),
+        ("sdhi_rsp", ctypes.c_uint32 * 4),
+        ("sdhi_card_present", ctypes.c_uint8),
+        ("_sdhi_pad", ctypes.c_uint8 * 3),
+        # USBa
+        ("usb_syscfg", ctypes.c_uint16),
+        ("usb_buswait", ctypes.c_uint16),
+        ("usb_dvstctr0", ctypes.c_uint16),
+        ("usb_testmode", ctypes.c_uint16),
+        ("usb_intenb0", ctypes.c_uint16),
+        ("usb_brdyenb", ctypes.c_uint16),
+        ("usb_nrdyenb", ctypes.c_uint16),
+        ("usb_bempenb", ctypes.c_uint16),
+        ("usb_sofcfg", ctypes.c_uint16),
+        ("usb_physet", ctypes.c_uint16),
+        ("usb_suspmode", ctypes.c_uint16),
+        ("usb_intsts0_latched", ctypes.c_uint16),
+        ("usb_brdysts", ctypes.c_uint16),
+        ("usb_nrdysts", ctypes.c_uint16),
+        ("usb_bempsts", ctypes.c_uint16),
+        ("usb_frmnum", ctypes.c_uint16),
+        ("usb_ufrmnum", ctypes.c_uint16),
+        ("usb_usbaddr", ctypes.c_uint16),
+        ("usb_usbreq", ctypes.c_uint16),
+        ("usb_usbval", ctypes.c_uint16),
+        ("usb_usbindx", ctypes.c_uint16),
+        ("usb_usbleng", ctypes.c_uint16),
+        ("usb_vbus_connected", ctypes.c_uint8),
+        ("usb_dvsq", ctypes.c_uint8),
+        ("usb_ctsq", ctypes.c_uint8),
+        ("_usb_pad", ctypes.c_uint8),
+        # Callbacks
+        ("icu_dma_cb", _RX_ICU_DMA_CB),
+        ("cmt_start_cb", _RX_CMT_START_CB),
+        ("sw_reset_cb", _RX_SW_RESET_CB),
+        ("gpio_write_cb", _RX_GPIO_WRITE_CB),
+    )
+
+
+class _RxSlice(ctypes.Structure):
+    _fields_ = (
+        ("r", ctypes.c_uint32 * 16),
+        ("pc", ctypes.c_uint32),
+        ("psw", ctypes.c_uint32),
+        ("isp", ctypes.c_uint32),
+        ("usp", ctypes.c_uint32),
+        ("intb", ctypes.c_uint32),
+        ("bpsw", ctypes.c_uint32),
+        ("bpc", ctypes.c_uint32),
+        ("fintv", ctypes.c_uint32),
+        ("fpsw", ctypes.c_uint32),
+        ("acc", ctypes.c_uint64),
+        ("steps", ctypes.c_uint64),
+        ("last_pc", ctypes.c_uint32),
+        ("remaining", ctypes.c_int32),
+        ("waiting", ctypes.c_int32),
+        ("reschedule_requested", ctypes.c_int32),
+        ("trap_code", ctypes.c_int32),
+        ("trap_pc", ctypes.c_uint32),
+        ("trap_info", ctypes.c_uint32),
+        ("code", ctypes.POINTER(ctypes.c_uint8)),
+        ("code_len", ctypes.c_uint32),
+        ("rom", ctypes.POINTER(ctypes.c_uint8)),
+        ("rom_len", ctypes.c_uint32),
+        ("ram_low", ctypes.POINTER(ctypes.c_uint8)),
+        ("ram_low_size", ctypes.c_uint32),
+        ("ram_high", ctypes.POINTER(ctypes.c_uint8)),
+        ("ram_high_size", ctypes.c_uint32),
+        ("ext_ram", ctypes.POINTER(ctypes.c_uint8)),
+        ("ext_ram_size", ctypes.c_uint32),
+        ("ext_flash", ctypes.POINTER(ctypes.c_uint8)),
+        ("ext_flash_len", ctypes.c_uint32),
+        ("nor_page", ctypes.c_uint32),
+        ("batch_pcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("batch_count", ctypes.c_uint32),
+        ("trace_pcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("trace_count", ctypes.c_uint32),
+        ("hook_pcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("hook_count", ctypes.c_uint32),
+        ("bp_pcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("bp_count", ctypes.c_uint32),
+        ("compare_pcs", ctypes.POINTER(ctypes.c_uint32)),
+        ("compare_count", ctypes.c_uint32),
+        ("poll_fast_enabled", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8 * 3),
+        ("onchip", ctypes.POINTER(_RxOnchipState)),
+        ("io_read", _RX_IO_READ_CB),
+        ("io_write", _RX_IO_WRITE_CB),
+        ("fetch_slow", _RX_FETCH_CB),
+        ("trace_cb", _RX_TRACE_CB),
+        ("hook_cb", _RX_HOOK_CB),
+        ("batch_cb", _RX_BATCH_CB),
+    )
+
+
+def _load_native_funcs() -> tuple[Any, Any]:
+    env = os.environ.get("ID52_EMU_NO_NATIVE", "").strip().lower()
+    if env in ("1", "true", "yes"):
+        return None, None
+    lib_path = Path(__file__).with_name("_rxcpu.so")
+    if not lib_path.is_file():
+        return None, None
+    try:
+        lib = ctypes.CDLL(str(lib_path))
+        run_slice = lib.rx_run_slice
+        run_slice.argtypes = [ctypes.POINTER(_RxSlice)]
+        run_slice.restype = ctypes.c_int
+        run_until = lib.rx_run_until
+        run_until.argtypes = [ctypes.POINTER(_RxSlice), ctypes.c_uint64]
+        run_until.restype = ctypes.c_int
+        return run_slice, run_until
+    except (OSError, AttributeError):
+        return None, None
+
+
+_NATIVE_RUN, _NATIVE_RUN_UNTIL = _load_native_funcs()
 
 
 class RxCpu:
@@ -118,9 +438,48 @@ class RxCpu:
         self.steps = 0
         self.breakpoints: set[int] = set()
         self.reschedule_requested: bool = False
+        self._native_slice: _RxSlice | None = None
+        self._native_slice_ptr: Any = None
+        self._native_onchip: _RxOnchipState | None = None
+        self._native_onchip_ptr: Any = None
+        self._native_exc: BaseException | None = None
+        self._native_bufs: dict[str, tuple[Any, Any, Any, int]] = {}
+        self._n_code: Any = None
+        self._n_rom: Any = None
+        self._n_ram_low: Any = None
+        self._n_ram_high: Any = None
+        self._n_ext_ram: Any = None
+        self._n_ext_flash: Any = None
+        self._native_onchip_bound: bool = False
+        self._native_system: Any = None
+        self._native_icu: Any = None
+        self._native_timers: Any = None
+        self._native_tmr_cps: int = 1
+        self._native_gpio_obj: Any = None
+        self._native_gpio_write: Any = None
+        self._native_subcpu: Any = None
+        self._native_subcpu_rx_ref: Any = None
+        self._native_subcpu_rx_buf: Any = None
+        self._native_adc: Any = None
+        self._native_sdhi: Any = None
+        self._native_usb: Any = None
+        self._native_compare_buf: Any = None
+        self._native_compare_count: int = 0
+        self._native_batch_buf: Any = None
+        self._native_batch_count: int = 0
+        self._native_trace_keys: tuple[int, ...] = ()
+        self._native_trace_buf: Any = None
+        self._native_hook_keys: tuple[int, ...] = ()
+        self._native_hook_buf: Any = None
+        self._native_bp_keys: tuple[int, ...] = ()
+        self._native_bp_buf: Any = None
+        self._native_cbs: tuple[Any, ...] = ()
 
     def request_reschedule(self) -> None:
         self.reschedule_requested = True
+        sl = self._native_slice
+        if sl is not None:
+            sl.reschedule_requested = 1
 
     def trigger_interrupt(self, vector: int, ipl: int = 15) -> bool:
         """Deliver a maskable interrupt if PSW.I is set and IPL < ``ipl``."""
@@ -386,6 +745,1054 @@ class RxCpu:
         self._display_pcs.clear()
         self._poll_pcs.clear()
         self._batch_pcs.clear()
+        self._native_batch_buf = None
+        self._native_batch_count = 0
+        self._native_compare_buf = None
+        self._native_compare_count = 0
+
+    def _bind_native_buf(self, key: str, obj: Any) -> tuple[Any, int]:
+        if isinstance(obj, bytearray) and len(obj) > 0:
+            n = len(obj)
+            cached = self._native_bufs.get(key)
+            if cached is not None and cached[0] is obj and cached[3] == n:
+                return cached[2], n
+            buf = (ctypes.c_uint8 * n).from_buffer(obj)
+            ptr = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))
+            self._native_bufs[key] = (obj, buf, ptr, n)
+            return ptr, n
+        self._native_bufs.pop(key, None)
+        return _NULL_U8_PTR, 0
+
+    def _sync_system_to_native(self, oc: _RxOnchipState) -> None:
+        sys_obj = self._native_system
+        if sys_obj is None:
+            oc.sys_enabled = 0
+            return
+        oc.sys_enabled = 1
+        oc.sys_dirty = 0
+        oc.sw_reset_pending = 0
+        oc.sys_syscr0 = sys_obj.syscr0 & 0xFFFF
+        oc.sys_syscr1 = sys_obj.syscr1 & 0xFFFF
+        oc.sys_sbycr = sys_obj.sbycr & 0xFFFF
+        oc.sys_sckcr2 = sys_obj.sckcr2 & 0xFFFF
+        oc.sys_sckcr3 = sys_obj.sckcr3 & 0xFFFF
+        oc.sys_pllcr = sys_obj.pllcr & 0xFFFF
+        oc.sys_prcr = sys_obj.prcr & 0xFFFF
+        oc.sys_mstpcra = sys_obj.mstpcra & 0xFFFFFFFF
+        oc.sys_mstpcrb = sys_obj.mstpcrb & 0xFFFFFFFF
+        oc.sys_mstpcrc = sys_obj.mstpcrc & 0xFFFFFFFF
+        oc.sys_mstpcrd = sys_obj.mstpcrd & 0xFFFFFFFF
+        oc.sys_sckcr = sys_obj.sckcr & 0xFFFFFFFF
+        oc.sys_software_resets = sys_obj.software_resets & 0xFFFFFFFF
+        oc.sys_pllcr2 = sys_obj.pllcr2 & 0xFF
+        oc.sys_mosccr = sys_obj.mosccr & 0xFF
+        oc.sys_sosccr = sys_obj.sosccr & 0xFF
+        oc.sys_lococr = sys_obj.lococr & 0xFF
+        oc.sys_ilococr = sys_obj.ilococr & 0xFF
+        oc.sys_hococr = sys_obj.hococr & 0xFF
+        oc.sys_moscwtcr = sys_obj.moscwtcr & 0xFF
+        oc.sys_mofcr = sys_obj.mofcr & 0xFF
+        oc.sys_hocopcr = sys_obj.hocopcr & 0xFF
+        oc.sys_volsr = sys_obj.volsr & 0xFF
+        oc.sys_rstsr2 = sys_obj.rstsr2 & 0xFF
+        oc.sys_rstsr0 = sys_obj.rstsr0 & 0xFF
+        oc.sys_rstsr1 = sys_obj.rstsr1 & 0xFF
+        oc.sys_dpsbycr = sys_obj.dpsbycr & 0xFF
+        oc.sys_rstsr0_lp = sys_obj.rstsr0_lp & 0xFF
+        oc.sys_rstsr1_lp = sys_obj.rstsr1_lp & 0xFF
+
+    def _flush_system_from_native(self, oc: _RxOnchipState) -> None:
+        if not oc.sys_dirty:
+            return
+        sys_obj = self._native_system
+        if sys_obj is None:
+            oc.sys_dirty = 0
+            return
+        sys_obj.syscr0 = oc.sys_syscr0
+        sys_obj.syscr1 = oc.sys_syscr1
+        sys_obj.sbycr = oc.sys_sbycr
+        sys_obj.sckcr2 = oc.sys_sckcr2
+        sys_obj.sckcr3 = oc.sys_sckcr3
+        sys_obj.pllcr = oc.sys_pllcr
+        sys_obj.prcr = oc.sys_prcr
+        sys_obj.mstpcra = oc.sys_mstpcra
+        sys_obj.mstpcrb = oc.sys_mstpcrb
+        sys_obj.mstpcrc = oc.sys_mstpcrc
+        sys_obj.mstpcrd = oc.sys_mstpcrd
+        sys_obj.sckcr = oc.sys_sckcr
+        sys_obj.software_resets = oc.sys_software_resets
+        sys_obj.pllcr2 = oc.sys_pllcr2
+        sys_obj.mosccr = oc.sys_mosccr
+        sys_obj.sosccr = oc.sys_sosccr
+        sys_obj.lococr = oc.sys_lococr
+        sys_obj.ilococr = oc.sys_ilococr
+        sys_obj.hococr = oc.sys_hococr
+        sys_obj.moscwtcr = oc.sys_moscwtcr
+        sys_obj.mofcr = oc.sys_mofcr
+        sys_obj.hocopcr = oc.sys_hocopcr
+        sys_obj.volsr = oc.sys_volsr
+        sys_obj.rstsr2 = oc.sys_rstsr2
+        sys_obj.rstsr0 = oc.sys_rstsr0
+        sys_obj.rstsr1 = oc.sys_rstsr1
+        sys_obj.dpsbycr = oc.sys_dpsbycr
+        sys_obj.rstsr0_lp = oc.sys_rstsr0_lp
+        sys_obj.rstsr1_lp = oc.sys_rstsr1_lp
+        oc.sys_dirty = 0
+
+    def _sync_icu_to_native(self, oc: _RxOnchipState) -> None:
+        icu = self._native_icu
+        if icu is None:
+            oc.icu_enabled = 0
+            return
+        oc.icu_enabled = 1
+        oc.icu_dirty = 0
+        dm = icu.dmrsr
+        for i in range(8):
+            oc.icu_dmrsr[i] = dm[i]
+        ier_m = icu._ier_mask
+        dm_m = icu._dmrsr_mask
+        act_m = icu._active_mask
+        for i in range(4):
+            shift = i * 64
+            oc.icu_ier_mask[i] = (ier_m >> shift) & 0xFFFFFFFFFFFFFFFF
+            oc.icu_dmrsr_mask[i] = (dm_m >> shift) & 0xFFFFFFFFFFFFFFFF
+            oc.icu_active_mask[i] = (act_m >> shift) & 0xFFFFFFFFFFFFFFFF
+        oc.icu_route_gen = icu._route_gen & 0xFFFFFFFF
+
+    def _flush_icu_from_native(self, oc: _RxOnchipState) -> None:
+        if not oc.icu_dirty:
+            return
+        icu = self._native_icu
+        if icu is None:
+            oc.icu_dirty = 0
+            return
+        dm = icu.dmrsr
+        for i in range(8):
+            dm[i] = oc.icu_dmrsr[i]
+        icu._ier_mask = (
+            oc.icu_ier_mask[0]
+            | (oc.icu_ier_mask[1] << 64)
+            | (oc.icu_ier_mask[2] << 128)
+            | (oc.icu_ier_mask[3] << 192)
+        )
+        icu._dmrsr_mask = (
+            oc.icu_dmrsr_mask[0]
+            | (oc.icu_dmrsr_mask[1] << 64)
+            | (oc.icu_dmrsr_mask[2] << 128)
+            | (oc.icu_dmrsr_mask[3] << 192)
+        )
+        icu._active_mask = (
+            oc.icu_active_mask[0]
+            | (oc.icu_active_mask[1] << 64)
+            | (oc.icu_active_mask[2] << 128)
+            | (oc.icu_active_mask[3] << 192)
+        )
+        icu._route_gen = oc.icu_route_gen
+        delivered = icu.delivered
+        c_del = oc.icu_delivered
+        for v in range(256):
+            d = c_del[v]
+            if d:
+                delivered[v] += d
+                c_del[v] = 0
+        oc.icu_dirty = 0
+
+    def _sync_timers_to_native(self, oc: _RxOnchipState) -> None:
+        timers = self._native_timers
+        if timers is None or self._native_icu is None:
+            oc.timers_enabled = 0
+            return
+        oc.timers_enabled = 1
+        oc.timers_dirty = 0
+        for i in range(4):
+            src = timers._cmt[i]
+            dst = oc.cmt[i]
+            dst.cmcr = src.cmcr & 0xFFFF
+            dst.cmcnt = src.cmcnt & 0xFFFF
+            dst.cmcor = src.cmcor & 0xFFFF
+            dst.running = 1 if src.running else 0
+            dst.vector = src.vector & 0xFF
+            dst.rem = src.rem & 0xFFFFFFFF
+        for i in range(6):
+            src = timers._tpu[i]
+            dst = oc.tpu[i]
+            dst.tcr = src.tcr & 0xFF
+            dst.tmdr = src.tmdr & 0xFF
+            dst.tior = src.tior & 0xFF
+            dst.tiorl = src.tiorl & 0xFF
+            dst.tier = src.tier & 0xFF
+            dst.tsr = src.tsr & 0xFF
+            dst.running = 1 if src.running else 0
+            dst.has_cd = 1 if src.has_cd else 0
+            dst.vec_a = src._vec_a & 0xFF
+            dst.vec_b = src._vec_b & 0xFF
+            dst.tcnt = src.tcnt & 0xFFFF
+            dst.tgra = src.tgra & 0xFFFF
+            dst.tgrb = src.tgrb & 0xFFFF
+            dst.tgrc = src.tgrc & 0xFFFF
+            dst.tgrd = src.tgrd & 0xFFFF
+            dst.rem = src.rem & 0xFFFFFFFF
+        cmtw = timers._cmtw
+        cdst = oc.cmtw
+        cdst.cmwstr = cmtw.cmwstr & 0xFFFF
+        cdst.cmwcr = cmtw.cmwcr & 0xFFFF
+        cdst.cmwior = cmtw.cmwior & 0xFFFF
+        cdst.active = 1 if (cmtw.cmwstr & 1) else 0
+        cdst.cmwcnt = cmtw.cmwcnt & 0xFFFFFFFF
+        cdst.cmwcor = cmtw.cmwcor & 0xFFFFFFFF
+        cdst.cmwicr0 = cmtw.cmwicr0 & 0xFFFFFFFF
+        cdst.cmwicr1 = cmtw.cmwicr1 & 0xFFFFFFFF
+        cdst.cmwocr0 = cmtw.cmwocr0 & 0xFFFFFFFF
+        cdst.cmwocr1 = cmtw.cmwocr1 & 0xFFFFFFFF
+        cdst.rem = cmtw.rem & 0xFFFFFFFF
+        oc.tmr_rem = timers._tmr.rem & 0xFFFFFFFF
+        oc.tmr_cps = self._native_tmr_cps
+        oc.tpu_tstr = timers._tstr & 0xFF
+        oc.tpu_tsyr = timers._tsyr & 0xFF
+        oc.tmr_active = 1 if timers._tmr.running() else 0
+        oc.deadline_valid = 0
+        oc.sched_deadline_valid = 0
+        oc.timers_last_steps = timers._last_steps
+        oc.slice_limit = timers._slice_limit
+
+    def _flush_timers_from_native(self, oc: _RxOnchipState) -> None:
+        timers = self._native_timers
+        if timers is None:
+            oc.timers_dirty = 0
+            return
+        if not oc.timers_dirty and oc.timers_last_steps == timers._last_steps:
+            return
+        for i in range(4):
+            src = oc.cmt[i]
+            dst = timers._cmt[i]
+            dst.cmcr = src.cmcr
+            dst.cmcnt = src.cmcnt
+            dst.cmcor = src.cmcor
+            dst.running = bool(src.running)
+            dst.rem = src.rem
+        for i in range(6):
+            src = oc.tpu[i]
+            dst = timers._tpu[i]
+            dst.tcr = src.tcr
+            dst.tmdr = src.tmdr
+            dst.tior = src.tior
+            dst.tiorl = src.tiorl
+            dst.tier = src.tier
+            dst.tsr = src.tsr
+            dst.running = bool(src.running)
+            dst.tcnt = src.tcnt
+            dst.tgra = src.tgra
+            dst.tgrb = src.tgrb
+            dst.tgrc = src.tgrc
+            dst.tgrd = src.tgrd
+            dst.rem = src.rem
+        csrc = oc.cmtw
+        cmtw = timers._cmtw
+        cmtw.cmwstr = csrc.cmwstr
+        cmtw.cmwcr = csrc.cmwcr
+        cmtw.cmwior = csrc.cmwior
+        cmtw.cmwcnt = csrc.cmwcnt
+        cmtw.cmwcor = csrc.cmwcor
+        cmtw.cmwicr0 = csrc.cmwicr0
+        cmtw.cmwicr1 = csrc.cmwicr1
+        cmtw.cmwocr0 = csrc.cmwocr0
+        cmtw.cmwocr1 = csrc.cmwocr1
+        cmtw.rem = csrc.rem
+        timers._tmr.rem = oc.tmr_rem
+        timers._tstr = oc.tpu_tstr
+        timers._tsyr = oc.tpu_tsyr
+        timers._last_steps = oc.timers_last_steps
+        timers.rebuild_caches()
+        oc.timers_dirty = 0
+
+    def _sync_subcpu_to_native(self, oc: _RxOnchipState) -> None:
+        sub = self._native_subcpu
+        if sub is None:
+            oc.subcpu_enabled = 0
+            return
+        oc.subcpu_enabled = 1
+        oc.subcpu_dirty = 0
+        oc.subcpu_tx_active = 1 if sub._tx_active else 0
+        oc.subcpu_ack_level = 1 if sub._ack_level else 0
+        oc.subcpu_tx_bit_idx = sub._tx_bit_idx
+        oc.subcpu_tx_cur_byte = sub._tx_cur_byte
+        oc.subcpu_tx_len = 0
+        oc.subcpu_rx_active = 1 if sub._rx_active else 0
+        oc.subcpu_rx_byte_idx = sub._rx_byte_idx
+        oc.subcpu_rx_bit_idx = sub._rx_bit_idx
+        oc.subcpu_miso_level = 1 if sub._miso_level else 0
+        rx_frame = sub._rx_cur_frame
+        rx_len = len(rx_frame) if sub._rx_active else 0
+        oc.subcpu_rx_len = rx_len
+        if rx_len > 0:
+            if rx_frame is not self._native_subcpu_rx_ref:
+                buf = (ctypes.c_uint8 * rx_len).from_buffer_copy(rx_frame)
+                self._native_subcpu_rx_ref = rx_frame
+                self._native_subcpu_rx_buf = buf
+                oc.subcpu_rx_buf = ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8))
+        else:
+            oc.subcpu_rx_buf = _NULL_U8_PTR
+
+    def _flush_subcpu_from_native(self, oc: _RxOnchipState) -> None:
+        if not oc.subcpu_dirty:
+            return
+        sub = self._native_subcpu
+        if sub is None:
+            oc.subcpu_dirty = 0
+            return
+        sub._tx_bit_idx = oc.subcpu_tx_bit_idx
+        sub._tx_cur_byte = oc.subcpu_tx_cur_byte
+        tx_len = oc.subcpu_tx_len
+        if tx_len > 0:
+            sub._tx_frame.extend(bytes(oc.subcpu_tx_buf[:tx_len]))
+            oc.subcpu_tx_len = 0
+        sub._rx_byte_idx = oc.subcpu_rx_byte_idx
+        sub._rx_bit_idx = oc.subcpu_rx_bit_idx
+        sub._miso_level = oc.subcpu_miso_level
+        oc.subcpu_dirty = 0
+
+    def _sync_adc_to_native(self, oc: _RxOnchipState) -> None:
+        adc = self._native_adc
+        if adc is None:
+            oc.adc_enabled = 0
+            return
+        oc.adc_enabled = 1
+        oc.adc_dirty = 0
+        oc.adc_conversions = 0
+        oc.adc_unit_conversions[0] = 0
+        oc.adc_unit_conversions[1] = 0
+        overrides = adc.overrides
+        for u in (0, 1):
+            src = adc._channels[u]
+            dst = oc.adc_channels[u]
+            for ch in range(21):
+                dst[ch] = overrides.get((u, ch), src[ch]) & 0x0FFF
+
+    def _flush_adc_from_native(self, oc: _RxOnchipState) -> None:
+        if not oc.adc_dirty:
+            return
+        adc = self._native_adc
+        if adc is not None:
+            adc.conversions += oc.adc_conversions
+            adc.unit_conversions[0] += oc.adc_unit_conversions[0]
+            adc.unit_conversions[1] += oc.adc_unit_conversions[1]
+        oc.adc_conversions = 0
+        oc.adc_unit_conversions[0] = 0
+        oc.adc_unit_conversions[1] = 0
+        oc.adc_dirty = 0
+
+    def _sync_sdhi_to_native(self, oc: _RxOnchipState) -> None:
+        sdhi = self._native_sdhi
+        if sdhi is None or sdhi.trace is not None:
+            oc.sdhi_enabled = 0
+            return
+        oc.sdhi_enabled = 1
+        oc.sdhi_dirty = 0
+        oc.sdhi_info1 = sdhi.info1 & 0xFFFFFFFF
+        oc.sdhi_info2 = sdhi.info2 & 0xFFFFFFFF
+        oc.sdhi_argument = sdhi.argument & 0xFFFFFFFF
+        for i in range(4):
+            oc.sdhi_rsp[i] = sdhi.rsp[i] & 0xFFFFFFFF
+        oc.sdhi_card_present = 1 if (sdhi.card is not None and sdhi.inserted) else 0
+
+    def _flush_sdhi_from_native(self, oc: _RxOnchipState) -> None:
+        if not oc.sdhi_dirty:
+            return
+        sdhi = self._native_sdhi
+        if sdhi is not None:
+            sdhi.info1 = oc.sdhi_info1
+            sdhi.info2 = oc.sdhi_info2
+            sdhi.argument = oc.sdhi_argument
+            for i in range(4):
+                sdhi.rsp[i] = oc.sdhi_rsp[i]
+        oc.sdhi_dirty = 0
+
+    def _sync_usb_to_native(self, oc: _RxOnchipState) -> None:
+        usb = self._native_usb
+        if usb is None:
+            oc.usb_enabled = 0
+            return
+        oc.usb_enabled = 1
+        oc.usb_syscfg = usb._syscfg & 0xFFFF
+        oc.usb_buswait = usb._buswait & 0xFFFF
+        oc.usb_dvstctr0 = usb._dvstctr0 & 0xFFFF
+        oc.usb_testmode = usb._testmode & 0xFFFF
+        oc.usb_intenb0 = usb._intenb0 & 0xFFFF
+        oc.usb_brdyenb = usb._brdyenb & 0xFFFF
+        oc.usb_nrdyenb = usb._nrdyenb & 0xFFFF
+        oc.usb_bempenb = usb._bempenb & 0xFFFF
+        oc.usb_sofcfg = usb._sofcfg & 0xFFFF
+        oc.usb_physet = usb._physet & 0xFFFF
+        oc.usb_suspmode = usb._suspmode & 0xFFFF
+        oc.usb_intsts0_latched = usb._intsts0_latched & 0xFFFF
+        oc.usb_brdysts = usb._brdysts & 0xFFFF
+        oc.usb_nrdysts = usb._nrdysts & 0xFFFF
+        oc.usb_bempsts = usb._bempsts & 0xFFFF
+        oc.usb_frmnum = usb._frmnum & 0xFFFF
+        oc.usb_ufrmnum = usb._ufrmnum & 0xFFFF
+        oc.usb_usbaddr = usb._usbaddr & 0xFFFF
+        oc.usb_usbreq = usb._usbreq & 0xFFFF
+        oc.usb_usbval = usb._usbval & 0xFFFF
+        oc.usb_usbindx = usb._usbindx & 0xFFFF
+        oc.usb_usbleng = usb._usbleng & 0xFFFF
+        oc.usb_vbus_connected = 1 if usb._vbus_connected else 0
+        oc.usb_dvsq = usb._dvsq & 0xFF
+        oc.usb_ctsq = usb._ctsq & 0xFF
+
+    def _sync_onchip_to_native(self, oc: _RxOnchipState) -> None:
+        self._sync_system_to_native(oc)
+        self._sync_icu_to_native(oc)
+        self._sync_timers_to_native(oc)
+        oc.gpio_enabled = 1 if self._native_gpio_obj is not None else 0
+        self._sync_subcpu_to_native(oc)
+        self._sync_adc_to_native(oc)
+        self._sync_sdhi_to_native(oc)
+        self._sync_usb_to_native(oc)
+
+    def _flush_onchip_from_native(self, oc: _RxOnchipState) -> None:
+        self._flush_system_from_native(oc)
+        self._flush_icu_from_native(oc)
+        self._flush_timers_from_native(oc)
+        self._flush_subcpu_from_native(oc)
+        self._flush_adc_from_native(oc)
+        self._flush_sdhi_from_native(oc)
+
+    def _sync_to_native(self, sl: _RxSlice) -> None:
+        sl.r[:] = self.r
+        sl.pc = self.pc & 0xFFFFFFFF
+        sl.psw = self.psw & 0xFFFFFFFF
+        sl.isp = self.isp & 0xFFFFFFFF
+        sl.usp = self.usp & 0xFFFFFFFF
+        sl.intb = self.intb & 0xFFFFFFFF
+        sl.bpsw = self.bpsw & 0xFFFFFFFF
+        sl.bpc = self.bpc & 0xFFFFFFFF
+        sl.fintv = self.fintv & 0xFFFFFFFF
+        sl.fpsw = self.fpsw & 0xFFFFFFFF
+        sl.acc = self.acc & 0xFFFFFFFFFFFFFFFF
+        sl.steps = self.steps
+        sl.waiting = 1 if self.waiting else 0
+        sl.reschedule_requested = 1 if self.reschedule_requested else 0
+        oc = self._native_onchip
+        if oc is not None and self._native_onchip_bound:
+            self._sync_onchip_to_native(oc)
+
+    def _sync_from_native(self, sl: _RxSlice) -> None:
+        oc = self._native_onchip
+        if oc is not None and self._native_onchip_bound:
+            self._flush_onchip_from_native(oc)
+        self.r[:] = sl.r
+        self.pc = sl.pc
+        self.psw = sl.psw
+        self.isp = sl.isp
+        self.usp = sl.usp
+        self.intb = sl.intb
+        self.bpsw = sl.bpsw
+        self.bpc = sl.bpc
+        self.fintv = sl.fintv
+        self.fpsw = sl.fpsw
+        self.acc = sl.acc
+        self.steps = sl.steps
+        self.waiting = bool(sl.waiting)
+        self.reschedule_requested = bool(sl.reschedule_requested)
+        self.mem.current_pc = sl.last_pc
+
+    def _bind_onchip_peripherals(self, oc: _RxOnchipState) -> None:
+        mem = self.mem
+        # SYSTEM
+        self._native_system = None
+        sys_entry = mem._register_at.get(0x00080006)
+        binding = sys_entry[0] if sys_entry is not None else None
+        sys_obj = getattr(getattr(binding, "set", None), "__self__", None) if binding is not None else None
+        if sys_obj is not None and hasattr(sys_obj, "syscr0") and hasattr(sys_obj, "dpsier"):
+            oc.sys_dpsier, _ = self._bind_native_buf("sys_dpsier", sys_obj.dpsier)
+            oc.sys_dpsifr, _ = self._bind_native_buf("sys_dpsifr", sys_obj.dpsifr)
+            oc.sys_dpsiegr, _ = self._bind_native_buf("sys_dpsiegr", sys_obj.dpsiegr)
+            self._native_system = sys_obj
+
+        # ICU
+        self._native_icu = None
+        region = mem._region_at(0x00087000)
+        icu = getattr(region.read, "__self__", None) if region is not None and region.name == "icu.ir" else None
+        if icu is not None and hasattr(icu, "ir") and hasattr(icu, "ier") and hasattr(icu, "ipr"):
+            oc.icu_ir, _ = self._bind_native_buf("icu_ir", icu.ir)
+            oc.icu_ier, _ = self._bind_native_buf("icu_ier", icu.ier)
+            oc.icu_ipr, _ = self._bind_native_buf("icu_ipr", icu.ipr)
+            oc.icu_dmrsr_raw, _ = self._bind_native_buf("icu_dmrsr_raw", icu._dmrsr_raw)
+            oc.icu_irqcr, _ = self._bind_native_buf("icu_irqcr", icu.irqcr)
+            oc.icu_irqflte, _ = self._bind_native_buf("icu_irqflte", icu.irqflte)
+            oc.icu_irqfltc, _ = self._bind_native_buf("icu_irqfltc", icu.irqfltc)
+            self._native_icu = icu
+
+        # Timers
+        self._native_timers = None
+        timers = getattr(getattr(icu, "before_ir_read", None), "__self__", None) if icu is not None else None
+        if timers is None:
+            t_reg = mem._region_at(0x00088200)
+            closure = getattr(t_reg.read, "__closure__", None) if t_reg is not None else None
+            if closure:
+                for cell in closure:
+                    val = cell.cell_contents
+                    if hasattr(val, "_cmt") and hasattr(val, "_tpu") and hasattr(val, "_tmr") and hasattr(val, "_cmtw"):
+                        timers = val
+                        break
+        if timers is not None and hasattr(timers, "_tmr"):
+            oc.tmr_regs, _ = self._bind_native_buf("tmr_regs", timers._tmr.regs)
+            self._native_timers = timers
+            from emu.hardware.onchip import timers as _timers_mod
+            self._native_tmr_cps = _timers_mod.CYCLES_PER_STEP
+
+        # GPIO + Sub-CPU
+        self._native_gpio_obj = None
+        self._native_gpio_write = None
+        self._native_subcpu = None
+        g_reg = mem._region_at(0x0008C000)
+        gpio = getattr(g_reg.write, "__self__", None) if g_reg is not None and g_reg.name == "gpio" else None
+        if gpio is not None and hasattr(gpio, "_write_byte") and hasattr(gpio, "_watched_mask"):
+            oc.gpio_pdr, _ = self._bind_native_buf("gpio_pdr", gpio.pdr)
+            oc.gpio_podr, _ = self._bind_native_buf("gpio_podr", gpio.podr)
+            oc.gpio_pmr, _ = self._bind_native_buf("gpio_pmr", gpio.pmr)
+            oc.gpio_odr, _ = self._bind_native_buf("gpio_odr", gpio.odr)
+            oc.gpio_pcr, _ = self._bind_native_buf("gpio_pcr", gpio.pcr)
+            oc.gpio_dscr, _ = self._bind_native_buf("gpio_dscr", gpio.dscr)
+            oc.gpio_ext_mask, _ = self._bind_native_buf("gpio_ext_mask", gpio.ext_mask)
+            oc.gpio_ext_drive, _ = self._bind_native_buf("gpio_ext_drive", gpio.ext_drive)
+            oc.gpio_default_pull, _ = self._bind_native_buf("gpio_default_pull", gpio.default_pull)
+            oc.gpio_od_mask, _ = self._bind_native_buf("gpio_od_mask", gpio._od_mask)
+            oc.gpio_watched_mask, _ = self._bind_native_buf("gpio_watched_mask", gpio._watched_mask)
+            self._native_gpio_obj = gpio
+            self._native_gpio_write = gpio._write_byte
+            watchers = getattr(gpio, "_watchers", None)
+            if isinstance(watchers, dict):
+                for cb in watchers.get((6, 4), ()):
+                    owner = getattr(cb, "__self__", None)
+                    if (
+                        owner is not None
+                        and hasattr(owner, "_tx_active")
+                        and hasattr(owner, "_rx_active")
+                        and hasattr(owner, "_tx_frame")
+                        and hasattr(owner, "_rx_cur_frame")
+                    ):
+                        self._native_subcpu = owner
+                        break
+
+        # S12AD
+        self._native_adc = None
+        a_reg = mem._region_at(0x00089000)
+        if a_reg is not None and a_reg.name == "s12ad0":
+            closure = getattr(a_reg.read, "__closure__", None)
+            if closure:
+                for cell in closure:
+                    val = cell.cell_contents
+                    if hasattr(val, "_regs") and hasattr(val, "_channels"):
+                        oc.adc_regs[0], _ = self._bind_native_buf("adc_regs_0", val._regs[0])
+                        oc.adc_regs[1], _ = self._bind_native_buf("adc_regs_1", val._regs[1])
+                        self._native_adc = val
+                        break
+
+        # SDHI
+        self._native_sdhi = None
+        s_entry = mem._register_at.get(0x0008AC38)
+        s_bind = s_entry[0] if s_entry is not None else None
+        if s_bind is not None:
+            closure = getattr(s_bind.get, "__closure__", None)
+            if closure:
+                for cell in closure:
+                    val = cell.cell_contents
+                    if hasattr(val, "read_info1") and hasattr(val, "rsp"):
+                        self._native_sdhi = val
+                        break
+
+        # USBa
+        self._native_usb = None
+        u_reg = mem._region_at(0x000D0400)
+        usb = getattr(u_reg.read, "__self__", None) if u_reg is not None and u_reg.name == "usba" else None
+        if usb is not None and hasattr(usb, "_syscfg") and hasattr(usb, "_vbus_connected"):
+            self._native_usb = usb
+
+        self._native_onchip_bound = True
+
+    def _unbind_onchip_peripherals(self, oc: _RxOnchipState) -> None:
+        self._native_system = None
+        self._native_icu = None
+        self._native_timers = None
+        self._native_gpio_obj = None
+        self._native_gpio_write = None
+        self._native_subcpu = None
+        self._native_adc = None
+        self._native_sdhi = None
+        self._native_usb = None
+        self._native_onchip_bound = False
+        oc.sys_enabled = 0
+        oc.icu_enabled = 0
+        oc.timers_enabled = 0
+        oc.gpio_enabled = 0
+        oc.adc_enabled = 0
+        oc.sdhi_enabled = 0
+        oc.usb_enabled = 0
+        oc.subcpu_enabled = 0
+
+    def _init_native_callbacks(self, sl: _RxSlice, oc: _RxOnchipState) -> None:
+        mem = self.mem
+
+        def _io_read(addr: int, size: int, cur_pc: int) -> int:
+            self.pc = cur_pc
+            self.steps = sl.steps
+            mem.current_pc = cur_pc
+            is_sdhi = 0x0008AC00 <= addr < 0x0008AE00
+            is_gpio = 0x0008C000 <= addr < 0x0008C100
+            is_sys = (0x00080000 <= addr < 0x00080400) or (0x0008C280 <= addr < 0x0008C296)
+            is_tmr = (
+                (0x00087000 <= addr < 0x00088300)
+                or (0x00094280 <= addr < 0x000942B0)
+            )
+            if is_sdhi and oc.sdhi_dirty:
+                self._flush_sdhi_from_native(oc)
+            if is_gpio and oc.subcpu_dirty:
+                self._flush_subcpu_from_native(oc)
+            if is_sys and oc.sys_dirty:
+                self._flush_system_from_native(oc)
+            if oc.icu_dirty:
+                self._flush_icu_from_native(oc)
+            if is_tmr:
+                self._flush_timers_from_native(oc)
+            icu = self._native_icu
+            icu_gen_before = icu._route_gen if icu is not None else 0
+            try:
+                if (
+                    0x00080000 <= addr < 0x00100000
+                    and not mem.diagnostics_enabled
+                    and "read_u8" not in mem.__dict__
+                    and "read_u16" not in mem.__dict__
+                    and "read_u32" not in mem.__dict__
+                ):
+                    val = mem._read_mmio(addr, size)
+                elif size == 1:
+                    val = mem.read_u8(addr)
+                elif size == 2:
+                    val = mem.read_u16(addr)
+                else:
+                    val = mem.read_u32(addr)
+                if is_sdhi and self._native_sdhi is not None:
+                    self._sync_sdhi_to_native(oc)
+                if is_sys and self._native_system is not None:
+                    self._sync_system_to_native(oc)
+                if is_tmr:
+                    if icu is not None:
+                        self._sync_icu_to_native(oc)
+                    if self._native_timers is not None:
+                        self._sync_timers_to_native(oc)
+                elif icu is not None and icu._route_gen != icu_gen_before:
+                    self._sync_icu_to_native(oc)
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+                return val & 0xFFFFFFFF
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+                return 0
+
+        def _io_write(addr: int, size: int, val: int, cur_pc: int) -> None:
+            self.pc = cur_pc
+            self.steps = sl.steps
+            mem.current_pc = cur_pc
+            is_sdhi = 0x0008AC00 <= addr < 0x0008AE00
+            is_usb = 0x000D0400 <= addr < 0x000D0510
+            is_gpio = 0x0008C000 <= addr < 0x0008C100
+            is_sys = (0x00080000 <= addr < 0x00080400) or (0x0008C280 <= addr < 0x0008C296)
+            is_tmr = (
+                (0x00087000 <= addr < 0x00088300)
+                or (0x00094280 <= addr < 0x000942B0)
+            )
+            if is_sdhi and oc.sdhi_dirty:
+                self._flush_sdhi_from_native(oc)
+            if is_gpio and oc.subcpu_dirty:
+                self._flush_subcpu_from_native(oc)
+            if is_sys and oc.sys_dirty:
+                self._flush_system_from_native(oc)
+            if oc.icu_dirty:
+                self._flush_icu_from_native(oc)
+            if is_tmr:
+                self._flush_timers_from_native(oc)
+            icu = self._native_icu
+            icu_gen_before = icu._route_gen if icu is not None else 0
+            try:
+                if (
+                    0x00080000 <= addr < 0x00100000
+                    and not mem.diagnostics_enabled
+                    and "write_u8" not in mem.__dict__
+                    and "write_u16" not in mem.__dict__
+                    and "write_u32" not in mem.__dict__
+                ):
+                    mem._write_mmio(addr, size, val & ((1 << (size * 8)) - 1))
+                elif size == 1:
+                    mem.write_u8(addr, val)
+                elif size == 2:
+                    mem.write_u16(addr, val)
+                else:
+                    mem.write_u32(addr, val)
+                if is_sdhi and self._native_sdhi is not None:
+                    self._sync_sdhi_to_native(oc)
+                if is_usb and self._native_usb is not None:
+                    self._sync_usb_to_native(oc)
+                if is_gpio and self._native_subcpu is not None:
+                    self._sync_subcpu_to_native(oc)
+                if is_sys and self._native_system is not None:
+                    self._sync_system_to_native(oc)
+                if is_tmr:
+                    if icu is not None:
+                        self._sync_icu_to_native(oc)
+                    if self._native_timers is not None:
+                        self._sync_timers_to_native(oc)
+                elif icu is not None and icu._route_gen != icu_gen_before:
+                    self._sync_icu_to_native(oc)
+                sl.nor_page = mem.nor_page
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+
+        def _fetch_slow(addr: int, cur_pc: int) -> int:
+            self.pc = cur_pc
+            self.steps = sl.steps
+            mem.current_pc = cur_pc
+            try:
+                val = mem.fetch_u8(addr)
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+                return val & 0xFF
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+                return 0
+
+        def _trace_cb(pc: int, r0: int, r1: int, r2: int) -> None:
+            fn = self.pushm_trace.get(pc)
+            if fn is not None:
+                try:
+                    fn(r0, r1, r2)
+                except BaseException as exc:
+                    self._native_exc = exc
+                    sl.trap_code = 5
+
+        def _hook_cb(pc: int) -> int:
+            self._sync_from_native(sl)
+            mem.current_pc = pc
+            try:
+                handled = self.hooks.dispatch(pc, self, mem)
+                mem.access_origin = "cpu"
+                self._sync_to_native(sl)
+                sl.last_pc = mem.current_pc
+                return 1 if handled else 0
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+                return 0
+
+        def _batch_cb(pc: int, remaining: int) -> int:
+            self._sync_from_native(sl)
+            mem.current_pc = pc
+            disabled = self.disabled_fast_paths
+            skipped = 0
+            try:
+                if pc in self._display_pcs and remaining >= 12 and "display_blit" not in disabled:
+                    skipped = self._batch_display_blit(pc, remaining)
+                elif pc in self._poll_pcs and remaining >= 2 and "poll" not in disabled:
+                    skipped = self._batch_poll(pc, remaining)
+                elif pc in self._wait_loop_pcs and remaining >= 3 and "startup_wait" not in disabled:
+                    skipped = self._batch_startup_wait(pc, remaining)
+                elif pc in self._compare_loop_pcs and remaining >= 7 and "byte_compare" not in disabled:
+                    skipped = self._batch_byte_compare(pc, remaining)
+                self._sync_to_native(sl)
+                sl.last_pc = mem.current_pc
+                return skipped
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+                return 0
+
+        def _icu_dma_cb(vec: int) -> int:
+            icu = self._native_icu
+            if icu is None:
+                return 0
+            try:
+                for ch in range(8):
+                    if oc.icu_dmrsr[ch] == vec:
+                        fn = icu._dma_handlers.get(ch)
+                        if fn is not None:
+                            fn()
+                            if self.reschedule_requested:
+                                sl.reschedule_requested = 1
+                            return 1
+                return 0
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+                return 0
+
+        def _cmt_start_cb(ch: int, running: int) -> None:
+            timers = self._native_timers
+            if timers is None:
+                return
+            try:
+                for cb in timers._cmt_start_cbs.get(ch, ()):
+                    cb(bool(running))
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+
+        def _sw_reset_cb() -> None:
+            sys_obj = self._native_system
+            if sys_obj is None:
+                return
+            try:
+                sys_obj.software_resets = oc.sys_software_resets
+                if sys_obj._on_software_reset is not None:
+                    sys_obj._on_software_reset()
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+
+        def _gpio_write(offset: int, val: int, cur_pc: int) -> None:
+            self.pc = cur_pc
+            self.steps = sl.steps
+            mem.current_pc = cur_pc
+            if oc.subcpu_dirty:
+                self._flush_subcpu_from_native(oc)
+            try:
+                fn = self._native_gpio_write
+                if fn is not None:
+                    fn(offset, val)
+                else:
+                    mem.write_u8(0x0008C000 + offset, val)
+                if self._native_subcpu is not None and (
+                    offset in (0x06, 0x26, 0xC6) or (0x80 <= offset < 0xC0)
+                ):
+                    self._sync_subcpu_to_native(oc)
+                sl.nor_page = mem.nor_page
+                if self.reschedule_requested:
+                    sl.reschedule_requested = 1
+            except BaseException as exc:
+                self._native_exc = exc
+                sl.trap_code = 5
+
+        cb_r = _RX_IO_READ_CB(_io_read)
+        cb_w = _RX_IO_WRITE_CB(_io_write)
+        cb_f = _RX_FETCH_CB(_fetch_slow)
+        cb_t = _RX_TRACE_CB(_trace_cb)
+        cb_h = _RX_HOOK_CB(_hook_cb)
+        cb_b = _RX_BATCH_CB(_batch_cb)
+        cb_dma = _RX_ICU_DMA_CB(_icu_dma_cb)
+        cb_cmt = _RX_CMT_START_CB(_cmt_start_cb)
+        cb_rst = _RX_SW_RESET_CB(_sw_reset_cb)
+        cb_g = _RX_GPIO_WRITE_CB(_gpio_write)
+        self._native_cbs = (cb_r, cb_w, cb_f, cb_t, cb_h, cb_b, cb_dma, cb_cmt, cb_rst, cb_g)
+        sl.io_read = cb_r
+        sl.io_write = cb_w
+        sl.fetch_slow = cb_f
+        sl.trace_cb = cb_t
+        sl.hook_cb = cb_h
+        sl.batch_cb = cb_b
+        oc.icu_dma_cb = cb_dma
+        oc.cmt_start_cb = cb_cmt
+        oc.sw_reset_cb = cb_rst
+        oc.gpio_write_cb = cb_g
+
+    def _get_native_slice(self) -> _RxSlice | None:
+        if _NATIVE_RUN is None:
+            return None
+        mem = self.mem
+        if not isinstance(mem.code, bytearray) or not isinstance(mem.ram_low, bytearray):
+            return None
+        sl = self._native_slice
+        oc = self._native_onchip
+        if sl is None or oc is None:
+            sl = _RxSlice()
+            oc = _RxOnchipState()
+            self._native_slice = sl
+            self._native_slice_ptr = ctypes.byref(sl)
+            self._native_onchip = oc
+            self._native_onchip_ptr = ctypes.pointer(oc)
+            sl.onchip = self._native_onchip_ptr
+            self._init_native_callbacks(sl, oc)
+            self._native_onchip_bound = False
+        if (
+            mem.code is not self._n_code
+            or mem.ram_low is not self._n_ram_low
+            or mem.ext_ram is not self._n_ext_ram
+            or mem.ext_flash is not self._n_ext_flash
+            or mem.rom is not self._n_rom
+            or mem.ram_high is not self._n_ram_high
+            or sl.code_len != len(mem.code)
+            or sl.ram_low_size != len(mem.ram_low)
+        ):
+            ptr_c, len_c = self._bind_native_buf("code", mem.code)
+            sl.code = ptr_c
+            sl.code_len = len_c
+            ptr_rom, len_rom = self._bind_native_buf("rom", mem.rom)
+            sl.rom = ptr_rom
+            sl.rom_len = len_rom
+            ptr_rl, len_rl = self._bind_native_buf("ram_low", mem.ram_low)
+            sl.ram_low = ptr_rl
+            sl.ram_low_size = len_rl
+            ptr_rh, len_rh = self._bind_native_buf("ram_high", mem.ram_high)
+            sl.ram_high = ptr_rh
+            sl.ram_high_size = len_rh
+            ptr_er, len_er = self._bind_native_buf("ext_ram", mem.ext_ram)
+            sl.ext_ram = ptr_er
+            sl.ext_ram_size = len_er
+            ptr_ef, len_ef = self._bind_native_buf("ext_flash", mem.ext_flash)
+            sl.ext_flash = ptr_ef
+            sl.ext_flash_len = len_ef
+            self._n_code = mem.code
+            self._n_rom = mem.rom
+            self._n_ram_low = mem.ram_low
+            self._n_ram_high = mem.ram_high
+            self._n_ext_ram = mem.ext_ram
+            self._n_ext_flash = mem.ext_flash
+        sl.nor_page = mem.nor_page
+        allow_fast_mmio = (
+            not mem.diagnostics_enabled
+            and "read_u8" not in mem.__dict__
+            and "write_u8" not in mem.__dict__
+            and "read_u16" not in mem.__dict__
+            and "write_u16" not in mem.__dict__
+            and "read_u32" not in mem.__dict__
+            and "write_u32" not in mem.__dict__
+        )
+        if allow_fast_mmio:
+            if not self._native_onchip_bound:
+                self._bind_onchip_peripherals(oc)
+        elif self._native_onchip_bound:
+            self._unbind_onchip_peripherals(oc)
+        sl.poll_fast_enabled = 0 if "poll" in self.disabled_fast_paths else 1
+        if self._native_compare_buf is None and self._compare_loop_pcs:
+            sorted_cmp = sorted(self._compare_loop_pcs)
+            cmp_arr = (ctypes.c_uint32 * len(sorted_cmp))(*sorted_cmp)
+            self._native_compare_buf = cmp_arr
+            self._native_compare_count = len(sorted_cmp)
+            sl.compare_pcs = ctypes.cast(cmp_arr, ctypes.POINTER(ctypes.c_uint32))
+        elif not self._compare_loop_pcs:
+            self._native_compare_count = 0
+            sl.compare_pcs = _NULL_U32_PTR
+        sl.compare_count = 0 if "byte_compare" in self.disabled_fast_paths else self._native_compare_count
+        if self._native_batch_buf is None and self._batch_pcs:
+            sorted_pcs = sorted(self._batch_pcs)
+            batch_arr = (ctypes.c_uint32 * len(sorted_pcs))(*sorted_pcs)
+            self._native_batch_buf = batch_arr
+            self._native_batch_count = len(sorted_pcs)
+            sl.batch_pcs = ctypes.cast(batch_arr, ctypes.POINTER(ctypes.c_uint32))
+        elif not self._batch_pcs:
+            self._native_batch_count = 0
+            sl.batch_pcs = _NULL_U32_PTR
+        sl.batch_count = self._native_batch_count
+        trace = self.pushm_trace
+        if trace:
+            keys = tuple(sorted(trace))
+            if keys != self._native_trace_keys or self._native_trace_buf is None:
+                arr = (ctypes.c_uint32 * len(keys))(*keys)
+                self._native_trace_keys = keys
+                self._native_trace_buf = arr
+                sl.trace_pcs = ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint32))
+            sl.trace_count = len(keys)
+        else:
+            if self._native_trace_keys:
+                self._native_trace_keys = ()
+                self._native_trace_buf = None
+                sl.trace_pcs = _NULL_U32_PTR
+            sl.trace_count = 0
+        hooks = self.hooks._hooks
+        if hooks:
+            keys = tuple(sorted(hooks))
+            if keys != self._native_hook_keys or self._native_hook_buf is None:
+                arr = (ctypes.c_uint32 * len(keys))(*keys)
+                self._native_hook_keys = keys
+                self._native_hook_buf = arr
+                sl.hook_pcs = ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint32))
+            sl.hook_count = len(keys)
+        else:
+            if self._native_hook_keys:
+                self._native_hook_keys = ()
+                self._native_hook_buf = None
+                sl.hook_pcs = _NULL_U32_PTR
+            sl.hook_count = 0
+        bps = self.breakpoints
+        if bps:
+            keys = tuple(sorted(bps))
+            if keys != self._native_bp_keys or self._native_bp_buf is None:
+                arr = (ctypes.c_uint32 * len(keys))(*keys)
+                self._native_bp_keys = keys
+                self._native_bp_buf = arr
+                sl.bp_pcs = ctypes.cast(arr, ctypes.POINTER(ctypes.c_uint32))
+            sl.bp_count = len(keys)
+        else:
+            if self._native_bp_keys:
+                self._native_bp_keys = ()
+                self._native_bp_buf = None
+                sl.bp_pcs = _NULL_U32_PTR
+            sl.bp_count = 0
+        return sl
+
+    def _raise_native_trap(self, sl: _RxSlice) -> None:
+        exc = self._native_exc
+        self._native_exc = None
+        if exc is not None:
+            raise exc
+        tc = sl.trap_code
+        tpc = sl.trap_pc
+        tinfo = sl.trap_info
+        if tc == _TRAP_BRK:
+            raise RxTrap(f"BRK at 0x{tpc:08X}")
+        if tc == _TRAP_FLOAT:
+            raise RxTrap(f"Unsupported float operation 0x{tinfo:X} at 0x{tpc:08X}")
+        if tc == _TRAP_RANGE:
+            raise RxTrap(f"String count too large: 0x{tinfo:X} at 0x{tpc:08X}")
+        raise RxTrap(f"Unhandled opcode/info 0x{tinfo:X} at 0x{tpc:08X}")
+
+    def run_until(self, end_steps: int) -> str | None:
+        """Run CPU + on-chip timers + ICU natively until ``end_steps``.
+
+        Returns ``None`` if the native integrated runner is unavailable (e.g.
+        pure-Python fallback, diagnostics enabled, or monkey-patched ``step``).
+        """
+        if _NATIVE_RUN_UNTIL is None or "step" in self.__dict__:
+            return None
+        sl = self._get_native_slice()
+        oc = self._native_onchip
+        if (
+            sl is None
+            or oc is None
+            or not self._native_onchip_bound
+            or self._native_timers is None
+            or self._native_icu is None
+        ):
+            return None
+        self.reschedule_requested = False
+        self.mem.access_origin = "cpu"
+        self._native_exc = None
+        self._sync_to_native(sl)
+        sl.last_pc = self.pc & 0xFFFFFFFF if self.mem.current_pc is None else self.mem.current_pc
+        reason = _NATIVE_RUN_UNTIL(self._native_slice_ptr, end_steps)
+        self._sync_from_native(sl)
+        if reason == _STOP_MAX_STEPS:
+            return "max_steps"
+        if reason == _STOP_WAITING:
+            return "waiting"
+        if reason == _STOP_RESCHEDULE:
+            self.reschedule_requested = False
+            return "reschedule"
+        if reason == _STOP_BREAKPOINT:
+            return "breakpoint"
+        if reason == _STOP_DEEP_STANDBY:
+            return "deep_standby"
+        if reason == _STOP_SW_RESET:
+            return "reset"
+        self._raise_native_trap(sl)
+        return "trap"
 
     def _find_rom_pattern(self, pattern: bytes) -> set[int]:
         code = self.mem.code
@@ -449,6 +1856,44 @@ class RxCpu:
         # BTST may synchronize timers. Preserve every read at its original step.
         mask = 1 << (regs & 7)
         start = self.steps
+        if (
+            0x00087000 <= address < 0x00087100
+            and not mem.diagnostics_enabled
+            and "read_u8" not in mem.__dict__
+        ):
+            region = mem._region_at(address)
+            icu = getattr(region.read, "__self__", None) if region is not None else None
+            before = getattr(icu, "before_ir_read", None)
+            timers = getattr(before, "__self__", None)
+            if icu is not None and timers is not None:
+                while remaining >= 2:
+                    mem.current_pc = pc
+                    self.steps += 1
+                    ready = mem.read_u8(address) & mask
+                    self.psw = (self.psw & ~(PSW_C | PSW_Z)) | (PSW_C if ready else PSW_Z)
+                    self.pc = pc + 2
+                    if self.reschedule_requested:
+                        break
+                    mem.current_pc = pc + 2
+                    self.steps += 1
+                    self.pc = (pc + 4) & 0xFFFFFFFF if ready else pc
+                    if ready:
+                        break
+                    remaining -= 2
+                    if remaining < 2:
+                        break
+                    next_ev = timers.next_event_steps(self.steps, sync_first=False)
+                    if next_ev is None:
+                        skip_iters = remaining // 2
+                    elif next_ev <= self.steps + 1:
+                        continue
+                    else:
+                        skip_iters = min(remaining // 2, (next_ev - self.steps) // 2)
+                    if skip_iters > 0:
+                        skip_steps = skip_iters * 2
+                        self.steps += skip_steps
+                        remaining -= skip_steps
+                return self.steps - start
         while remaining >= 2:
             mem.current_pc = pc
             self.steps += 1
@@ -661,10 +2106,44 @@ class RxCpu:
         ram_low = mem.ram_low
         ram_low_size = mem.RAM_LOW_SIZE
         ram_low_u32_limit = ram_low_size - 4
+        ram_low_u16_limit = ram_low_size - 2
         ram_low_code_limit = ram_low_size - 6
         is_batch_op = _IS_BATCH_OP
         pushm_trace = self.pushm_trace
         nop_ends = self._nop_ends
+        native_run = _NATIVE_RUN
+        if native_run is not None:
+            sl = self._get_native_slice()
+            if sl is not None:
+                self._native_exc = None
+                self._sync_to_native(sl)
+                sl.last_pc = pc if last_pc is None else last_pc
+                sl.remaining = remaining
+                reason = native_run(self._native_slice_ptr)
+                self._sync_from_native(sl)
+                if reason == _STOP_MAX_STEPS:
+                    return "max_steps"
+                if reason == _STOP_WAITING:
+                    return "waiting"
+                if reason == _STOP_RESCHEDULE:
+                    self.reschedule_requested = False
+                    return "reschedule"
+                if reason == _STOP_BREAKPOINT:
+                    return "breakpoint"
+                exc = self._native_exc
+                self._native_exc = None
+                if exc is not None:
+                    raise exc
+                tc = sl.trap_code
+                tpc = sl.trap_pc
+                tinfo = sl.trap_info
+                if tc == _TRAP_BRK:
+                    raise RxTrap(f"BRK at 0x{tpc:08X}")
+                if tc == _TRAP_FLOAT:
+                    raise RxTrap(f"Unsupported float operation 0x{tinfo:X} at 0x{tpc:08X}")
+                if tc == _TRAP_RANGE:
+                    raise RxTrap(f"String count too large: 0x{tinfo:X} at 0x{tpc:08X}")
+                raise RxTrap(f"Unhandled opcode/info 0x{tinfo:X} at 0x{tpc:08X}")
 
         while remaining > 0:
             if breakpoints and pc in breakpoints:
@@ -777,6 +2256,58 @@ class RxCpu:
                         r[b1 & 0xF] = r[b1 >> 4] & 0xFFFFFFFF
                         pc = (pc + 2) & 0xFFFFFFFF
                         continue
+                    elif 0xA0 <= op <= 0xA7:  # MOV.L Rs, dsp5[Rd]
+                        b1 = code[off + 1]
+                        dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        v = r[b1 & 0x7] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            ram_low[ea] = v >> 24
+                            ram_low[ea + 1] = (v >> 16) & 0xFF
+                            ram_low[ea + 2] = (v >> 8) & 0xFF
+                            ram_low[ea + 3] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(ea, v)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0xDC:  # MOV.W [Rs], Rd
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea <= ram_low_u16_limit:
+                            v = (ram_low[ea] << 8) | ram_low[ea + 1]
+                            r[b1 & 0xF] = (v - 0x10000) & 0xFFFFFFFF if (v & 0x8000) else v
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xE3:  # MOV.L Rs, [Rd]
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        v = r[b1 & 0xF] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            ram_low[ea] = v >> 24
+                            ram_low[ea + 1] = (v >> 16) & 0xFF
+                            ram_low[ea + 2] = (v >> 8) & 0xFF
+                            ram_low[ea + 3] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xD3:  # MOV.W Rs, [Rd]
+                        b1 = code[off + 1]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        v = r[b1 & 0xF] & 0xFFFF
+                        if ea <= ram_low_u16_limit:
+                            ram_low[ea] = v >> 8
+                            ram_low[ea + 1] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
                     elif op == 0xC3:  # MOV.B Rs, [Rd]
                         b1 = code[off + 1]
                         ea = r[b1 >> 4] & 0xFFFFFFFF
@@ -935,6 +2466,59 @@ class RxCpu:
                                 r[0] = sp
                                 pc = (pc + 2) & 0xFFFFFFFF
                                 continue
+                    elif op == 0x63:  # MUL #uimm4, Rd
+                        b1 = code[off + 1]
+                        rd = b1 & 0xF
+                        r[rd] = (r[rd] * (b1 >> 4)) & 0xFFFFFFFF
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x6C or op == 0x6D:  # SHLL #imm5, Rd
+                        b1 = code[off + 1]
+                        cnt = ((op & 1) << 4) | (b1 >> 4)
+                        rd = b1 & 0xF
+                        val = r[rd] & 0xFFFFFFFF
+                        sval = val - 0x100000000 if (val & 0x80000000) else val
+                        wide = sval << cnt
+                        res = wide & 0xFFFFFFFF
+                        sres = res - 0x100000000 if (res & 0x80000000) else res
+                        psw &= ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+                        if wide != sres:
+                            psw |= PSW_O
+                        if cnt and ((wide >> 32) & 1):
+                            psw |= PSW_C
+                        if res == 0:
+                            psw |= PSW_Z
+                        elif res & 0x80000000:
+                            psw |= PSW_S
+                        r[rd] = res
+                        pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x7E:  # PUSH.L / POP
+                        b1 = code[off + 1]
+                        sub = b1 >> 4
+                        if sub == 0xA:
+                            sp = (r[0] - 4) & 0xFFFFFFFF
+                            if sp <= ram_low_u32_limit:
+                                v = r[b1 & 0xF] & 0xFFFFFFFF
+                                ram_low[sp] = v >> 24
+                                ram_low[sp + 1] = (v >> 16) & 0xFF
+                                ram_low[sp + 2] = (v >> 8) & 0xFF
+                                ram_low[sp + 3] = v & 0xFF
+                                r[0] = sp
+                                pc = (pc + 2) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0xB:
+                            sp = r[0] & 0xFFFFFFFF
+                            if sp <= ram_low_u32_limit:
+                                r[0] = (sp + 4) & 0xFFFFFFFF
+                                r[b1 & 0xF] = (
+                                    (ram_low[sp] << 24)
+                                    | (ram_low[sp + 1] << 16)
+                                    | (ram_low[sp + 2] << 8)
+                                    | ram_low[sp + 3]
+                                )
+                                pc = (pc + 2) & 0xFFFFFFFF
+                                continue
                     elif op == 0x68:  # SHLR #imm4, Rd
                         b1 = code[off + 1]
                         rd = b1 & 0xF
@@ -1068,6 +2652,57 @@ class RxCpu:
                             r[b2 & 0xF] = psw
                             pc = (pc + 3) & 0xFFFFFFFF
                             continue
+                        elif b1 == 0x21:  # MOV.W Rs, [Rd+]
+                            rd = b2 >> 4
+                            ea = r[rd] & 0xFFFFFFFF
+                            if ea <= ram_low_u16_limit:
+                                v = r[b2 & 0xF] & 0xFFFF
+                                ram_low[ea] = v >> 8
+                                ram_low[ea + 1] = v & 0xFF
+                                r[rd] = (ea + 2) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif b1 == 0x20:  # MOV.B Rs, [Rd+]
+                            rd = b2 >> 4
+                            ea = r[rd] & 0xFFFFFFFF
+                            if ea < ram_low_size:
+                                ram_low[ea] = r[b2 & 0xF] & 0xFF
+                                r[rd] = (ea + 1) & 0xFFFFFFFF
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif 0xC0 <= b1 <= 0xDF:  # SHLL #imm5, Rs, Rd
+                            cnt = b1 & 0x1F
+                            val = r[b2 >> 4] & 0xFFFFFFFF
+                            sval = val - 0x100000000 if (val & 0x80000000) else val
+                            wide = sval << cnt
+                            res = wide & 0xFFFFFFFF
+                            sres = res - 0x100000000 if (res & 0x80000000) else res
+                            psw &= ~(PSW_C | PSW_Z | PSW_S | PSW_O)
+                            if wide != sres:
+                                psw |= PSW_O
+                            if cnt and ((wide >> 32) & 1):
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            elif res & 0x80000000:
+                                psw |= PSW_S
+                            r[b2 & 0xF] = res
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
+                        elif 0x80 <= b1 <= 0x9F:  # SHLR #imm5, Rs, Rd
+                            cnt = b1 & 0x1F
+                            val = r[b2 >> 4] & 0xFFFFFFFF
+                            res = val >> cnt
+                            psw &= ~(PSW_C | PSW_Z | PSW_S)
+                            if cnt and ((val >> (cnt - 1)) & 1):
+                                psw |= PSW_C
+                            if res == 0:
+                                psw |= PSW_Z
+                            elif res & 0x80000000:
+                                psw |= PSW_S
+                            r[b2 & 0xF] = res
+                            pc = (pc + 3) & 0xFFFFFFFF
+                            continue
                     elif op == 0xFE:  # MOV/MOVU [Ri, Rb]
                         b1 = code[off + 1]
                         b2 = code[off + 2]
@@ -1076,6 +2711,13 @@ class RxCpu:
                             ea = (r[b1 & 0xF] + r[b2 >> 4]) & 0xFFFFFFFF
                             if ea < ram_low_size:
                                 r[b2 & 0xF] = ram_low[ea]
+                                pc = (pc + 3) & 0xFFFFFFFF
+                                continue
+                        elif sub == 0x5:
+                            ea = ((r[b1 & 0xF] << 1) + r[b2 >> 4]) & 0xFFFFFFFF
+                            if ea <= ram_low_u16_limit:
+                                v = (ram_low[ea] << 8) | ram_low[ea + 1]
+                                r[b2 & 0xF] = (v - 0x10000) & 0xFFFFFFFF if (v & 0x8000) else v
                                 pc = (pc + 3) & 0xFFFFFFFF
                                 continue
                         elif sub == 0x0:
@@ -1290,6 +2932,41 @@ class RxCpu:
                         disp = code[off + 1]
                         pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
                         continue
+                    elif 0x10 <= op <= 0x1F:  # BEQ.S / BNE.S
+                        if (not (psw & PSW_Z)) if (op & 0x8) else (psw & PSW_Z):
+                            disp = op & 0x7
+                            pc = (pc + (disp + 8 if disp < 3 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 1) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x22:  # BGEU.B
+                        if psw & PSW_C:
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x29:  # BLT.B
+                        if bool(psw & PSW_S) != bool(psw & PSW_O):
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x24:  # BGTU.B
+                        if (psw & PSW_C) and not (psw & PSW_Z):
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
+                    elif op == 0x25:  # BLEU.B
+                        if not (psw & PSW_C) or (psw & PSW_Z):
+                            disp = code[off + 1]
+                            pc = (pc + (disp - 0x100 if disp & 0x80 else disp)) & 0xFFFFFFFF
+                        else:
+                            pc = (pc + 2) & 0xFFFFFFFF
+                        continue
                     elif op == 0x5A:  # MOVU.B dsp16[Rs], Rd
                         b1 = code[off + 1]
                         ea = (r[b1 >> 4] + (code[off + 2] | (code[off + 3] << 8))) & 0xFFFFFFFF
@@ -1473,6 +3150,58 @@ class RxCpu:
                         r[b1 & 0xF] = r[b1 >> 4] & 0xFFFFFFFF
                         pc = (pc + 2) & 0xFFFFFFFF
                         continue
+                    elif 0xA0 <= op <= 0xA7:  # MOV.L Rs, dsp5[Rd]
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        dsp = (((op & 0x07) << 2) | ((b1 >> 6) & 0x02) | ((b1 >> 3) & 0x01)) * 4
+                        ea = (r[(b1 >> 4) & 0x7] + dsp) & 0xFFFFFFFF
+                        v = r[b1 & 0x7] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            ram_low[ea] = v >> 24
+                            ram_low[ea + 1] = (v >> 16) & 0xFF
+                            ram_low[ea + 2] = (v >> 8) & 0xFF
+                            ram_low[ea + 3] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                        self.pc = (pc + 2) & 0xFFFFFFFF
+                        self.psw = psw
+                        self.steps = steps
+                        mem.current_pc = pc
+                        mem.write_u32(ea, v)
+                        if self.reschedule_requested:
+                            self.reschedule_requested = False
+                            return "reschedule"
+                        pc = self.pc & 0xFFFFFFFF
+                        psw = self.psw
+                        steps = self.steps
+                        continue
+                    elif op == 0xDC:  # MOV.W [Rs], Rd
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        if ea <= ram_low_u16_limit:
+                            v = (ram_low[ea] << 8) | ram_low[ea + 1]
+                            r[b1 & 0xF] = (v - 0x10000) & 0xFFFFFFFF if (v & 0x8000) else v
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xE3:  # MOV.L Rs, [Rd]
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        v = r[b1 & 0xF] & 0xFFFFFFFF
+                        if ea <= ram_low_u32_limit:
+                            ram_low[ea] = v >> 24
+                            ram_low[ea + 1] = (v >> 16) & 0xFF
+                            ram_low[ea + 2] = (v >> 8) & 0xFF
+                            ram_low[ea + 3] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
+                    elif op == 0xD3:  # MOV.W Rs, [Rd]
+                        b1 = ram_low[(pc + 1) ^ 3]
+                        ea = r[b1 >> 4] & 0xFFFFFFFF
+                        v = r[b1 & 0xF] & 0xFFFF
+                        if ea <= ram_low_u16_limit:
+                            ram_low[ea] = v >> 8
+                            ram_low[ea + 1] = v & 0xFF
+                            pc = (pc + 2) & 0xFFFFFFFF
+                            continue
                     elif op == 0xC3:  # MOV.B Rs, [Rd]
                         b1 = ram_low[(pc + 1) ^ 3]
                         ea = r[b1 >> 4] & 0xFFFFFFFF

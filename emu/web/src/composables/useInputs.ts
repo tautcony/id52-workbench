@@ -7,7 +7,11 @@ export function useInputs(postAction: PostAction, setNote: Notify, busy: Ref<boo
   const queuedKeyCount = ref(0)
   type InputAction = { type: 'key'; key: string } | { type: 'encoder'; encoder: 'DIAL' | 'VOL'; delta: number }
   const inputQueue: InputAction[] = []
-  const pressed = ref<{ key: string; source: string } | null>(null)
+  const pressed = ref<Record<string, string>>({})
+
+  function isKeyPressed(key: string) {
+    return Object.values(pressed.value).includes(key)
+  }
 
   async function enqueueInput(action: InputAction) {
     if (busy.value && !keyQueueActive.value) return
@@ -40,36 +44,55 @@ export function useInputs(postAction: PostAction, setNote: Notify, busy: Ref<boo
   }
 
   function press(key: string, source: string) {
-    if (pressed.value || (busy.value && !keyQueueActive.value)) return
-    pressed.value = { key, source }
-    const current = pressed.value
+    if (pressed.value[source] || (busy.value && !keyQueueActive.value)) return
+    const alreadyHeld = isKeyPressed(key)
+    pressed.value = { ...pressed.value, [source]: key }
+    if (alreadyHeld) return
     void postAction({ type: 'key_hold', key }).catch(err => {
-      if (pressed.value === current) pressed.value = null
+      if (pressed.value[source] === key) {
+        const next = { ...pressed.value }
+        delete next[source]
+        pressed.value = next
+      }
       setNote(err.message, 'error')
     })
   }
 
   function release(source: string, cancel = false) {
-    if (pressed.value?.source !== source) return
-    pressed.value = null
-    void postAction({ type: cancel ? 'key_cancel' : 'key_release' })
+    const key = pressed.value[source]
+    if (!key) return
+    const next = { ...pressed.value }
+    delete next[source]
+    pressed.value = next
+    if (Object.values(next).includes(key)) return
+    void postAction({ type: cancel ? 'key_cancel' : 'key_release', key })
       .catch(err => setNote(err.message, 'error'))
   }
 
-  function cancelPress() {
-    if (pressed.value) release(pressed.value.source, true)
+  function cancelPress(targetKey?: string) {
+    for (const [source, key] of Object.entries(pressed.value)) {
+      if (!targetKey || key === targetKey) release(source, true)
+    }
+  }
+
+  function clearPressed() {
+    pressed.value = {}
   }
 
   function onVisibilityChange() {
     if (document.hidden) cancelPress()
   }
 
+  function onBlur() {
+    cancelPress()
+  }
+
   function keyBindings(key: string) {
     return {
       'data-radio-key': key,
-      'data-pressed': pressed.value?.key === key,
+      'data-pressed': isKeyPressed(key),
       onPointerdown(e: PointerEvent) {
-        if (e.button !== 0 || !e.isPrimary || pressed.value) return
+        if (e.button !== 0 || pressed.value['pointer:' + e.pointerId]) return
         e.preventDefault()
         const button = e.currentTarget as HTMLElement
         button.setPointerCapture(e.pointerId)
@@ -81,7 +104,7 @@ export function useInputs(postAction: PostAction, setNote: Notify, busy: Ref<boo
       onContextmenu: (e: Event) => e.preventDefault(),
       onClick(e: MouseEvent) {
         // Assistive activation has no preceding pointer event.
-        if (e.detail === 0 && !pressed.value) void enqueueInput({ type: 'key', key })
+        if (e.detail === 0 && !isKeyPressed(key)) void enqueueInput({ type: 'key', key })
       },
     }
   }
@@ -126,16 +149,16 @@ export function useInputs(postAction: PostAction, setNote: Notify, busy: Ref<boo
   onMounted(() => {
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('blur', cancelPress)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('visibilitychange', onVisibilityChange)
   })
 
   onBeforeUnmount(() => {
     window.removeEventListener('keydown', onKeyDown)
     window.removeEventListener('keyup', onKeyUp)
-    window.removeEventListener('blur', cancelPress)
+    window.removeEventListener('blur', onBlur)
     document.removeEventListener('visibilitychange', onVisibilityChange)
     cancelPress()
   })
-  return { pressed, keyBindings, cancelPress, sendEncoder, queuedKeyCount, keyQueueActive }
+  return { pressed, keyBindings, cancelPress, clearPressed, sendEncoder, queuedKeyCount, keyQueueActive }
 }

@@ -157,11 +157,11 @@ class KeypadAndAdcTests(unittest.TestCase):
         keypad = KeypadMatrix()
         keypad.install(gpio, subcpu)
 
-        # Idle: PORT3 side keys HIGH, Sub-CPU key_columns 0xFF
+        # Idle: PORT3 side keys HIGH, Sub-CPU key_columns 0x1F (STM32L051 & 0x1F)
         self.assertEqual(gpio.read_pin(PORT3, PIN_PWR_SW), 1)
         self.assertEqual(gpio.read_pin(PORT3, PIN_SQL), 1)
-        self.assertEqual(subcpu.key_columns, 0xFF)
-        self.assertEqual(subcpu.build_status_payload()[50], 0xFF)
+        self.assertEqual(subcpu.key_columns, 0x1F)
+        self.assertEqual(subcpu.build_status_payload()[50], 0x1F)
 
         keypad.press("PTT")
         self.assertEqual(subcpu.build_status_payload()[51], 0)
@@ -187,38 +187,38 @@ class KeypadAndAdcTests(unittest.TestCase):
 
         # MENU is in KS0 (row 1) on SUB_YOBI2.
         keypad.press("MENU")
-        # Row 1 not active yet -> columns still 0xFF
+        # Row 1 not active yet -> columns still 0x1F
         _shift_out_16(mem, 0xFFFF)
-        self.assertEqual(subcpu.key_columns, 0xFF)
+        self.assertEqual(subcpu.key_columns, 0x1F)
 
         # Select row 1 (KS0) by driving bit 4 LOW.
         _shift_out_16(mem, 0xFFEF)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~SUB_YOBI2_BIT)
-        self.assertEqual(subcpu.build_status_payload()[50], 0xFF & ~SUB_YOBI2_BIT)
+        self.assertEqual(subcpu.key_columns, 0x1F & ~SUB_YOBI2_BIT)
+        self.assertEqual(subcpu.build_status_payload()[50], 0x1F & ~SUB_YOBI2_BIT)
 
         # Drive row 2 (KS1) LOW while MENU is held -> SUB_YOBI2 should return HIGH
         _shift_out_16(mem, 0xFFF7)
-        self.assertEqual(subcpu.key_columns, 0xFF)
+        self.assertEqual(subcpu.key_columns, 0x1F)
 
         # Press DOWN (KS1, SUBTXD) and ENT (KS1, SUBRXD) simultaneously
         keypad.press("DOWN")
         keypad.press("ENT")
-        self.assertEqual(subcpu.key_columns, 0xFF & ~(SUBTXD_BIT | SUBRXD_BIT))
+        self.assertEqual(subcpu.key_columns, 0x1F & ~(SUBTXD_BIT | SUBRXD_BIT))
 
         # All rows are active for key detection before scanning individual rows.
         _shift_out_16(mem, 0xFFE1)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~(SUBTXD_BIT | SUBRXD_BIT | SUB_YOBI2_BIT))
+        self.assertEqual(subcpu.key_columns, 0x1F & ~(SUBTXD_BIT | SUBRXD_BIT | SUB_YOBI2_BIT))
 
         # Selecting row 3 leaves row 4 unselected.
         keypad.release()
         keypad.press("QUICK")
         _shift_out_16(mem, 0xFFFB)
-        self.assertEqual(subcpu.key_columns, 0xFF)
+        self.assertEqual(subcpu.key_columns, 0x1F)
         _shift_out_16(mem, 0xFFFD)
-        self.assertEqual(subcpu.key_columns, 0xFF & ~SUBTXD_BIT)
+        self.assertEqual(subcpu.key_columns, 0x1F & ~SUBTXD_BIT)
 
         keypad.reset()
-        self.assertEqual(subcpu.key_columns, 0xFF)
+        self.assertEqual(subcpu.key_columns, 0x1F)
 
     def test_s12ad_adst_auto_clear_and_channels(self) -> None:
         mem = MemoryBus(b"\x00" * 0x100, b"\x00" * 0x100)

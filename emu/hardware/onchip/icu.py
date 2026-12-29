@@ -54,6 +54,11 @@ class Icu:
         self.irqflte = bytearray(2)
         self.irqfltc = bytearray(4)
         self.delivered = [0] * 256
+        self._route_gen = 0
+        self._ier_mask = 0
+        self._dmrsr_mask = 0
+        self._active_mask = 0
+        self._on_ier_enable: Callable[[], None] | None = None
 
     def reset(self) -> None:
         """Reset all ICU registers to power-on zero state."""
@@ -66,6 +71,10 @@ class Icu:
         self.irqflte[:] = b"\x00" * len(self.irqflte)
         self.irqfltc[:] = b"\x00" * len(self.irqfltc)
         self.delivered = [0] * 256
+        self._route_gen += 1
+        self._ier_mask = 0
+        self._dmrsr_mask = 0
+        self._active_mask = 0
 
     def install(self, mem: MemoryBus) -> None:
         """Bind ICU register regions to ``mem``."""
@@ -184,10 +193,50 @@ class Icu:
         idx = addr - IER_BASE
         return self.ier[idx] if 0 <= idx < 32 else 0
 
+    def sync_route_cache(self) -> None:
+        """Rebuild cached active-vector bitmask after bulk IER/DMRSR restore."""
+        self._ier_mask = int.from_bytes(self.ier, "little")
+        dm = 0
+        for route in self.dmrsr:
+            if route:
+                dm |= 1 << route
+        self._dmrsr_mask = dm
+        self._active_mask = self._ier_mask | dm
+        self._route_gen += 1
+
+    def _notify_ier_change(self, idx: int, old: int, b: int) -> None:
+        self.ier[idx] = b
+        self._ier_mask ^= (old ^ b) << (idx << 3)
+        self._active_mask = self._ier_mask | self._dmrsr_mask
+        self._route_gen += 1
+        newly_enabled = b & ~old
+        if not newly_enabled or self._on_change is None:
+            return
+        base = idx << 3
+        ir = self.ir
+        if (
+            (newly_enabled & 0x01 and ir[base])
+            or (newly_enabled & 0x02 and ir[base + 1])
+            or (newly_enabled & 0x04 and ir[base + 2])
+            or (newly_enabled & 0x08 and ir[base + 3])
+            or (newly_enabled & 0x10 and ir[base + 4])
+            or (newly_enabled & 0x20 and ir[base + 5])
+            or (newly_enabled & 0x40 and ir[base + 6])
+            or (newly_enabled & 0x80 and ir[base + 7])
+        ):
+            self._on_change()
+        elif self._on_ier_enable is not None:
+            self._on_ier_enable()
+        else:
+            self._on_change()
+
     def _write_ier_byte(self, addr: int, byte: int) -> None:
         idx = addr - IER_BASE
         if 0 <= idx < 32:
-            self.ier[idx] = byte & 0xFF
+            b = byte & 0xFF
+            old = self.ier[idx]
+            if b != old:
+                self._notify_ier_change(idx, old, b)
 
     def _read_ier(self, addr: int, width: int) -> int:
         if width == 1:
@@ -199,7 +248,10 @@ class Icu:
         if width == 1:
             idx = addr - IER_BASE
             if 0 <= idx < 32:
-                self.ier[idx] = val & 0xFF
+                b = val & 0xFF
+                old = self.ier[idx]
+                if b != old:
+                    self._notify_ier_change(idx, old, b)
             return
         self._write_be(addr, width, val, self._write_ier_byte)
 
@@ -236,7 +288,17 @@ class Icu:
             b = byte & 0xFF
             self._dmrsr_raw[idx] = b
             if (idx & 3) == 0:
-                self.dmrsr[idx >> 2] = b
+                if b != self.dmrsr[idx >> 2]:
+                    self.dmrsr[idx >> 2] = b
+                    dm = 0
+                    for route in self.dmrsr:
+                        if route:
+                            dm |= 1 << route
+                    self._dmrsr_mask = dm
+                    self._active_mask = self._ier_mask | dm
+                    self._route_gen += 1
+                    if self._on_change is not None:
+                        self._on_change()
 
     def _read_dmrsr(self, addr: int, width: int) -> int:
         return self._read_be(addr, width, self._read_dmrsr_byte)
@@ -285,7 +347,7 @@ class Icu:
                         self.ir[vector] = 0
                         return
         self.ir[vector] = 1
-        if self._on_change is not None:
+        if self._on_change is not None and (self.ier[vector >> 3] & (1 << (vector & 7))):
             self._on_change()
 
     def clear_irq(self, vector: int) -> None:
@@ -300,6 +362,10 @@ class Icu:
         """Return True if ``vector`` is enabled in IER."""
         v = vector & 0xFF
         return bool(self.ier[v >> 3] & (1 << (v & 7)))
+
+    def is_active_vector(self, vector: int) -> bool:
+        """Return True if ``vector`` can interrupt the CPU or trigger DMAC."""
+        return bool((self._active_mask >> (vector & 0xFF)) & 1)
 
     def priority(self, vector: int) -> int:
         """Return the configured 4-bit priority level for ``vector``."""

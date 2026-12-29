@@ -93,7 +93,7 @@ def main():
         capture(315, "right.png")
         session.end_hold()
         session._advance_ticks(300)
-        press("ENT")
+        press("MAIN")
         capture(mem.read_u32(bss + nes.FRAMES) + 5, "jump.png")
     else:
         assert mem.read_u8(OAM + 3) == 124

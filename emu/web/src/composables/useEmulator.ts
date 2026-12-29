@@ -60,7 +60,7 @@ export function useEmulator() {
   }
 
   const { audioEnabled, flushAudio, feedAudio } = useAudio(state, running, realtime, setNote)
-  const { pressed, keyBindings, cancelPress, sendEncoder, queuedKeyCount, keyQueueActive } =
+  const { keyBindings, cancelPress, clearPressed, sendEncoder, queuedKeyCount, keyQueueActive } =
     useInputs(postAction, setNote, busy, running, toggleRun, tick, doReset)
   const { downloadSnapshot, uploadSnapshot } = useSnapshots(state, busy, setNote, cancelPress, flushAudio)
 
@@ -118,7 +118,7 @@ export function useEmulator() {
       const message = JSON.parse(data)
       if (message.state) {
         const s: EmulatorState = message.state
-        if (running.value && !message.running) pressed.value = null
+        if (running.value && !message.running) clearPressed()
         running.value = message.running
         state.value = s
         if (s.status.startsWith('trap')) setNote(`固件异常：${s.status}`, 'error')
@@ -132,7 +132,7 @@ export function useEmulator() {
     }
     socket.onclose = () => {
       stopDrawing()
-      pressed.value = null
+      clearPressed()
       running.value = false
       state.value = null
       flushAudio()
@@ -240,7 +240,7 @@ export function useEmulator() {
     toggleRun,
     tick,
     keyBindings,
-    cancelMicPress: () => { if (pressed.value?.key === 'MIC_PTT') cancelPress() },
+    cancelMicPress: () => cancelPress('MIC_PTT'),
     sendEncoder,
     setPower,
     doReset,
