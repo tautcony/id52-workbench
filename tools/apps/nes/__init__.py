@@ -1,6 +1,6 @@
 """ID-52 NROM emulator for sd_loader."""
 
-from tools.apps.rx_asm import R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, RxAsm, disp, ind
+from tools.apps.rx_asm import R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R12, R13, RxAsm, disp, ind
 from tools.apps.sd_loader import format as abi
 
 from .bus import (
@@ -30,28 +30,26 @@ from .cpu import (
     VECTORS,
     emit_cpu,
 )
-from .video import LAST_X, PALETTE, emit_init_tables, emit_video
+from .video import PALETTE, emit_init_tables, emit_video
 
 ROM_PATH = r"C:\ID-52\Apps\GAME.NES"
 BSS_SIZE = PRG + 16384
 KEYS, PENDING, BATCH, STOP = 236, 240, 244, 248
 # Keyed by HostApiTable.fn_eeprom_read (unique across 1.22..1.27; invariant under ZH / App Hub patches).
-# Tuple: (keys, sub_base, bce6, e82, ba64, be2a, fn_row, fn_sr, fn_req)
-MATRIX_PROFILES = {
-    0xFFF011DD: (0x4BE54, 0x4B250, 0x4BD1B, 0x44EBA, 0x4BA99, 0x4BE5F, 0xFFEBADCA, 0xFFF06EA0, 0xFFE9749F),  # 1.22
-    0xFFF0143A: (0x4BE54, 0x4B250, 0x4BD1B, 0x44EBA, 0x4BA99, 0x4BE5F, 0xFFEBAF2E, 0xFFF070FD, 0xFFE975FA),  # 1.23
-    0xFFF0197C: (0x4BE1A, 0x4B216, 0x4BCE1, 0x44E7E, 0x4BA5F, 0x4BE25, 0xFFEBB3BD, 0xFFF07606, 0xFFE979C0),  # 1.25
-    0xFFF01A88: (0x4BE1F, 0x4B21A, 0x4BCE6, 0x44E82, 0x4BA64, 0x4BE2A, 0xFFEBB425, 0xFFF07712, 0xFFE979F3),  # 1.26
-    0xFFF01A80: (0x4BE1F, 0x4B21A, 0x4BCE6, 0x44E82, 0x4BA64, 0x4BE2A, 0xFFEBB425, 0xFFF0770A, 0xFFE979F3),  # 1.27
+KEY_PROFILES = {
+    0xFFF011DD: 0x4BE54,  # 1.22
+    0xFFF0143A: 0x4BE54,  # 1.23
+    0xFFF0197C: 0x4BE1A,  # 1.25
+    0xFFF01A88: 0x4BE1F,  # 1.26
+    0xFFF01A80: 0x4BE1F,  # 1.27
 }
-BATCH_SIZE = 48
+BATCH_SIZE = 8
 DRAW_EVERY = 2
 assert BATCH_SIZE % (2 * DRAW_EVERY) == 0
 TPU2_TCNT = 0x00088136
 FRAME_TICKS = 14000  # ~15 ms/frame + batch return ≈ 60 Hz logic / 30+ fps display
 FRAME_T0 = ACTIVE_SPRITES + 68
-SCAN_STATE = FRAME_T0 + 4  # +0: prof_ptr, +4: cur_row (1..4), +8: issued (0/1), +12: &PENDING
-assert SCAN_STATE + 16 <= 0x01000000
+assert FRAME_T0 + 4 <= 0x01000000
 FD, OUT, OPEN = 4, 8, 12
 REGS = 68
 HEADER = 104
@@ -68,14 +66,6 @@ def assemble(ro, b):
         ptr = ro + len(data)
         data.extend(s.encode() + b"\0")
         return ptr
-
-    def profile_table():
-        data.extend(bytes(-len(data) % 4))
-        ptr = ro + len(data)
-        for fn_eep, vals in MATRIX_PROFILES.items():
-            for word in (fn_eep, *vals):
-                data.extend(word.to_bytes(4, "big"))
-        return ptr, len(MATRIX_PROFILES)
 
     def api(slot):
         c.mov_l(disp(R6, 0), R5)
@@ -166,38 +156,17 @@ def assemble(ro, b):
     api(abi.API_FN_FS_CLOSE)
     check("invalid")
     c.mov_l(0, disp(R6, OPEN))
-    c.mov_l(SCAN_STATE, R3)
-    c.mov_l(0, disp(R3, 0))
-    c.mov_l(1, disp(R3, 4))
-    c.mov_l(0, disp(R3, 8))
-    c.mov_l(b + PENDING, disp(R3, 12))
     c.mov_l(disp(R6, 0), R1)
     c.mov_l(disp(R1, abi.API_SIZE), R2)
     c.cmp(abi.API_FN_EEPROM_READ + 4, R2)
     c.bltu("prof_done")
     c.mov_l(disp(R1, abi.API_FN_EEPROM_READ), R1)
-    prof_va, prof_cnt = profile_table()
-    c.mov_l(prof_va, R2)
-    c.mov_l(prof_cnt, R4)
-    c.label("prof_loop")
-    c.mov_l(ind(R2), R5)
-    c.cmp(R5, R1)
-    c.beq("prof_hit")
-    c.add(40, R2)
-    c.sub(1, R4)
-    c.bne("prof_loop")
-    c.bra("prof_done")
-    c.label("prof_hit")
-    c.add(4, R2)
-    c.mov_l(disp(R2, 0), R4)
-    c.mov_l(R4, disp(R6, KEYS))
-    # Enable live 4-row matrix scan only when Sub-CPU status buffer is initialized (skips unbooted unit-test mocks).
-    c.mov_l(disp(R2, 4), R4)
-    c.movu_b(ind(R4), R4)
-    c.cmp(0, R4)
-    c.beq("prof_done")
-    c.mov_l(R2, disp(R3, 0))
-    c.call("poll_matrix")
+    for fn, keys in KEY_PROFILES.items():
+        c.cmp(fn, R1)
+        c.bne(f"skip_{fn}")
+        c.mov_l(keys, disp(R6, KEYS))
+        c.bra("prof_done")
+        c.label(f"skip_{fn}")
     c.label("prof_done")
     c.mov_l(b + VECTORS + 2, R3)
     c.movu_b(disp(R3, 0), R1)
@@ -230,34 +199,6 @@ def assemble(ro, b):
     c.label("read_rom_err")
     c.rts()
     begin("exit")
-    c.mov_l(SCAN_STATE, R7)
-    c.mov_l(disp(R7, 0), R8)
-    c.cmp(0, R8)
-    c.beq("exit_matrix_done")
-    c.mov_l(0, disp(R7, 0))
-    c.mov_l(0, R1)
-    c.mov_l(disp(R8, 24), R5)
-    c.jsr(R5)
-    c.mov_l(disp(R8, 28), R5)
-    c.jsr(R5)
-    c.clrpsw("I")
-    c.mov_l(disp(R8, 0), R1)
-    c.mov_l(0, ind(R1))
-    c.mov_l(disp(R8, 16), R1)
-    c.mov_b(0, ind(R1))
-    c.mov_l(disp(R8, 20), R1)
-    c.mov_b(0x40, disp(R1, 0))
-    c.mov_b(0, disp(R1, 1))
-    c.mov_b(0, disp(R1, 2))
-    c.mov_b(2, disp(R1, 3))
-    c.mov_l(disp(R8, 4), R1)
-    c.movu_b(disp(R1, 50), R2)
-    c.bclr(7, R2)
-    c.mov_b(R2, disp(R1, 50))
-    c.mov_l(disp(R8, 32), R5)
-    c.jsr(R5)
-    c.setpsw("I")
-    c.label("exit_matrix_done")
     c.mov_l(disp(R6, OPEN), R1)
     c.cmp(0, R1)
     c.beq("closed")
@@ -286,6 +227,10 @@ def assemble(ro, b):
     c.mov_l(1, R1)
     end()
     c.label("map_buttons")
+    c.btst(1, R2)  # ENT and MAIN both drive A
+    c.beq("check_main")
+    c.bset(0, R4)
+    c.label("check_main")
     for n, (row, bit) in enumerate(((R5, 2), (R1, 0), (R3, 0), (R1, 2), (R2, 2), (R2, 0), (R1, 1), (R3, 1))):
         c.btst(bit, row)
         c.beq(f"k{n}")
@@ -293,136 +238,6 @@ def assemble(ro, b):
         c.label(f"k{n}")
     c.rts()
 
-    # Non-blocking 4-row (KS0..KS3) x 3-col matrix scanner driven cooperatively via Task 11's 1 ms Sub-CPU poll.
-    # Preserves R6..R13; uses R1..R5, R14..R15.
-    c.label("poll_matrix")
-    c.mov_l(SCAN_STATE, R1)
-    c.mov_l(disp(R1, 0), R2)
-    c.cmp(0, R2)
-    c.beq("pm_ret", wide=True)
-    c.mov_l(disp(R2, 16), R3)
-    c.mov_b(0, ind(R3))
-    c.mov_l(disp(R2, 20), R3)
-    c.mov_b(0, disp(R3, 0))
-    c.mov_b(0, disp(R3, 1))
-    c.mov_b(0, disp(R3, 2))
-    c.mov_b(2, disp(R3, 3))
-    c.mov_l(disp(R1, 8), R3)
-    c.cmp(0, R3)
-    c.beq("pm_issue", wide=True)
-    c.mov_l(disp(R2, 4), R3)
-    c.movu_b(disp(R3, 50), R4)
-    c.btst(7, R4)
-    c.beq("pm_harvest")
-    c.mov_l(disp(R2, 8), R3)
-    c.movu_b(ind(R3), R3)
-    c.cmp(0, R3)
-    c.bne("pm_ret", wide=True)
-    c.mov_l(disp(R2, 12), R3)
-    c.movu_b(disp(R3, 1), R3)
-    c.btst(0, R3)
-    c.bne("pm_ret", wide=True)
-    c.mov_l(0, disp(R1, 8))
-    c.bra("pm_issue")
-
-    c.label("pm_harvest")
-    c.not_(R4)
-    c.shlr(2, R4)
-    c.mov_l(disp(R1, 4), R3)
-    c.cmp(4, R3)
-    c.beq("pm_row4")
-    c.and_(7, R4)
-    c.bra("pm_write")
-    c.label("pm_row4")
-    c.and_(5, R4)
-    c.label("pm_write")
-    c.mov_l(disp(R2, 0), R5)
-    c.add(R3, R5)
-    c.sub(1, R5)
-    c.movu_b(ind(R5), R14)
-    c.mov_b(R4, ind(R5))
-    c.not_(R14)
-    c.and_(R14, R4)
-    c.beq("pm_next_row")
-    c.push_l(R2)
-    c.push_l(R3)
-    c.mov_l(R4, R14)
-    c.mov_l(disp(R1, 12), R15)
-    c.mov_l(ind(R15), R4)
-    c.mov_l(0, R1)
-    c.mov_l(0, R2)
-    c.mov_l(0, R5)
-    c.cmp(1, R3)
-    c.bne("pm_e2")
-    c.mov_l(R14, R1)
-    c.mov_l(0, R3)
-    c.bra("pm_emap")
-    c.label("pm_e2")
-    c.cmp(2, R3)
-    c.bne("pm_e3")
-    c.mov_l(R14, R2)
-    c.mov_l(0, R3)
-    c.bra("pm_emap")
-    c.label("pm_e3")
-    c.cmp(3, R3)
-    c.bne("pm_e4")
-    c.mov_l(R14, R3)
-    c.bra("pm_emap")
-    c.label("pm_e4")
-    c.mov_l(0, R3)
-    c.mov_l(R14, R5)
-    c.label("pm_emap")
-    c.call("map_buttons")
-    c.mov_l(R4, ind(R15))
-    c.pop(R3)
-    c.pop(R2)
-    c.mov_l(SCAN_STATE, R1)
-
-    c.label("pm_next_row")
-    c.and_(3, R3)
-    c.add(1, R3)
-    c.mov_l(R3, disp(R1, 4))
-    c.mov_l(0, disp(R1, 8))
-
-    c.label("pm_issue")
-    c.mov_l(disp(R2, 8), R4)
-    c.movu_b(ind(R4), R4)
-    c.cmp(0, R4)
-    c.bne("pm_ret")
-    c.mov_l(disp(R2, 12), R4)
-    c.movu_w(ind(R4), R4)
-    c.cmp(0, R4)
-    c.bne("pm_ret")
-    c.push_l(R1)
-    c.push_l(R2)
-    c.mov_l(disp(R1, 4), R1)
-    c.mov_l(disp(R2, 24), R5)
-    c.jsr(R5)
-    c.mov_l(ind(R0), R2)
-    c.mov_l(disp(R2, 28), R5)
-    c.jsr(R5)
-    c.pop(R2)
-    c.pop(R1)
-    c.clrpsw("I")
-    c.mov_l(disp(R2, 8), R4)
-    c.movu_b(ind(R4), R4)
-    c.cmp(0, R4)
-    c.bne("pm_unlock")
-    c.mov_l(disp(R2, 12), R4)
-    c.movu_w(ind(R4), R4)
-    c.cmp(0, R4)
-    c.bne("pm_unlock")
-    c.mov_l(disp(R2, 4), R4)
-    c.movu_b(disp(R4, 50), R5)
-    c.bset(7, R5)
-    c.mov_b(R5, disp(R4, 50))
-    c.mov_l(disp(R2, 32), R5)
-    c.jsr(R5)
-    c.mov_l(1, disp(R1, 8))
-    c.label("pm_unlock")
-    c.setpsw("I")
-    c.label("pm_ret")
-    c.rts()
     begin("render")
     # Clear loader remnants and draw the control legend once.
     c.mov_l(disp(R6, FRAMES), R1)
@@ -438,8 +253,8 @@ def assemble(ro, b):
     c.cmp(272, R7)
     c.bltu("clear_screen")
     for y, text, fg in (
-        (0, "NES   /   NROM                     GAME.NES", 0x5FFF),
-        (264, "MAIN A  MODE B   MENU START   M SEL   VFO EXIT", 0xDEFB),
+        (0, "NES / NROM    QUICK >>              GAME.NES", 0x5FFF),
+        (264, "SQL/ENT/MAIN A  MODE B  MENU START  M SEL  VFO EXIT", 0xDEFB),
     ):
         c.mov_l(string(text), R1)
         c.mov_l(y, R2)
@@ -456,12 +271,18 @@ def assemble(ro, b):
     c.movu_w(ind(R1), R1)
     c.mov_l(FRAME_T0, R2)
     c.mov_l(R1, disp(R2, 0))
-    c.call("poll_matrix")
     c.mov_l(disp(R6, PENDING), R4)
     c.mov_l(0, disp(R6, PENDING))
     c.mov_l(disp(R6, KEYS), R7)
     c.cmp(0, R7)
     c.beq("latched")
+    # SQL is independent of the front-panel matrix (debounced side-key byte).
+    c.sub(1, R7)
+    c.btst(0, ind(R7))
+    c.beq("sql_up")
+    c.bset(0, R4)
+    c.label("sql_up")
+    c.add(1, R7)
     for i, r in enumerate((R1, R2, R3, R5)):
         c.movu_b(disp(R7, i), r)
     c.call("map_buttons")
@@ -478,7 +299,6 @@ def assemble(ro, b):
     c.label("run")
     c.mov_l(800, R13)
     c.call("step")
-    c.call("poll_matrix")
     c.mov_l(0, R1)
     c.mov_l(R1, disp(R6, STATUS))
     c.mov_l(disp(R6, FAULT), R1)
@@ -487,7 +307,6 @@ def assemble(ro, b):
     # Approximate the sprite-zero split after the top rows.
     c.mov_l(1800, R13)
     c.call("step")
-    c.call("poll_matrix")
     c.mov_l(disp(R6, FAULT), R1)
     c.cmp(0, R1)
     c.bne("error", wide=True)
@@ -517,7 +336,6 @@ def assemble(ro, b):
     c.call("step")
     for i, r in ((0, R7), (1, R8), (2, R9), (3, R10), (5, R12)):
         c.mov_l(r, disp(R6, REGS + 4 * i))
-    c.call("poll_matrix")
     c.mov_l(disp(R6, FAULT), R1)
     c.cmp(0, R1)
     c.bne("error", wide=True)
@@ -527,9 +345,24 @@ def assemble(ro, b):
     c.mov_l(disp(R6, BATCH), R1)
     c.sub(1, R1)
     c.mov_l(R1, disp(R6, BATCH))
+    # QUICK advances all CPU/PPU phases, presenting the last frame of
+    # each batch. Return to the loader on the same frame budget as usual.
+    c.cmp(0, R1)
+    c.beq("present")
+    c.mov_l(disp(R6, KEYS), R2)
+    c.cmp(0, R2)
+    c.beq("normal_speed")
+    c.btst(0, disp(R2, 3))
+    c.beq("normal_speed")
+    c.mov_l(disp(R6, FRAMES), R2)
+    c.add(1, R2)
+    c.mov_l(R2, disp(R6, FRAMES))
+    c.bra("frame", wide=True)
+    c.label("normal_speed")
     c.and_(DRAW_EVERY - 1, R1)
     c.cmp(0, R1)
     c.bne("count_frame")
+    c.label("present")
     c.call("video")
     c.label("count_frame")
     c.mov_l(disp(R6, FRAMES), R1)
@@ -552,7 +385,6 @@ def assemble(ro, b):
     c.cmp(FRAME_TICKS, R3)
     c.bgeu("pace_done")
     c.emit("7f96")  # WAIT until next 1 ms timer interrupt
-    c.call("poll_matrix")
     c.bra("pace_wait")
     c.label("pace_done")
     c.bra("frame", wide=True)
@@ -604,7 +436,7 @@ def build_nes_app():
         rodata=data,
         bss_size=BSS_SIZE,
         required_caps=abi.CAP_CORE_UI | abi.CAP_TICK | abi.CAP_FS_READ,
-        app_ver=0x000300,
+        app_ver=0x000304,
         **offsets,
     )
     return app, dict(**offsets, bss_va=b, bss_size=BSS_SIZE, code_len=len(code), total_bytes=len(app), rodata_va=ro)

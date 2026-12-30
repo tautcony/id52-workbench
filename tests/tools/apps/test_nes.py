@@ -85,6 +85,58 @@ class NesTests(unittest.TestCase):
             h.invoke("exit")
             self.assertFalse(h._open_files)
 
+    def test_combo_edges(self):
+        h = Harness()
+        h.files[nes.ROM_PATH] = demo_rom()
+        h.invoke("enter")
+        h.invoke("key", r2=2, r3=2)
+        self.assertEqual(h.mem.read_u32(h.b + nes.PENDING), 0x81)
+        h.invoke("key", r1=1)
+        self.assertEqual(h.mem.read_u32(h.b + nes.PENDING), 0x83)
+        h.invoke("exit")
+
+    def test_firmware_matrix_read_only(self):
+        h = Harness()
+        keys = nes.KEY_PROFILES[0xFFF01A80]
+        h.files[nes.ROM_PATH] = demo_rom()
+        h.mem.write_u8(0x4B21A, ord("3"))
+        h.mem.write_u32(0x4BE2A, 0x40000002)
+        h.invoke("enter")
+        self.assertEqual(h.mem.read_u32(h.b + nes.KEYS), keys)
+        for rows, pad in (
+            ([1, 2, 2, 0], 0x83),  # MODE + ENT + RIGHT
+            ([0, 0, 2, 4], 0x81),  # MAIN + RIGHT
+            ([0, 0, 2, 0], 0x80),
+            ([3, 0, 0, 0], 0x42),  # MODE + LEFT on one row
+            ([0, 0, 0, 0], 0),
+        ):
+            for i, value in enumerate(rows):
+                h.mem.write_u8(keys + i, value)
+            h.invoke("render")
+            self.assertEqual(h.mem.read_u32(h.b + nes.PAD), pad)
+            self.assertEqual(h.mem.read_bytes(keys, 4), bytes(rows))
+        h.invoke("exit")
+        self.assertEqual(h.mem.read_u32(0x4BE2A), 0x40000002)
+
+    def test_sql_independent_of_matrix(self):
+        h = Harness()
+        h.files[nes.ROM_PATH] = demo_rom()
+        h.invoke("enter")
+        keys = h.mem.read_u32(h.b + nes.KEYS)
+        for side, right, pad in (
+            (0, 2, 0x80),
+            (1, 2, 0x81),
+            (0, 2, 0x80),
+            (1, 2, 0x81),
+            (1, 0, 1),
+            (8, 0, 0),  # PWR is not SQL.
+        ):
+            h.mem.write_u8(keys - 1, side)
+            h.mem.write_u8(keys + 2, right)
+            h.invoke("render")
+            self.assertEqual(h.mem.read_u32(h.b + nes.PAD), pad)
+        h.invoke("exit")
+
     def test_held_and_released(self):
         h = Harness()
         h.files[nes.ROM_PATH] = demo_rom()
@@ -157,6 +209,50 @@ class NesTests(unittest.TestCase):
         h.invoke("render")
         self.assertEqual(h.fault(), 0)
         self.assertEqual(h.mem.read_u8(h.b + RAM + 17), 0x53)
+        h.invoke("exit")
+
+    def test_score_band_and_quick_release(self):
+        h = Harness()
+        rom = bytearray(demo_rom())
+        rom[16:19] = bytes.fromhex("4c 00 80")
+        # NMI increments the tile at $2042, in the second 16-line band.
+        nmi = bytes.fromhex("a9 20 8d 06 20 a9 42 8d 06 20 e6 00 a5 00 8d 07 20 40")
+        rom[272 : 272 + len(nmi)] = nmi
+        h.files[nes.ROM_PATH] = bytes(rom)
+        h.invoke("enter")
+        h.mem.write_u32(h.b + bus.CTRL, 128)
+        h.mem.write_u32(h.b + bus.MASK, 8)
+        h.invoke("render")
+        keys = h.mem.read_u32(h.b + nes.KEYS)
+        for quick, count in ((0, 4), (1, 1), (0, 4)):
+            h.mem.write_u8(keys + 3, quick)
+            h.lines.clear()
+            before = h.mem.read_u8(h.b + NT + 66)
+            h.invoke("render")
+            self.assertEqual(h.mem.read_u8(h.b + NT + 66), before + nes.BATCH_SIZE)
+            self.assertEqual([line[2] for line in h.lines], [36] * count)
+            self.assertEqual(h.mem.read_u32(h.b + nes.PAD), 0)
+        h.mem.write_u32(h.b + bus.SCROLL_Y, 1)
+        h.lines.clear()
+        h.invoke("render")
+        self.assertEqual(len(h.lines), 15 * nes.BATCH_SIZE // nes.DRAW_EVERY)
+        h.invoke("exit")
+
+    def test_sprite_behind_opaque_background(self):
+        h = Harness()
+        rom = bytearray(demo_rom())
+        rom[16:19] = bytes.fromhex("4c 00 80")
+        h.files[nes.ROM_PATH] = bytes(rom)
+        h.invoke("enter")
+        h.mem.write_u32(h.b + bus.MASK, 24)
+        h.mem.write_u32(h.b + bus.SCROLL_X, 3)
+        h.mem.write_u8(h.b + bus.PAL + 19, 32)
+        # Alternating opaque and transparent pixels have identical background RGB.
+        h.mem.write_bytes(PATTERNS, bytes([0xAA] * 8 + [0] * 8 + [255] * 16))
+        h.mem.write_bytes(OAM, bytes([15, 1, 0x20, 5]) + bytes([255]) * 252)
+        h.invoke("render")
+        start = (16 * 256 + 5) * 2
+        self.assertEqual(h.screen[start : start + 16], (video.PALETTE[:2] + video.PALETTE[64:66]) * 4)
         h.invoke("exit")
 
     def test_fine_scroll_and_sprite_clipping(self):

@@ -2,13 +2,14 @@
 
 from tools.apps.rx_asm import R1, R2, R3, R4, R5, R6, R14, R15, disp, idx
 
-from .cpu import BANK, NT, NT2, OAM, PRG, PRG_CONTIG, RAM
+from .cpu import BANK, NT, NT2, OAM, PRG, PRG_CONTIG, RAM, SPLIT_STATE
 
 CTRL, MASK, STATUS, LATCH, ADDR, OADDR, BUFFER, PAD, SHIFT, STROBE, MIRROR, CHR = range(20, 68, 4)
 PAL = 128
 
 DIRTY_BANDS = 232
 SCROLL_X, SCROLL_Y = 100, 104
+LAST_Y = 116
 
 
 def emit_bus(c, b):
@@ -257,6 +258,27 @@ def emit_bus(c, b):
             c.movu_b(idx(R3, R4), R5)
             c.cmp(R2, R5)
             c.beq("same_nt")
+            # Use the last displayed scroll, not temporary $2006/NMI state.
+            # With no vertical scroll, two nametable rows occupy one band.
+            c.cmp(960, R3)
+            c.bgeu("full_nt")
+            get(LAST_Y, R5)
+            c.cmp(0, R5)
+            c.bne("full_nt")
+            c.mov_l(SPLIT_STATE, R5)
+            c.mov_l(disp(R5, 24), R5)
+            c.cmp(0, R5)
+            c.bne("full_nt")
+            c.push_l(R1)
+            c.shlr(6, R3, R5)
+            c.mov_l(1, R1)
+            c.shll(R5, R1)
+            get(DIRTY_BANDS, R5)
+            c.or_(R1, R5)
+            put(R5, DIRTY_BANDS)
+            c.pop(R1)
+            c.bra("same_nt")
+            c.label("full_nt")
             c.mov_l(-1, disp(R6, DIRTY_BANDS))
             c.label("same_nt")
             access()
