@@ -1,4 +1,4 @@
-"""ID-52E 固件汉化、打包和验证工具。"""
+"""ID-52 固件汉化、打包和验证工具。"""
 
 import argparse
 import sys

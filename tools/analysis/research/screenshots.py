@@ -11,12 +11,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 
-from tools.analysis.paths import PREVIEW
+from tools._id52 import catalog
 from tools._id52 import dat as core
 from tools._id52 import preview as proto
 from tools._id52.display import stock_scroll
+from tools.analysis.paths import PREVIEW
 
-BASE = core.COMPONENT1_BASE
 SCREENSHOT = ROOT / "build/inventory/basic-ui-001.png"
 REFERENCE = ROOT / "wordlists/time_set_reference.json"
 COMPONENTS = PREVIEW / "components"
@@ -168,40 +168,29 @@ def code_values(raw: bytes) -> list[int]:
     return codes
 
 
-def _cstr(data: bytes, offset: int) -> bytes:
-    end = data.find(b"\0", offset)
-    if end < 0:
-        raise ValueError(f"unterminated firmware string at 0x{offset:x}")
-    return data[offset:end]
-
-
 def verify_time_set_source(c1: bytes, reference: dict) -> dict:
-    """Ensure screenshot labels and pointer words are real C1 strings."""
+    """Resolve both languages through the firmware and verify the reference labels."""
     fw = reference["firmware"]
-    entries = [("title", fw["title"]), *[(item["key"], item) for item in reference["items"]]]
-    checked = []
-    for key, item in entries:
-        en_offset = int(item["en_file_offset"], 0)
-        en = _cstr(c1, en_offset)
-        if en.decode("ascii") != item["en"]:
-            raise AssertionError(f"{key}: English string differs at 0x{en_offset:x}")
-        en_ptr_word = int(item["en_pointer_word"], 0)
-        en_target = struct.unpack_from(">I", c1, en_ptr_word)[0] - BASE
-        if en_target != en_offset:
-            raise AssertionError(f"{key}: English pointer targets 0x{en_target:x}, expected 0x{en_offset:x}")
-        jp_offset = int(item["jp_file_offset"], 0)
-        jp = _cstr(c1, jp_offset)
-        if jp.decode("cp932") != item["jp"]:
-            raise AssertionError(f"{key}: Japanese string differs at 0x{jp_offset:x}")
-        jp_ptr_word = int(item["jp_pointer_word"], 0)
-        jp_target = struct.unpack_from(">I", c1, jp_ptr_word)[0] - BASE
-        if jp_target != jp_offset:
-            raise AssertionError(f"{key}: Japanese pointer targets 0x{jp_target:x}, expected 0x{jp_offset:x}")
-        checked.append({"key": key, "en_offset": f"0x{en_offset:x}",
-                        "jp_offset": f"0x{jp_offset:x}",
-                        "en_pointer_word": f"0x{en_ptr_word:x}",
-                        "jp_pointer_word": f"0x{jp_ptr_word:x}"})
-    return {"verified": checked, "zh_is_factory_text": False}
+
+    def resolve(key: str, item: dict, *, has_icon: bool = False) -> dict:
+        row = {"key": key}
+        for lang, encoding in (("en", "ascii"), ("jp", "cp932")):
+            word = int(item[f"{lang}_pointer_word"], 0)
+            slot = catalog.string_slot(c1, word)
+            icon, label = catalog.split_icon(slot["raw"])
+            if bool(icon) != has_icon or label != item[lang].encode(encoding):
+                raise AssertionError(f"{key}: {lang} text differs at pointer {word:#x}")
+            row[f"{lang}_offset"] = hex(slot["offset"])
+            row[f"{lang}_pointer_word"] = hex(word)
+        if "additional_jp_pointer_reference" in item:
+            extra = int(item["additional_jp_pointer_reference"], 0)
+            if catalog.pointer_at(c1, extra) != int(row["jp_offset"], 0):
+                raise AssertionError(f"{key}: Japanese pointer {extra:#x} disagrees with primary reference")
+        return row
+
+    checked = [resolve("title", fw["title"]), *(resolve(item["key"], item) for item in reference["items"])]
+    parent = resolve("parent_menu_item", fw["parent_menu_item"], has_icon=True)
+    return {"verified": checked, "parent_menu_item": parent, "zh_is_factory_text": False}
 
 
 def _renderer():
@@ -367,15 +356,14 @@ def verify_stock_resource_references(c1: bytes, c4: bytes, render_report: dict) 
                          "offset": f"0x{offset:x}", "source": background["source"]}}
 
 
-def _render_time_set(c1: bytes, c4: bytes, fonts: list[dict], reference: dict):
+def _render_time_set(c1: bytes, c4: bytes, fonts: list[dict], reference: dict, source: dict):
     render_stock_menu = _renderer()
-    fw = reference["firmware"]
-    title_bytes = _cstr(c1, int(fw["title"]["en_file_offset"], 0))
+    title, *items = source["verified"]
+    title_bytes = proto.read_cstr(c1, int(title["en_offset"], 0))
     rows = []
-    for item in reference["items"]:
-        label = _cstr(c1, int(item["en_file_offset"], 0)).decode("ascii")
-        raw = _cstr(c1, int(item["en_file_offset"], 0))
-        rows.append((label, code_values(raw)))
+    for item in items:
+        raw = proto.read_cstr(c1, int(item["en_offset"], 0))
+        rows.append((raw.decode("ascii"), code_values(raw)))
     counter = code_values(reference["screen"]["page_counter"]["text"].encode("ascii"))
     return render_stock_menu(
         c1, c4, fonts, code_values(title_bytes), rows,
@@ -389,7 +377,7 @@ def _render_time_set(c1: bytes, c4: bytes, fonts: list[dict], reference: dict):
 def _render_display_languages(c1: bytes, c4: bytes, fonts: list[dict], spec: dict,
                               mapping: dict[str, int]):
     render_stock_menu = _renderer()
-    page = proto.resolve_spec(proto.load_spec(DISPLAY_SPEC), c1)
+    page = proto.resolve_spec(spec, c1)
     output = {}
     for language in ("en", "jp", "zh"):
         def encode_entry(entry, lang=language):
@@ -497,7 +485,7 @@ def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFE
     c1, stock_c4 = core.load_components(components)
     source_report = verify_time_set_source(c1, reference)
     stock_fonts = core.read_fonts(c1, stock_c4)
-    time_png, time_layout = _render_time_set(c1, stock_c4, stock_fonts, reference)
+    time_png, time_layout = _render_time_set(c1, stock_c4, stock_fonts, reference, source_report)
     render_w, render_h, render_rows = read_rgb_png_bytes(time_png)
     if (render_w, render_h) != (ref_w, ref_h):
         raise AssertionError(f"renderer returned {render_w}x{render_h}, expected {ref_w}x{ref_h}")
@@ -550,7 +538,7 @@ def check_menu_screen(screenshot: Path = SCREENSHOT, reference_path: Path = REFE
     patched_c4 = patched.read_bytes()
     patched_fonts = core.read_fonts(c1, patched_c4)
     display_variants = _render_display_languages(
-        c1, patched_c4, patched_fonts, json.loads(DISPLAY_SPEC.read_text(encoding="utf-8")),
+        c1, patched_c4, patched_fonts, proto.load_spec(DISPLAY_SPEC),
         {char: int(code, 0) for char, code in mapping_doc["mapping"].items()})
     display_resource_checks = {
         language: verify_stock_resource_references(c1, patched_c4, value[1])
@@ -723,7 +711,7 @@ def write_time_set_comparison(screenshot: Path, reference_path: Path,
     reference = json.loads(reference_path.read_text(encoding="utf-8"))
     c1, c4 = core.load_components(components)
     fonts = core.read_fonts(c1, c4)
-    rendered_png, _ = _render_time_set(c1, c4, fonts, reference)
+    rendered_png, _ = _render_time_set(c1, c4, fonts, reference, verify_time_set_source(c1, reference))
     width, height, source_rows = read_rgb_png(screenshot)
     rw, rh, rendered_rows = read_rgb_png_bytes(rendered_png)
     if (width, height) != (rw, rh):

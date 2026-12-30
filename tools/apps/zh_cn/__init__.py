@@ -1,4 +1,4 @@
-"""ID-52E 1.27 Simplified Chinese localization app (app_id=0).
+"""ID-52 1.27 Simplified Chinese localization app (app_id=0).
 
 Integrates with App Hub (`install_bundle`) and provides the standalone offline
 builder (`id52 build` / `python3 -m tools.apps.zh_cn`).
@@ -92,9 +92,9 @@ def install_bundle(ctx: hub.BundleContext, *, words_path: Path | None = None) ->
     """Install Simplified Chinese localization via App Hub (Data Pool + guarded comp4 font)."""
     from tools.apps import app_hub as hub
 
-    if ctx.dat_sha256 != hub.STOCK_52E127_SHA256:
+    if ctx.dat_sha256 not in hub.SUPPORTED_ZH_CN_SHA256:
         raise ValueError(
-            f"zh_cn translation wordlist currently targets unmodified ID-52E 1.27 (52E127.dat); "
+            f"zh_cn translation wordlist currently targets unmodified ID-52 1.27 (52E127.dat / 52J127.dat); "
             f"skip zh_cn when building against {ctx.dat_path} (SHA-256={ctx.dat_sha256[:12]}...)."
         )
     if ctx.descriptors:
@@ -110,6 +110,8 @@ def install_bundle(ctx: hub.BundleContext, *, words_path: Path | None = None) ->
         c1_alloc_start=c1_start,
         c1_alloc_end=hub.DATA_POOL_END,
     )
+    for entry in info["skipped_entries"]:
+        print(f"zh_cn 跳过 {entry['offset']} {entry['jp']!r}（{entry['skip']}）")
     c1_end = (info["comp1_end"] + 15) & ~15
     ctx.reserve_comp1(c1_start, c1_end, "zh_cn", require_empty=False)
     ctx.data_cursor = c1_end

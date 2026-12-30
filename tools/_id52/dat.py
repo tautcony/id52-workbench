@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ID-50 DAT 只读解包、ID-52A/E DAT 编解码、字库查询和字符串扫描。"""
+"""ID-50 DAT 只读解包、ID-52 DAT 编解码、字库查询和字符串扫描。"""
 from __future__ import annotations
 
 import argparse
@@ -227,20 +227,25 @@ def unpack(raw: bytes, *, allow_id50: bool = False) -> tuple[list[tuple[str, byt
         report.update(header_hex=raw[:pos].hex(), integrity_verified=False)
     for index, (stored_size, decoded_size) in enumerate(header["sizes"]):
         extra_size = header["extras"][index]
-        if not stored_size or pos + stored_size + extra_size > len(raw):
+        name = f"component{index + 1}.bin"
+        if pos + stored_size + extra_size > len(raw):
             raise ValueError(f"component{index + 1}: 长度域非法")
         block = raw[pos:pos + stored_size]
         extra = raw[pos + stored_size:pos + stored_size + extra_size]
-        if not 0 < decoded_size <= 32 * 1024 * 1024:
-            raise ValueError(f"component{index + 1}: 解码长度异常")
-        if not id50 and hashlib.md5(block).digest() != extra:
-            raise ValueError(f"component{index + 1}: MD5 不符（文件被改动或损坏）")
         feedback = header["feedbacks"][index]
-        compressed = autokey_decode(block, feedback, header["counter"])
-        if compressed[0] != 0xFF:
-            raise ValueError(f"component{index + 1}: Autokey feedback 推导失败（首 flag != 0xFF）")
-        image = lzss_decompress(compressed, decoded_size)
-        name = f"component{index + 1}.bin"
+        if not id50 and index == 1 and stored_size == decoded_size == 0:
+            if header["fields_raw"][index] != bytes(FIELD_SIZE) or extra != bytes(extra_size):
+                raise ValueError("component2: 空槽版本或校验字节非零")
+            image = b""
+        else:
+            if not stored_size or not 0 < decoded_size <= 32 * 1024 * 1024:
+                raise ValueError(f"component{index + 1}: 长度域非法")
+            if not id50 and hashlib.md5(block).digest() != extra:
+                raise ValueError(f"component{index + 1}: MD5 不符（文件被改动或损坏）")
+            compressed = autokey_decode(block, feedback, header["counter"])
+            if compressed[0] != 0xFF:
+                raise ValueError(f"component{index + 1}: Autokey feedback 推导失败（首 flag != 0xFF）")
+            image = lzss_decompress(compressed, decoded_size)
         images.append((name, image))
         role, purpose, fields = header["roles"][index]
         report["components"].append({
@@ -281,6 +286,11 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
 
     blocks: list[bytes] = []
     for index, image in enumerate(images):
+        if not image:
+            if index != 1 or fields[index] != bytes(FIELD_SIZE):
+                raise ValueError(f"component{index + 1}: 仅版本字段全零的副控可为空槽")
+            blocks.append(b"")
+            continue
         reuse = preserved[index] if preserved else None
         if reuse is not None:
             blocks.append(reuse)
@@ -302,7 +312,7 @@ def pack(images: list[bytes], versions: list[str], preserved: list[bytes | None]
         out.extend(struct.pack(">II", len(block), len(image)))
     for block in blocks:
         out.extend(block)
-        out.extend(hashlib.md5(block).digest())
+        out.extend(hashlib.md5(block).digest() if block else b"\x00" * 16)
     out.extend(trailer)
     result = bytes(out)
     del out, blocks

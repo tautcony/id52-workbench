@@ -34,7 +34,7 @@ def create_directory(
     seeds = {}
     for key, (name, data) in zip(profile.components, images, strict=True):
         expected = profile.component_sizes[key]
-        if len(data) != expected:
+        if len(data) != expected and not (key == "sub-code" and len(data) == 0):
             raise ValueError(f"{name} 长度不符合 {profile.name} 组件布局")
         part = PARTS[key]
         if key == "rx-code":

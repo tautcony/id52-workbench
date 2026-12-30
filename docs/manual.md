@@ -1,6 +1,6 @@
-# ID-52A/E 固件汉化与虚拟机 · 可复现操作手册
+# ID-52 固件汉化与虚拟机 · 可复现操作手册
 
-对象：ICOM **ID-52E** 官方固件 `52E127.dat`（v1.27）。
+示例和地址以 ICOM ID-52E 1.27 的 `52E127.dat` 为准。日版 1.27 见[日版操作](#日版-127)。
 本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](architecture.md)。汉化版已验证实机刷写，但不保证在所有设备上正常运作。
 
 在仓库根目录用 `uv run --locked id52` 运行工具。静态分析使用 `id52 unpack` 生成的组件目录（如 `build/127/`）。需要保存固件升级、EEPROM 或开机图修改时，另建[运行目录](hardware/storage.md)：
@@ -27,6 +27,21 @@ SHA-256 : e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
 ```
 4.01     3.02-E00  3.61-000  1.80     3.31     1.00     1.00
 ```
+
+### 日版 1.27
+
+`52J127.dat` 的 SHA-256 为 `71e687641ce217711c93b8f6689c1b2cbc00e0e2bd1ec325a806cf9a1506eb11`。副控槽位的两项长度、8 字节版本和 16 字节附加域均为零。解包保留空的 `component2.bin`，不生成 `component2.elf`。请按底包分开存放解包文件，避免混入其他版本的 ELF。
+
+```sh
+uv run --locked id52 unpack 52J127.dat build/52J127
+uv run --locked id52 build --dat 52J127.dat --verify
+uv run --locked id52 bundle --base 52J127.dat --all
+uv run --locked id52 bundle --inspect build/bundles/52J127-bundle.dat
+uv run --locked id52 runtime build/bundles/52J127-bundle.dat build/radio-52j127 --icf 52_JPN_250909.icf
+./emu.sh --dir build/radio-52j127
+```
+
+纯汉化包为 `build/translations/52J127/52J127ZH.DAT`。也可用原厂包或纯汉化包创建独立运行目录。模拟器使用上述 ICF 冷启动 7000 ticks 后，按 MENU、右、右、下、下、ENT、ENT，两个汉化包的页面标题均应显示「频差/亚音设置」。[日版词条定位与保留项](evidence/menu-catalog.md#日版-127)列出构建差异。此流程只验证模拟器，未验证日版实机刷写。
 
 ---
 
@@ -597,7 +612,14 @@ uv run --locked id52 preview render-real \
 
 运行 `uv run --locked id52 preview` 可生成并打开三语对照图，加 `--no-open` 仅生成图片。运行 `uv run --locked id52 preview verify` 可完成单页验证、打包与测试。该流程需要 Ghidra RX 处理器模块、JDK 21 和 `analyzeHeadless`（加入 `PATH` 或通过 `GHIDRA` 指定可执行文件）。
 
-官方截图核对和字体匹配分别使用 `id52 screenshot check` 和 `id52 screenshot match-font`。[time_set_reference.json](../wordlists/time_set_reference.json) 提供 TIME SET 截图比对基准。
+官方截图核对和字体匹配分别使用 `id52 screenshot check` 和 `id52 screenshot match-font`。[time_set_reference.json](../wordlists/time_set_reference.json) 提供 TIME SET 截图比对基准。两版共用 Display 和 TIME SET 的指针槽位，预览与截图校验从所选固件读取实际文本地址。要核对日版，请先将日版原厂组件解包到独立预览目录，避免默认加载欧版。
+
+```sh
+work=build/probes/52J127/preview
+uv run --locked id52 unpack 52J127.dat "$work/components"
+uv run --locked id52 preview --no-open --out "$work"
+uv run --locked id52 screenshot check --work-dir "$work" --comparison-image "$work/time-set.png"
+```
 
 ### 9.2 文本测宽与双后端渲染复核
 

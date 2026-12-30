@@ -182,7 +182,7 @@ def render_modules_table(registry: dict[str, ModuleSpec], *, color: bool = False
         ]
         for s in specs
     ]
-    lines = [_c("ID-52E App Hub · 模块列表", _BOLD + _CYAN, color=color)]
+    lines = [_c("ID-52 App Hub · 模块列表", _BOLD + _CYAN, color=color)]
     lines.extend(_draw_table(headers, rows, aligns=["right", "left", "center", "left", "left"], color=color))
     return "\n".join(lines)
 
@@ -221,7 +221,7 @@ def render_bundle_report(
 
     inner_w = max(56, max(_display_width(f" {k}  {v} ") for k, v in meta_rows) + 4)
     label_w = max(_display_width(k) for k, _ in meta_rows)
-    title = " ID-52E App Hub 打包结果 " if base_bank1 is not None else " ID-52E App Hub 镜像检查 "
+    title = " ID-52 App Hub 打包结果 " if base_bank1 is not None else " ID-52 App Hub 镜像检查 "
     top_fill = max(0, inner_w - _display_width(title) - 1)
     lines: list[str] = [
         _c("╭─", _DIM, color=color) + _c(title, _BOLD + _GREEN, color=color) + _c("─" * top_fill + "╮", _DIM, color=color)
@@ -430,7 +430,7 @@ def _curses_selector(
                 pass
 
         # Title
-        safe_add(0, 1, "ID-52E App Hub · 交互式模块打包", c_title)
+        safe_add(0, 1, "ID-52 App Hub · 交互式模块打包", c_title)
         safe_add(1, 1, "─" * max(10, max_x - 3), c_dim)
 
         # Column header & rows (use display-width padding so CJK and selected rows stay aligned)

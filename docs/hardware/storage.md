@@ -23,7 +23,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 |---|---|---|
 | `rx-code.bin` | IC1 RX71M Code Flash，4 MiB | 主控固件放在偏移 `0x200000`，RX 地址 `0xFFE00000`。FACI 擦写后刷新取指缓存，持久化 |
 | `rx-data.bin` | IC1 Data Flash，64 KiB | RX 地址 `0x00100000`，初始 FF，FACI 写回 |
-| `sub-code.bin` | IC2 STM32L051R8，64 KiB | 副控固件放在低 32 KiB，副控地址 `0x08000000`，仅挂载镜像 |
+| `sub-code.bin` | IC2 STM32L051R8，64 KiB | 副控固件放在低 32 KiB，副控地址 `0x08000000`，仅挂载镜像。[日版 1.27](../manual.md#日版-127) 的副控槽为空，新建镜像全为 FF，内存更新模型保留已有副控内容和版本 |
 | `sub-eeprom.bin` | IC2 内部 EEPROM，2 KiB | 初始 FF，仅挂载镜像 |
 | `spi.bin` | IC20 EN25Q40B，512 KiB | DSP 固件放在低 256 KiB。RX SCIFA10 与 DSP 引导共享，支持页编程、4 KiB 和 64 KiB 擦除 |
 | `parallel.bin` | IC27 IS29GL256，32 MiB | 界面资源与字库放在第 0 页。包含四个资源 Bank 和[开机图](sd-card.md#opening-picture)。支持按扇区擦除和缓冲编程 |

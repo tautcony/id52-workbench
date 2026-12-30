@@ -5,8 +5,6 @@ from __future__ import annotations
 import unittest
 
 from tools.analysis.paths import FIXTURES
-
-
 from tools.analysis.research import screenshots as checker
 
 SCREENSHOT = FIXTURES / "inventory/basic-ui-001.png"
@@ -30,6 +28,17 @@ class FirmwareStringPointerTests(unittest.TestCase):
             "title", "time_set.date_time", "time_set.gps_time_correct",
             "time_set.utc_offset", "time_set.auto_power_off",
         ])
+        self.assertEqual(source["verified"][0]["en_offset"], "0x550fc")
+        self.assertEqual(source["verified"][0]["jp_offset"], "0x5510f")
+
+    def test_time_set_rejects_wrong_text_and_inconsistent_secondary_pointer(self):
+        reference = checker.json.loads(checker.REFERENCE.read_text(encoding="utf-8"))
+        rom = (FIXTURES / "127/component1.bin").read_bytes()
+        for word in (0x275D4, 0x275E4, 0x2FBCC):
+            with self.subTest(word=word), self.assertRaises(AssertionError):
+                corrupt = bytearray(rom)
+                corrupt[word:word + 4] = rom[0x2EBDC:0x2EBDC + 4]
+                checker.verify_time_set_source(bytes(corrupt), reference)
 
 
 @unittest.skipUnless(SCREENSHOT.is_file(),

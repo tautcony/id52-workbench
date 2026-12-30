@@ -1,4 +1,4 @@
-"""ID-52E 简体中文译文加载、字符串重定位与字形注入核心逻辑。"""
+"""ID-52 简体中文译文加载、字符串重定位与字形注入核心逻辑。"""
 
 from __future__ import annotations
 
@@ -49,6 +49,79 @@ def load_translations(path: Path) -> dict[str, str | tuple[str, str]]:
         else:
             raise BuildError(f"{path} 的 translations 值必须是译文字符串或 [原文, 译文]：{key!r}")
     return parsed
+
+
+def _dialog_empty_offset(catalog: dict, component1: bytes) -> int:
+    refs = catalog["text_references"]
+    offsets = {
+        int(offset, 16)
+        for dialog in catalog["dialogs"]
+        for offset in dialog["jp"].values()
+        if offset is not None and refs[offset]["text"] == ""
+    }
+    if len(offsets) != 1:
+        raise BuildError(f"日文弹窗空串无法唯一定位：{len(offsets)} 个候选")
+    offset = offsets.pop()
+    if component1[offset:offset + 1] != b"\0":
+        raise BuildError(f"弹窗空串偏移 {offset:#x} 不是 NUL")
+    return offset
+
+
+def _remap_translations(
+    baseline: dict, catalog: dict, component1: bytes, translations: dict[str, str | tuple[str, str]],
+) -> tuple[dict[str, str | tuple[str, str]], list[dict]]:
+    """以完整的日文指针组认定同一条文案。结构化表优先于扫描得到的引用。"""
+    refs = catalog["text_references"]
+    by_slots = {
+        tuple(ref.get("jp") or ref["candidate"]): offset
+        for offset, ref in refs.items()
+        if ref.get("jp") or ref.get("candidate")
+    }
+    resolved: dict[str, str | tuple[str, str]] = {}
+    skipped = []
+    for key, value in translations.items():
+        if isinstance(value, tuple):
+            jp, zh = value
+            key = hex(int(key, 16))
+            source = baseline["text_references"].get(key)
+            entries = baseline["japanese_texts"].get(jp, ())
+            if not source or source["text"] != jp or not any(e["text_offset"] == key for e in entries):
+                raise BuildError(f"基准清单未收录或原文不符：{key} ({jp!r})")
+            slots = source.get("jp") or source["candidate"]
+            target = by_slots.get(tuple(slots))
+            if target is None:
+                # 表外扫描得到的引用可能只存在于基准版本。仅在原文仍在且引用确实消失时保留。
+                if (
+                    not source.get("jp") and not source.get("en") and key not in refs
+                    and all(catalog_tool.pointer_at(component1, int(ptr, 16)) is None for ptr in slots)
+                    and catalog_tool.read_cstr(component1, int(key, 16)) == jp.encode("cp932")
+                ):
+                    skipped.append({"offset": key, "jp": jp, "zh": zh, "refs": ["ui"], "skip": "日版清单无对应文本指针"})
+                    continue
+                raise BuildError(f"日版指针组不符：{key} ({jp!r})")
+            if any(refs[target].get(field) != source.get(field) for field in ("text", "jp", "en", "slot_bytes")):
+                raise BuildError(f"日版引用或原文不符：{key} ({jp!r})")
+            key = target
+        if key in resolved:
+            raise BuildError(f"日版词表重复目标：{key}")
+        resolved[key] = value
+    return resolved, skipped
+
+
+def resolve_targets(
+    catalog: dict, translations: dict[str, str | tuple[str, str]], component1: bytes,
+) -> tuple[dict[int, dict], dict[int, dict], int, list[dict]]:
+    """两种构建共用相同的指针定位，标题和入口即使同名也必须分别匹配。"""
+    from tools.apps.app_hub import STOCK_52E127_SHA256, STOCK_52J127_SHA256
+
+    empty_offset = _dialog_empty_offset(catalog, component1)
+    skipped = []
+    if catalog["source"]["dat_sha256"] == STOCK_52J127_SHA256:
+        baseline = json.loads((ROOT / catalog_tool.STOCK_CATALOG).read_text(encoding="utf-8"))
+        if baseline["source"]["dat_sha256"] != STOCK_52E127_SHA256:
+            raise BuildError("词表基准清单不是 52E127 原厂清单")
+        translations, skipped = _remap_translations(baseline, catalog, component1, translations)
+    return collect_targets(catalog, translations), collect_shared_targets(catalog, translations), empty_offset, skipped
 
 
 def collect_targets(
@@ -290,6 +363,7 @@ def apply_pointer_overrides(
     mapping: dict[str, int],
     alloc_start: int = C1_ALLOC_START,
     alloc_end: int = C1_ALLOC_END,
+    empty_string_offset: int = EMPTY_STRING_OFFSET,
 ) -> tuple[list[dict], list[dict]]:
     """在 component1 空闲 0xFF 区域写入重定位译文（相同译文自动去重复用）并改写指针槽位。"""
     written, skipped = [], []
@@ -306,13 +380,13 @@ def apply_pointer_overrides(
         if end < 0 or bytes(component1[target:end]) != expected_jp.encode("cp932"):
             raise BuildError(f"指针槽位 0x{pointer_offset:x} 原文不符：期望 {expected_jp!r}")
         if zh == "":
-            if component1[EMPTY_STRING_OFFSET] != 0:
-                raise BuildError(f"空串偏移 0x{EMPTY_STRING_OFFSET:x} 不是 NUL")
+            if component1[empty_string_offset] != 0:
+                raise BuildError(f"空串偏移 0x{empty_string_offset:x} 不是 NUL")
             component1[pointer_offset : pointer_offset + 4] = (
-                core.COMPONENT1_BASE + EMPTY_STRING_OFFSET
+                core.COMPONENT1_BASE + empty_string_offset
             ).to_bytes(4, "big")
             written.append({
-                "offset": f"0x{EMPTY_STRING_OFFSET:x}",
+                "offset": f"0x{empty_string_offset:x}",
                 "pointer_offset": f"0x{pointer_offset:x}",
                 "size": 1,
                 "zh": "",
@@ -502,8 +576,7 @@ def patch_in_memory(
     orig_c4 = bytes(comp4)
     catalog = catalog_tool.build_catalog(orig_c1, dat_path, dat_sha256, component4=orig_c4)
     translations = load_translations(words_path)
-    targets = collect_targets(catalog, translations)
-    overrides = collect_shared_targets(catalog, translations)
+    targets, overrides, empty_off, unmatched = resolve_targets(catalog, translations, orig_c1)
     overrides.update(load_pointer_overrides(words_path, catalog))
 
     word_data = json.loads(words_path.read_text(encoding="utf-8"))
@@ -545,7 +618,9 @@ def patch_in_memory(
 
     ptr_words = pointer_table_words(catalog)
     str_start = c1_alloc_start + (16 if language else 0)
-    ov_written, ov_skipped = apply_pointer_overrides(comp1, overrides, mapping, str_start, c1_alloc_end)
+    ov_written, ov_skipped = apply_pointer_overrides(
+        comp1, overrides, mapping, str_start, c1_alloc_end, empty_string_offset=empty_off
+    )
     if language and any(
         c1_alloc_start <= int(row["pointer_offset"], 16) < str_start for row in ov_skipped
     ):
@@ -575,7 +650,8 @@ def patch_in_memory(
         "comp4_font_bytes": glyphs["bytes_added"],
         "hanzi_count": len(hanzi),
         "written": len(ov_written) + len(written),
-        "skipped": len(ov_skipped) + len(skipped),
+        "skipped": len(unmatched) + len(ov_skipped) + len(skipped),
+        "skipped_entries": unmatched + ov_skipped + skipped,
         "tiles_redrawn": sum(1 for t in tiles if t),
         "badges_redrawn": len(bitmap_labels),
         "zh_mapping": mapping,

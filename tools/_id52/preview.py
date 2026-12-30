@@ -97,7 +97,7 @@ def page_items(page: dict) -> list[dict]:
 
 def load_spec(path: Path) -> dict:
     spec = json.loads(path.read_text(encoding="utf-8"))
-    entries = [spec["title"], *spec["rows"]]
+    entries = [spec["title"], *spec["rows"], *spec.get("retained_noncontiguous", [])]
     if "list_item" in spec:
         entries.append(spec["list_item"])
     for entry in entries:
@@ -107,25 +107,20 @@ def load_spec(path: Path) -> dict:
     return spec
 
 
-def strip_icon_prefix(raw: bytes) -> tuple[bytes, int]:
-    """SET 列表项前有一个 1 字节图标索引（0x01..0x1f），翻译时不得改写。"""
-    if raw and 1 <= raw[0] < 0x20:
-        return raw[1:], 1
-    return raw, 0
-
-
 def _resolve_entry(entry: dict, c1: bytes) -> dict:
+    from . import catalog
+
     item = dict(entry)
-    en_word = entry["jp_ptr_word"] - 0x0C
-    en_ptr = struct.unpack_from(">I", c1, en_word)[0] - BASE
-    jp_ptr = struct.unpack_from(">I", c1, entry["jp_ptr_word"])[0] - BASE
-    item.update({"en_ptr_word": en_word, "en_offset": en_ptr, "jp_offset": jp_ptr})
-    jp_raw = read_cstr(c1, jp_ptr)
-    en_raw = read_cstr(c1, en_ptr)
-    en_label, en_prefix = strip_icon_prefix(en_raw)
-    jp_label, jp_prefix = strip_icon_prefix(jp_raw)
-    if en_prefix != jp_prefix:
+    en_word = entry.get("en_ptr_word", entry["jp_ptr_word"] - catalog.LANG_STRIDE)
+    en = catalog.string_slot(c1, en_word)
+    jp = catalog.string_slot(c1, entry["jp_ptr_word"])
+    item.update({"en_ptr_word": en_word, "en_offset": en["offset"], "jp_offset": jp["offset"]})
+    en_raw, jp_raw = en["raw"], jp["raw"]
+    en_icon, en_label = catalog.split_icon(en_raw)
+    jp_icon, jp_label = catalog.split_icon(jp_raw)
+    if en_icon != jp_icon or en_label is None or jp_label is None:
         raise ValueError(f"{entry.get('key', 'title')}: 英文/日文图标前缀不一致")
+    jp_prefix = int(bool(jp_icon))
     if entry["en"].encode("ascii") != en_label:
         raise ValueError(f"{entry.get('key', 'title')}: 英文标签不符，"
                          f"期望 {entry['en']!r} 实际 {en_label!r}")
@@ -136,7 +131,7 @@ def _resolve_entry(entry: dict, c1: bytes) -> dict:
     item.update({"en_text": en_label.decode("ascii"), "jp_text": jp_text,
                  "icon_prefix": jp_prefix, "jp_bytes": jp_raw, "en_bytes": en_raw})
     # 可替换区间：去掉图标前缀后的“文本 + NUL”
-    item["slot_offset"] = jp_ptr + jp_prefix
+    item["slot_offset"] = jp["offset"] + jp_prefix
     item["slot_size"] = len(jp_label) + 1
     return item
 
@@ -144,8 +139,8 @@ def _resolve_entry(entry: dict, c1: bytes) -> dict:
 def resolve_spec(spec: dict, c1: bytes) -> dict:
     """把规格里的指针字偏移解析成 component1 文件偏移与原始字节，并校验标签。"""
     resolved = {"page": spec["page"], "title": _resolve_entry(spec["title"], c1),
-                "rows": [_resolve_entry(entry, c1) for entry in spec["rows"]
-                         if entry.get("jp_ptr_word")]}
+                "rows": [_resolve_entry(entry, c1) for entry in spec["rows"]],
+                "retained_noncontiguous": [_resolve_entry(entry, c1) for entry in spec.get("retained_noncontiguous", [])]}
     resolved["list_item"] = (_resolve_entry(spec["list_item"], c1)
                              if "list_item" in spec else None)
     return resolved

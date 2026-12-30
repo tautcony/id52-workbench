@@ -281,6 +281,8 @@ def packbits16_decode(src: bytes, pixel_count: int) -> bytes:
     return bytes(out)
 
 STOCK_52E127_SHA256 = "e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce"
+STOCK_52J127_SHA256 = "71e687641ce217711c93b8f6689c1b2cbc00e0e2bd1ec325a806cf9a1506eb11"
+SUPPORTED_ZH_CN_SHA256 = frozenset({STOCK_52E127_SHA256, STOCK_52J127_SHA256})
 
 
 def _align_up(val: int, align: int) -> int:
@@ -1077,7 +1079,7 @@ def _parse_csv_arg(values: list[str] | None) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="id52 bundle",
-        description="ID-52E 模块打包与安装工具",
+        description="ID-52 模块打包与安装工具",
     )
     ap.add_argument("-i", "-I", "--tui", action="store_true", help="启动交互式 TUI 勾选模块与配置路径")
     ap.add_argument("--list", "--list-modules", dest="list_modules", action="store_true", help="列出全部可选模块及依赖关系")

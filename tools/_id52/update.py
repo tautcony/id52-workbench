@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Model ID-52E 1.27 version selection and Bank 1 recovery in memory."""
+"""Model ID-52 1.27 version selection and Bank 1 recovery in memory."""
 from __future__ import annotations
 
 import argparse
@@ -131,7 +131,7 @@ def apply_update(installed: list[bytes], installed_versions: list[str],
         raise ValueError("incoming minimum-version floor is below the installed floor")
     result[0] = incoming[0]  # Main CPU is staged on each accepted package.
     versions = list(installed_versions)
-    if incoming_versions[1] != installed_versions[1]:
+    if incoming[1] and incoming_versions[1] != installed_versions[1]:
         result[1], versions[1] = incoming[1], incoming_versions[1]
     if incoming_versions[2] != installed_versions[2]:
         result[2], versions[2] = incoming[2], incoming_versions[2]

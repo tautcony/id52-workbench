@@ -1,4 +1,4 @@
-"""ID-52E 简体中文独立离线构建、回读校验与审校清单生成（`id52 build` / `python3 -m tools.apps.zh_cn`）。"""
+"""ID-52 简体中文独立离线构建、回读校验与审校清单生成（`id52 build` / `python3 -m tools.apps.zh_cn`）。"""
 
 from __future__ import annotations
 
@@ -28,11 +28,10 @@ from tools.apps.zh_cn.patcher import (
     app_translations,
     apply_patches,
     apply_pointer_overrides,
-    collect_shared_targets,
-    collect_targets,
     load_pointer_overrides,
     load_translations,
     pointer_table_words,
+    resolve_targets,
     split_display_language,
 )
 
@@ -160,7 +159,7 @@ def write_review_list(out: Path, catalog: dict, build_report: dict) -> Path:
 
     source = catalog["source"]
     lines = [
-        "# ID-52E 1.27 界面文案清单", "",
+        "# ID-52 1.27 界面文案清单", "",
         f"来源固件 `{source['dat']}`（SHA-256 `{source['dat_sha256']}`），",
         f"component1 SHA-256 `{source['component1_sha256']}`。", "",
         "日文列是固件日文显示分支的原文（CP932），中文列是本轮译文，状态列说明写回结果。"
@@ -396,8 +395,7 @@ def build(
         check_catalog(ROOT / catalog_tool.STOCK_CATALOG, catalog, dat)
     progress.stage(f"匹配译文与指针引用 {words.name}")
     translations = load_translations(words)
-    targets = collect_targets(catalog, translations)
-    overrides = collect_shared_targets(catalog, translations)
+    targets, overrides, empty_off, unmatched = resolve_targets(catalog, translations, component1)
     overrides.update(load_pointer_overrides(words, catalog))
     patched_c1 = bytearray(component1)
     word_data = json.loads(words.read_text(encoding="utf-8"))
@@ -437,7 +435,9 @@ def build(
     changed_images = bitmaps.changed_ids(component4, patched_c4, catalog, bitmap_labels)
     ptr_words = pointer_table_words(catalog)
     alloc_start = C1_ALLOC_START + (16 if language else 0)
-    ov_written, ov_skipped = apply_pointer_overrides(patched_c1, overrides, mapping, alloc_start)
+    ov_written, ov_skipped = apply_pointer_overrides(
+        patched_c1, overrides, mapping, alloc_start, empty_string_offset=empty_off
+    )
     if language and any(
         C1_ALLOC_START <= int(row["pointer_offset"], 16) < alloc_start for row in ov_skipped
     ):
@@ -453,7 +453,7 @@ def build(
             entry["length_offset"] = lengths[entry["offset"]]
             patched_c1[int(entry["length_offset"], 16)] = entry["bytes_written"] - 1
     written = ov_written + written
-    skipped = ov_skipped + skipped
+    skipped = unmatched + ov_skipped + skipped
 
     base_bank1 = stock["header_versions"][update_tool.BANK1_FIELD]
     bank1_payload = patched_c4[update_tool.BANK1_START : update_tool.BANK1_RESOURCE_MARKER]

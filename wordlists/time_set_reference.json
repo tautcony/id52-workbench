@@ -1,5 +1,5 @@
 {
-  "schema": "id52-menu-screen-reference-v1",
+  "schema": "id52-menu-screen-reference-v2",
   "page": "set.time_set",
   "purpose": "TIME SET 官方截图的像素比对基准，记录原厂文本指针、行与选中区域的坐标。",
   "source": {
@@ -13,23 +13,18 @@
     "image_notes": "TIME SET (1/1); Date/Time, GPS Time Correct, UTC Offset, Auto Power OFF; Auto Power OFF selected; right chevron on each row."
   },
   "firmware": {
-    "model_version": "ID-52E 1.27",
-    "file": "build/127/component1.bin",
+    "model_version": "ID-52 1.27 (52E127 / 52J127)",
     "runtime_base": "0xFFE00000",
     "title": {
       "en": "TIME SET",
-      "en_file_offset": "0x550fc",
       "en_pointer_word": "0x275d4",
       "jp": "時間設定",
-      "jp_file_offset": "0x5510f",
       "jp_pointer_word": "0x275e0"
     },
     "parent_menu_item": {
       "en": "Time Set",
-      "en_file_offset": "0x55105",
       "en_pointer_word": "0x275d8",
       "jp": "時間設定",
-      "jp_file_offset": "0x55118",
       "jp_pointer_word": "0x275e4"
     }
   },
@@ -72,10 +67,8 @@
     {
       "key": "time_set.date_time",
       "en": "Date/Time",
-      "en_file_offset": "0x5512c",
       "en_pointer_word": "0x275f8",
       "jp": "日時設定",
-      "jp_file_offset": "0x55136",
       "jp_pointer_word": "0x27600",
       "row_rect": [0, 40, 319, 79],
       "arrow": true,
@@ -84,10 +77,8 @@
     {
       "key": "time_set.gps_time_correct",
       "en": "GPS Time Correct",
-      "en_file_offset": "0x57f45",
       "en_pointer_word": "0x2ebd0",
       "jp": "GPS時刻補正",
-      "jp_file_offset": "0x57f56",
       "jp_pointer_word": "0x2ebdc",
       "row_rect": [0, 80, 319, 119],
       "arrow": true,
@@ -96,10 +87,8 @@
     {
       "key": "time_set.utc_offset",
       "en": "UTC Offset",
-      "en_file_offset": "0x57f62",
       "en_pointer_word": "0x2ec14",
       "jp": "UTCオフセット",
-      "jp_file_offset": "0x57f6d",
       "jp_pointer_word": "0x2ec20",
       "additional_jp_pointer_reference": "0x2fbcc",
       "row_rect": [0, 120, 319, 159],
@@ -109,10 +98,8 @@
     {
       "key": "time_set.auto_power_off",
       "en": "Auto Power OFF",
-      "en_file_offset": "0x57f7b",
       "en_pointer_word": "0x2ec58",
       "jp": "オートパワーオフ",
-      "jp_file_offset": "0x57f8a",
       "jp_pointer_word": "0x2ec64",
       "row_rect": [0, 160, 319, 199],
       "arrow": true,

@@ -72,16 +72,15 @@ class SpecTests(unittest.TestCase):
         self.assertEqual([(f"0x{r['en_offset']:x}", r["en_text"], r["jp_text"],
                            f"0x{r['jp_ptr_word']:x}") for r in rows], self.EXPECTED_ROWS)
         # 用原厂文件偏移作为顺序与原文的复核基准。
-        c1, _ = core.load_components(COMPONENTS)
-        spec = zh.load_spec(SPEC)
-        for row, (offset, english, japanese, pointer_word) in zip(spec["rows"], self.EXPECTED_ROWS):
+        for row, (offset, english, japanese, pointer_word) in zip(rows, self.EXPECTED_ROWS, strict=True):
             source = int(offset, 0)
             end = c1.index(b"\0", source)
             self.assertEqual(c1[source:end].decode("ascii"), english)
             jp_start = end + 1
             jp_end = c1.index(b"\0", jp_start)
             self.assertEqual(c1[jp_start:jp_end].decode("cp932"), japanese)
-            self.assertEqual(row["firmware_file_offset"], offset)
+            self.assertEqual(row["en_offset"], source)
+            self.assertEqual(row["jp_offset"], jp_start)
             self.assertEqual(row["jp_ptr_word"], int(pointer_word, 0))
             self.assertEqual(struct.unpack_from(">I", c1, int(pointer_word, 0))[0] - zh.BASE,
                              jp_start)

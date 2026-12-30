@@ -201,27 +201,25 @@ def main(argv: list[str] | None = None) -> int:
     }
     img3 = b""
     img4 = b""
+    img2 = images[1][1]
+    files["component2.bin"] = img2
+    meta_map = {0: meta1}
     if is_id50:
-        img2 = images[1][1]
         c55x = parse_c55x(img2)
-        files["component2.bin"] = img2
         files["component2_boot.json"] = (json.dumps(c55x, indent=2) + "\n").encode()
-        meta_map = {0: meta1}
     else:
-        elf2, img2, meta2 = section_component2(images[1][1], ctx)
+        if img2:
+            files["component2.elf"], _, meta_map[1] = section_component2(img2, ctx)
         img3 = images[2][1]
         img4 = images[3][1]
         c55x = parse_c55x(img3)
         files.update({
-            "component2.elf": elf2,
-            "component2.bin": img2,
             "component3.bin": img3,
             "component4.bin": img4,
             "component3_boot.json": (json.dumps(c55x, indent=2) + "\n").encode(),
             "component4_map.json": (json.dumps(component4_map(img4), indent=2,
                                                ensure_ascii=False) + "\n").encode(),
         })
-        meta_map = {0: meta1, 1: meta2}
 
     manifest = dict(report)
     manifest["unpacked_by"] = "id52_unpack.py"
@@ -252,15 +250,19 @@ def main(argv: list[str] | None = None) -> int:
         print("说明     : ID-50 组件签名、全局签名与 trailer 已保留在 manifest.json，未复核 RSA 签名")
     print()
     for comp in report["components"]:
-        print(f"{comp['file']:<16} {comp['role']} ({', '.join(comp['versions'])}) 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"
+        versions = ", ".join(comp["versions"]) if comp["decoded_size"] else "空槽"
+        print(f"{comp['file']:<16} {comp['role']} ({versions}) 存储 {comp['stored_size']:>9} -> 解码 {comp['decoded_size']:>9}"
               f"  feedback={comp['autokey_feedback']:>3}  sha256={comp['decoded_sha256'][:12]}…")
     print()
     print(f"component1.elf   : base={meta1['base']} entry={meta1['entry']}  mode={args.rx_mode}")
     if is_id50:
         print(f"component2 DSP   : {len(img2)} 字节, {len(c55x['boot_images'])} 段 0x09AA 引导镜像")
     else:
-        print(f"component2.elf   : base=0x08000000 entry=0x{struct.unpack_from('<I', img2, 4)[0]:08x}"
-              f"  (Thumb, initial SP=0x{struct.unpack_from('<I', img2, 0)[0]:08x})")
+        if img2:
+            print(f"component2.elf   : base={meta_map[1]['base']} entry={meta_map[1]['entry']}"
+                  f"  (Thumb, initial SP={meta_map[1]['initial_sp']})")
+        else:
+            print("component2.bin   : 副控空槽，未生成 ARM ELF")
         print(f"component3 DSP   : {len(img3)} 字节, {len(c55x['boot_images'])} 段 0x09AA 引导镜像")
         print(f"component4 NOR   : {len(img4)} 字节, 4 个 bank 标记已解析")
     print()
