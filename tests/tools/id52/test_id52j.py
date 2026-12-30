@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from tools._id52 import catalog, dat, pack, preview, unpack, update
+from tools._id52 import catalog, dat, pack, preview, text, unpack, update
 from tools._id52.runtime import create_directory
 from tools.analysis.paths import FIXTURES
 from tools.analysis.research import screenshots
@@ -83,12 +83,12 @@ class ID52JapaneseTests(unittest.TestCase):
         words = zh_cn.load_translations(zh_cn.DEFAULT_WORDS)
         targets, shared, empty, skipped = resolve_targets(cat, words, rom)
         self.assertEqual(empty, 0x5B99F)
-        self.assertEqual({row["offset"] for row in skipped}, {"0x533ff", "0x53457", "0x534b0"})
+        self.assertEqual(skipped, [])
         self.assertEqual(targets[0x54A96]["refs"][0]["where"], "page[0].jp_title")
         self.assertEqual(targets[0x54AA6]["refs"][0]["where"], "page[0].jp_label")
         for address in (0x54A96, 0x54AA6):
             self.assertEqual(targets[address]["zh"], "频差/亚音设置")
-        self.assertEqual(len(targets), 1410)
+        self.assertEqual(len(targets), 1413)
         self.assertEqual(len(shared), 151)
         for slot in (0x29FEC, 0x2A100, 0x2FC54):
             self.assertEqual(shared[slot]["zh"], "频差")
@@ -96,6 +96,55 @@ class ID52JapaneseTests(unittest.TestCase):
             resolve_targets(cat, {"0x12345": ("受信", "错误位置")}, rom)
         with self.assertRaises(zh_cn.BuildError):
             resolve_targets(cat, {"0x533ff": ("不存在", "错误原文")}, rom)
+
+    def test_rx_ui_literals_only_change_the_three_text_slots(self):
+        pairs, report = dat.unpack(STOCK.read_bytes())
+        rom = pairs[0][1]
+        cat = catalog.build_catalog(rom, STOCK, report["input_sha256"], component4=pairs[3][1])
+        expected = {
+            0x533FF: (0x7AC4F, "グループ", "组"),
+            0x53457: (0x7BFBF, "最新(MAIN)", "最新(主)"),
+            0x534B0: (0x7ECEB, "受信", "接收"),
+        }
+        words = zh_cn.load_translations(zh_cn.DEFAULT_WORDS)
+        selected = {hex(off): words[hex(off)] for off in expected}
+        targets, shared, _, skipped = resolve_targets(cat, selected, rom)
+        self.assertEqual(skipped, [])
+        self.assertEqual(shared, {})
+        self.assertEqual(targets.keys(), expected.keys())
+        mapping = {ch: text.USER_AREA + i for i, ch in enumerate("组最新主接收")}
+        patched = bytearray(rom)
+        written, skipped = zh_cn.apply_patches(patched, targets, mapping, zh_cn.pointer_table_words(cat))
+        self.assertEqual(skipped, [])
+        self.assertEqual(len(written), 3)
+        for row in written:
+            off = int(row["offset"], 16)
+            pc, jp, zh = expected[off]
+            self.assertEqual(row["rx_pc"], hex(pc))
+            self.assertEqual(row["pointer_owners"], 0)
+            self.assertEqual(row["jp"], jp)
+            self.assertEqual(text.decode_text(catalog.read_cstr(patched, off) or b"", mapping), zh)
+            end = off + len(jp.encode("cp932")) + 1
+            patched[off:end] = rom[off:end]
+        self.assertEqual(patched, rom)
+
+        # 保留原始地址字节，单独破坏 MOV.L 操作码，不能仅靠命中立即数写入。
+        patched[0x7AC4F ^ 3] = 0
+        group = {"0x533ff": selected["0x533ff"]}
+        missing, _, _, skipped = resolve_targets(cat, group, bytes(patched))
+        self.assertEqual(missing, {})
+        self.assertEqual([row["offset"] for row in skipped], ["0x533ff"])
+        with self.assertRaisesRegex(zh_cn.BuildError, "RX 引用"):
+            zh_cn.apply_patches(patched, targets, mapping)
+
+        # 新增一处引用，分别覆盖同址和共用后缀两种情况。
+        for target in (0x533FF, 0x53401):
+            patched = bytearray(rom)
+            insn = b"\xfb\x22" + (dat.COMPONENT1_BASE + target).to_bytes(4, "little")
+            for i, b in enumerate(insn):
+                patched[(0x190001 + i) ^ 3] = b
+            with self.subTest(target=target), self.assertRaisesRegex(zh_cn.BuildError, "RX 文本引用"):
+                resolve_targets(cat, group, bytes(patched))
 
     def test_nonuniform_relocation_and_lost_structured_reference(self):
         pairs, report = dat.unpack(STOCK.read_bytes())

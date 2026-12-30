@@ -32,6 +32,7 @@ from tools.apps.zh_cn.patcher import (
     load_translations,
     pointer_table_words,
     resolve_targets,
+    rx_mov_points_to,
     split_display_language,
 )
 
@@ -118,6 +119,12 @@ def write_reference_review(out: Path, catalog: dict, report: dict) -> Path:
                         effective(slot, offset), skipped.get(slot, skipped.get(offset, status)),
                         *context,
                     ))
+        for offset, entry in direct.items():
+            if "rx_pc" in entry:
+                writer.writerow((
+                    offset, "", "ui", "RX MOV.L " + entry["rx_pc"], "jp", entry["jp"], entry["size"], 0,
+                    False, entry["zh"], entry["zh"], "原址写入", "", "", "", "", "",
+                ))
         if language := report.get("language_tables"):
             for delta in (4, 12):
                 ptr = hex(int(language["display"], 16) + delta)
@@ -292,6 +299,8 @@ def verify(out: Path) -> dict:
                     "pointer_offset": entry["pointer_offset"],
                     "reason": "重定位指针回读不符",
                 })
+        if "rx_pc" in entry and not rx_mov_points_to(component1, int(entry["rx_pc"], 16), offset):
+            failures.append({"offset": entry["offset"], "reason": "RX 文本引用回读不符"})
         span = entry["size"]
         raw = component1[offset : offset + span]
         encoded = raw.split(b"\0")[0]

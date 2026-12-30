@@ -41,7 +41,7 @@ uv run --locked id52 runtime build/bundles/52J127-bundle.dat build/radio-52j127 
 ./emu.sh --dir build/radio-52j127
 ```
 
-纯汉化包为 `build/translations/52J127/52J127ZH.DAT`。也可用原厂包或纯汉化包创建独立运行目录。模拟器使用上述 ICF 冷启动 7000 ticks 后，按 MENU、右、右、下、下、ENT、ENT，两个汉化包的页面标题均应显示「频差/亚音设置」。[日版词条定位与保留项](evidence/menu-catalog.md#日版-127)列出构建差异。此流程只验证模拟器，未验证日版实机刷写。
+纯汉化包为 `build/translations/52J127/52J127ZH.DAT`。也可用原厂包或纯汉化包创建独立运行目录。模拟器使用上述 ICF 冷启动 7000 ticks 后，按 MENU、右、右、下、下、ENT、ENT，两个汉化包的页面标题均应显示「频差/亚音设置」。[日版词条定位与指令引用](evidence/menu-catalog.md#日版-127)列出构建差异。此流程只验证模拟器，未验证日版实机刷写。
 
 ---
 

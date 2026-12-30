@@ -67,9 +67,32 @@ def _dialog_empty_offset(catalog: dict, component1: bytes) -> int:
     return offset
 
 
+def _rx_mov_index(component1: bytes) -> dict[int, list[int]]:
+    """索引 MOV.L #imm32,Rd 的指令偏移。立即数可跨字，不能用作可重定位的数据指针。"""
+    code = core.word_swap(component1)
+    index: dict[int, list[int]] = {}
+    pc = code.find(b"\xfb")
+    while 0 <= pc <= len(code) - 6:
+        if code[pc + 1] & 0x0F == 2:
+            offset = struct.unpack_from("<I", code, pc + 2)[0] - core.COMPONENT1_BASE
+            if 0 <= offset < len(code):
+                index.setdefault(offset, []).append(pc)
+        pc = code.find(b"\xfb", pc + 1)
+    return index
+
+
+def rx_mov_points_to(component1: bytes | bytearray, pc: int, offset: int) -> bool:
+    """按 RX 取指顺序复核指令和文本地址，pc 为 component1 内偏移。"""
+    if pc < 0 or pc + 6 > len(component1):
+        return False
+    insn = bytes(component1[i ^ 3] for i in range(pc, pc + 6))
+    return (insn[0] == 0xFB and insn[1] & 0x0F == 2
+            and int.from_bytes(insn[2:], "little") == core.COMPONENT1_BASE + offset)
+
+
 def _remap_translations(
     baseline: dict, catalog: dict, component1: bytes, translations: dict[str, str | tuple[str, str]],
-) -> tuple[dict[str, str | tuple[str, str]], list[dict]]:
+) -> tuple[dict[str, str | tuple[str, str]], dict[int, dict], list[dict]]:
     """以完整的日文指针组认定同一条文案。结构化表优先于扫描得到的引用。"""
     refs = catalog["text_references"]
     by_slots = {
@@ -78,6 +101,8 @@ def _remap_translations(
         if ref.get("jp") or ref.get("candidate")
     }
     resolved: dict[str, str | tuple[str, str]] = {}
+    rx_index = None
+    rx_targets: dict[int, dict] = {}
     skipped = []
     for key, value in translations.items():
         if isinstance(value, tuple):
@@ -90,22 +115,39 @@ def _remap_translations(
             slots = source.get("jp") or source["candidate"]
             target = by_slots.get(tuple(slots))
             if target is None:
-                # 表外扫描得到的引用可能只存在于基准版本。仅在原文仍在且引用确实消失时保留。
+                # 欧版恰好对齐的指令立即数，在日版可能跨字。只接受原址、独占的表外文本。
+                offset = int(key, 16)
+                raw = jp.encode("cp932") + b"\0"
                 if (
-                    not source.get("jp") and not source.get("en") and key not in refs
-                    and all(catalog_tool.pointer_at(component1, int(ptr, 16)) is None for ptr in slots)
-                    and catalog_tool.read_cstr(component1, int(key, 16)) == jp.encode("cp932")
+                    source.get("jp") or source.get("en") or len(slots) != 1 or key in refs
+                    or catalog_tool.pointer_at(component1, int(slots[0], 16)) is not None
+                    or not any(e["text_offset"] == key and e["where"] == "ui" for e in entries)
+                    or source["slot_bytes"] != len(raw) or component1[offset - 1:offset + len(raw)] != b"\0" + raw
                 ):
-                    skipped.append({"offset": key, "jp": jp, "zh": zh, "refs": ["ui"], "skip": "日版清单无对应文本指针"})
+                    raise BuildError(f"日版指针组不符：{key} ({jp!r})")
+                if rx_index is None:
+                    rx_index = _rx_mov_index(component1)
+                pcs = rx_index.get(offset, ())
+                if not pcs:
+                    skipped.append({"offset": key, "jp": jp, "zh": zh, "refs": ["ui"], "skip": "未找到 RX 文本引用"})
                     continue
-                raise BuildError(f"日版指针组不符：{key} ({jp!r})")
+                if len(pcs) != 1 or any(pos in rx_index for pos in range(offset + 1, offset + len(raw))):
+                    raise BuildError(f"日版 RX 文本引用不唯一或存在中段引用：{key}")
+                if offset in rx_targets:
+                    raise BuildError(f"日版词表重复目标：{key}")
+                if zh and zh != jp:
+                    rx_targets[offset] = {
+                        "offset": offset, "string_start": offset, "size": len(raw), "zh": zh,
+                        "rx_pc": pcs[0], "refs": [{"where": "ui", "jp": jp, "en": None}],
+                    }
+                continue
             if any(refs[target].get(field) != source.get(field) for field in ("text", "jp", "en", "slot_bytes")):
                 raise BuildError(f"日版引用或原文不符：{key} ({jp!r})")
             key = target
         if key in resolved:
             raise BuildError(f"日版词表重复目标：{key}")
         resolved[key] = value
-    return resolved, skipped
+    return resolved, rx_targets, skipped
 
 
 def resolve_targets(
@@ -115,13 +157,16 @@ def resolve_targets(
     from tools.apps.app_hub import STOCK_52E127_SHA256, STOCK_52J127_SHA256
 
     empty_offset = _dialog_empty_offset(catalog, component1)
+    rx_targets = {}
     skipped = []
     if catalog["source"]["dat_sha256"] == STOCK_52J127_SHA256:
         baseline = json.loads((ROOT / catalog_tool.STOCK_CATALOG).read_text(encoding="utf-8"))
         if baseline["source"]["dat_sha256"] != STOCK_52E127_SHA256:
             raise BuildError("词表基准清单不是 52E127 原厂清单")
-        translations, skipped = _remap_translations(baseline, catalog, component1, translations)
-    return collect_targets(catalog, translations), collect_shared_targets(catalog, translations), empty_offset, skipped
+        translations, rx_targets, skipped = _remap_translations(baseline, catalog, component1, translations)
+    targets = collect_targets(catalog, translations)
+    targets.update(rx_targets)
+    return targets, collect_shared_targets(catalog, translations), empty_offset, skipped
 
 
 def collect_targets(
@@ -475,11 +520,12 @@ def apply_patches(
         buffer, missing = firmware_text.encode_zh(zh, mapping)
         need = len(buffer) + 1
         span = record["size"]
+        rx_pc = record.get("rx_pc")
         owners = [
             word
             for pos in range(record["string_start"], offset + span)
             for word in pointers.get(pos, ())
-            if text_pointer_words is None or word in text_pointer_words
+            if rx_pc is not None or text_pointer_words is None or word in text_pointer_words
         ]
         entry = {
             "offset": f"0x{offset:x}",
@@ -510,7 +556,11 @@ def apply_patches(
             entry["skip"] = f"存在指向文本中段的字符边界指针（{len(stray)} 处）"
             skipped.append(entry)
             continue
-        if not pointers.get(record["string_start"]) and not pointers.get(offset):
+        if rx_pc is not None:
+            if not rx_mov_points_to(component1, rx_pc, offset) or catalog_tool.read_cstr(component1, offset) != entry["jp"].encode("cp932"):
+                raise BuildError(f"日版 RX 引用或原文已变化：{offset:#x}")
+            entry["rx_pc"] = hex(rx_pc)
+        elif not pointers.get(record["string_start"]) and not pointers.get(offset):
             entry["skip"] = "没有任何指针指向该字符串"
             skipped.append(entry)
             continue
