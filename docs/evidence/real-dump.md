@@ -4,9 +4,9 @@
 
 ## 1. 转储工具与证据口径
 
-`SD_DUMP.APP`（v1.3.2）按固定安全顺序输出 10 项诊断与非易失目标（38,605,056 B）：`DIAG.BIN`（192 B）、`OPT_MEM.BIN`、`FCU_FW.BIN`（4 KiB）、`DATAFLSH.BIN`、`EEPROM.BIN`、`CODE_LO.BIN`、`CODE_HI.BIN`、`NOR_P0.BIN`、`NOR_P1.BIN`、`SPI_NOR.BIN`；可选附加 3 份运行期 RAM 采样（`RX_RAM.BIN` 512 KiB、`ECCRAM.BIN` 32 KiB、`EXT_SRAM.BIN` 2 MiB，非同一时刻原子快照）。
+`SD_DUMP.APP` v1.4.0 支持按目标选择。默认 NVM 预设按固定顺序输出 10 项诊断与非易失目标（38,605,056 B）：`DIAG.BIN`（192 B）、`OPT_MEM.BIN`、`FCU_FW.BIN`（4 KiB）、`DATAFLSH.BIN`、`EEPROM.BIN`、`CODE_LO.BIN`、`CODE_HI.BIN`、`NOR_P0.BIN`、`NOR_P1.BIN`、`SPI_NOR.BIN`；可选附加 3 份运行期 RAM 采样（`RX_RAM.BIN` 512 KiB、`ECCRAM.BIN` 32 KiB、`EXT_SRAM.BIN` 2 MiB，非同一时刻原子快照）。
 
-- **`DIAG.BIN`**：含 `ID52DIAG` 标识、应用版本（`0x00010302`）、`SPCC`、两页 NOR Autoselect ID、SPI JEDEC ID、Data Flash Blank Check 结果（`DF_RC`、`NONBLANK`、`BLK`、`FSTATR`/`FASTAT`/`FENTRYR`/`FPCKAR`）与 128 B 块位图。
+- **`DIAG.BIN`**：含 `ID52DIAG` 标识、采集程序版本（本文样本为 `0x00010302`）、`SPCC`、两页 NOR Autoselect ID、SPI JEDEC ID、Data Flash Blank Check 结果（`DF_RC`、`NONBLANK`、`BLK`、`FSTATR`/`FASTAT`/`FENTRYR`/`FPCKAR`）与 128 B 块位图。
 - **`SPI_NOR.ERR`**：运行期 DSP 占用共享 SPI 总线超时时，程序自动删除不完整的 `SPI_NOR.BIN` 并写出可读诊断原因、`RC`、`OFF`、`JEDEC` 与状态码。
 
 构建与运行命令：
@@ -15,7 +15,7 @@
 uv run --locked python -m tools.apps.storage_dump
 ```
 
-将 `build/sd_apps/SD_DUMP.APP` 放入测试卡 `ID-52/Apps/`，经 `SET → Others → Information → App Hub → SD App Loader` 启动；输出位于 `C:\ID-52\Dump\`。诊断含敏感设备信息，分享前须检查并脱敏。
+将 `build/sd_apps/SD_DUMP.APP` 放入测试卡 `ID-52/Apps/`，经 `SET → Others → Information → App Hub → SD App Loader` 启动。上下键选择目标，右键切换勾选，左键轮换 NVM、ALL 和 NONE，ENT 启动所选任务。输出位于 `C:\ID-52\Dump\`。诊断含敏感设备信息，分享前须检查并脱敏。
 
 ### 证据等级
 

@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 770" width="1200" height="770" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif">
 <rect width="100%" height="100%" fill="#ffffff"/>
 <rect x="16" y="14" width="1168" height="742" rx="10" fill="#fafbfc" stroke="#e2e8f0" stroke-width="1"/>
-<text x="50" y="46" font-size="18" font-weight="700" fill="#0f172a">ID-52E (v1.22–v1.27) 全设备 RAM 资源规划条带状分布图</text>
-<text x="50" y="66" font-size="11.5" fill="#475569">按实际字节地址严格等比例绘制 · 原厂留足安全增长缓冲 + 大边界对齐 · 统一可扩展 Zone 2 状态池紧贴弹性 sbrk 堆</text>
+<text x="50" y="46" font-size="18" font-weight="700" fill="#0f172a">ID-52E (v1.22–v1.27) App Hub 与原厂 RAM 分布</text>
+<text x="50" y="66" font-size="11.5" fill="#475569">按运行地址等比例绘制 · 前台工作区与 SD 应用区位置固定，常驻状态由 App Hub 在 Zone 2 内分配</text>
 <text x="50" y="98" font-size="13" font-weight="700" fill="#1e293b">1. IC1 片内主 SRAM 全景（512 KiB，0x000000–0x080000）</text>
 <rect x="50" y="122" width="1100" height="48" rx="4" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1"/>
 <rect x="50.00" y="122" width="818.02" height="48" fill="#e2e8f0" stroke="#94a3b8" stroke-width="0.6"/>
@@ -27,7 +27,7 @@
 <text x="870.70" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#a16207">原厂缓冲 19.25K</text>
 <polyline points="1055.74,122 1055.74,115 1055.74,115" fill="none" stroke="#6d28d9" stroke-width="0.9" opacity="0.82"/>
 <circle cx="1055.74" cy="122" r="2" fill="#6d28d9"/>
-<text x="1055.74" y="110" text-anchor="middle" font-size="10" font-weight="600" fill="#6d28d9">Z1+Z2 8K</text>
+<text x="1055.74" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#6d28d9">Z1+Z2 8K</text>
 <polyline points="1137.92,122 1137.92,115 1150.00,115" fill="none" stroke="#c2410c" stroke-width="0.9" opacity="0.82"/>
 <circle cx="1137.92" cy="122" r="2" fill="#c2410c"/>
 <text x="1150.00" y="110" text-anchor="end" font-size="10" font-weight="600" fill="#c2410c">BL/DMA 11.25K</text>
@@ -67,7 +67,7 @@
 <text x="795.13" y="284.00" text-anchor="middle" font-size="9.5" font-weight="600" fill="#0f172a">Zone 2</text>
 <text x="795.13" y="298.00" text-anchor="middle" font-size="8.8" fill="#0f172a" opacity="0.92">7.75 KiB</text>
 <rect x="826.47" y="258" width="232.54" height="56" fill="#22c55e" stroke="#15803d" stroke-width="0.6"/>
-<text x="942.74" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">原厂 sbrk 弹性堆（实测已用 0 B）</text>
+<text x="942.74" y="284.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">合包后的 sbrk 堆</text>
 <text x="942.74" y="298.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">28.75 KiB (0x076000–0x07D2FF)</text>
 <rect x="1059.01" y="258" width="26.29" height="56" fill="#fb923c" stroke="#c2410c" stroke-width="0.6"/>
 <rect x="1085.29" y="258" width="64.71" height="56" fill="#fdba74" stroke="#ea580c" stroke-width="0.6"/>
@@ -86,7 +86,8 @@
 <line x1="50.00" y1="320" x2="50.00" y2="325" stroke="#64748b" stroke-width="1"/>
 <text x="50.00" y="337" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x05E000</text>
 <line x1="88.42" y1="320" x2="88.42" y2="325" stroke="#64748b" stroke-width="1"/>
-<text x="88.42" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x05F300</text>
+<path d="M88.42 325 L108 331" stroke="#64748b" stroke-width="0.8"/>
+<text x="110.42" y="337" text-anchor="start" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x05F300</text>
 <line x1="244.12" y1="320" x2="244.12" y2="325" stroke="#64748b" stroke-width="1"/>
 <text x="244.12" y="337" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10" fill="#475569">0x064000</text>
 <line x1="502.94" y1="320" x2="502.94" y2="325" stroke="#64748b" stroke-width="1"/>
@@ -108,7 +109,7 @@
 <text x="495.87" y="413.00" text-anchor="middle" font-size="9.8" font-weight="600" fill="#0f172a">原厂缓冲</text>
 <text x="495.87" y="427.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">6.06 KiB</text>
 <rect x="600.00" y="392" width="550.00" height="46" fill="#86efac" stroke="#16a34a" stroke-width="0.6"/>
-<text x="875.00" y="413.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">候选高速 ECC 扩展区（带硬件 ECC，未引用）</text>
+<text x="875.00" y="413.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">NES 前台工作区（CHR、分发表、绘制缓存）</text>
 <text x="875.00" y="427.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">16.00 KiB (0x00FFC000–0x00FFFFFF)</text>
 <line x1="50" y1="444" x2="1150" y2="444" stroke="#94a3b8" stroke-width="1"/>
 <line x1="50.00" y1="444" x2="50.00" y2="449" stroke="#64748b" stroke-width="1"/>
@@ -134,9 +135,10 @@
 <text x="908.74" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">全屏 FB ×2</text>
 <text x="908.74" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">350 KiB</text>
 <rect x="1002.73" y="524" width="9.77" height="48" fill="#fef08a" stroke="#ca8a04" stroke-width="0.6"/>
-<rect x="1012.50" y="524" width="116.02" height="48" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
-<text x="1070.51" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">候选大缓冲</text>
-<text x="1070.51" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">216 KiB</text>
+<rect x="1012.50" y="524" width="85.94" height="48" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.6"/>
+<text x="1055.47" y="546.00" text-anchor="middle" font-size="10.2" font-weight="600" fill="#0f172a">NES 缓存</text>
+<text x="1055.47" y="560.00" text-anchor="middle" font-size="9.0" fill="#0f172a" opacity="0.92">160 KiB</text>
+<rect x="1098.44" y="524" width="30.08" height="48" fill="#f1f5f9" stroke="#94a3b8" stroke-width="0.6"/>
 <rect x="1128.52" y="524" width="1.31" height="48" fill="#f1f5f9" stroke="#94a3b8" stroke-width="0.6"/>
 <rect x="1129.82" y="524" width="20.18" height="48" fill="#fca5a5" stroke="#dc2626" stroke-width="0.6"/>
 <polyline points="1007.63,524 1007.63,517 983.63,517" fill="none" stroke="#a16207" stroke-width="0.9" opacity="0.82"/>
@@ -178,17 +180,17 @@
 <rect x="794" y="648" width="14" height="12" rx="2" fill="#c4b5fd" stroke="#7c3aed" stroke-width="0.8"/>
 <text x="815" y="658" font-size="11" fill="#334155">Zone 2 统一常驻状态池（7.75 KiB @ 0x074100）</text>
 <rect x="50" y="670" width="14" height="12" rx="2" fill="#22c55e" stroke="#15803d" stroke-width="0.8"/>
-<text x="71" y="680" font-size="11" fill="#334155">原厂 sbrk 弹性堆（28.75 KiB @ 0x076000）</text>
+<text x="71" y="680" font-size="11" fill="#334155">合包后的 sbrk 堆（28.75 KiB @ 0x076000）</text>
 <rect x="422" y="670" width="14" height="12" rx="2" fill="#86efac" stroke="#16a34a" stroke-width="0.8"/>
-<text x="443" y="680" font-size="11" fill="#334155">ECCRAM 候选高速扩展区（16 KiB @ 0x00FFC000）</text>
+<text x="443" y="680" font-size="11" fill="#334155">NES 片内 ECCRAM（16 KiB @ 0x00FFC000）</text>
 <rect x="794" y="670" width="14" height="12" rx="2" fill="#bbf7d0" stroke="#16a34a" stroke-width="0.8"/>
-<text x="815" y="680" font-size="11" fill="#334155">EXT_SRAM 候选低速大缓冲（216 KiB @ 0x071C0000）</text>
+<text x="815" y="680" font-size="11" fill="#334155">NES 外部 SRAM 缓存（160 KiB @ 0x071C0000）</text>
 <rect x="50" y="692" width="14" height="12" rx="2" fill="#fcd34d" stroke="#b45309" stroke-width="0.8"/>
 <text x="71" y="702" font-size="11" fill="#334155">EXT_SRAM 离屏 RGB565 FB ×2（300 KiB）</text>
 <rect x="422" y="692" width="14" height="12" rx="2" fill="#fdba74" stroke="#ea580c" stroke-width="0.8"/>
 <text x="443" y="702" font-size="11" fill="#334155">全屏 RGB565 FB ×2 (350 KiB) / DMAC1 (8 KiB)</text>
 <rect x="794" y="692" width="14" height="12" rx="2" fill="#fca5a5" stroke="#dc2626" stroke-width="0.8"/>
 <text x="815" y="702" font-size="11" fill="#334155">固件升级解包/校验暂存尾区（37.6 KiB）</text>
-<text x="50" y="728" font-size="10.2" fill="#64748b">注：已取消独立 512 B 固定预留区死边界；屏保 (16 B)、频谱 (496 B)、sd_loader (128 B)、2048 (36 B) 及未来模块统一从 Zone 2 (0x074100) 向高地址分配，当前共仅用 676 B。</text>
-<text x="50" y="746" font-size="10.2" fill="#64748b">若未来常驻状态超 7.75 KiB，只需继续后移右侧 sbrk 弹性堆起点（0x076000+），无需搬动 Zone 1 / Zone 3 / Arena。</text>
+<text x="50" y="728" font-size="10.2" fill="#64748b">Zone 2 从 0x074100 按安装顺序分配。屏保 (16 B)、频谱 (496 B)、sd_loader (128 B)、2048 (36 B) 同时安装时共占 676 B。</text>
+<text x="50" y="746" font-size="10.2" fill="#64748b">NES 运行时使用 ECCRAM 末尾 16 KiB 和外部 SRAM 的 0x071C0000–0x071E7FFF。后者占 216 KiB 扩展区的前 160 KiB。</text>
 </svg>

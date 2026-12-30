@@ -1,7 +1,7 @@
 # ID-52 固件汉化与虚拟机 · 可复现操作手册
 
 示例和地址以 ICOM ID-52E 1.27 的 `52E127.dat` 为准。日版 1.27 见[日版操作](#日版-127)。
-本手册只保留工具用法与数据结构细节，用于两件事：把界面文案换成简体中文，以及用虚拟机跑起同一份固件来核对结果。架构概览见 [README](../README.md) 与 [虚拟机硬件架构](architecture.md)。汉化版已验证实机刷写，但不保证在所有设备上正常运作。
+本手册介绍如何生成简体中文固件、检查写入内容并在模拟器中核对界面。系统概览见 [README](../README.md) 和[模拟器架构](architecture.md)。**仅 52E 有实机刷写记录，52J 尚未实机刷写。**
 
 在仓库根目录用 `uv run --locked id52` 运行工具。静态分析使用 `id52 unpack` 生成的组件目录（如 `build/127/`）。需要保存固件升级、EEPROM 或开机图修改时，另建[运行目录](hardware/storage.md)：
 
@@ -20,7 +20,7 @@ uv run --locked id52 runtime 52E127.dat build/radio --icf 52_JPN_250909.icf
 SHA-256 : e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
 ```
 
-该哈希与公开的 ID52Mod 开源项目记录的官方 1.27 固件哈希**完全一致**，说明手上的文件是未改动的官方版本。后续所有偏移都可与之对照。
+该哈希为欧版 1.27 的原厂输入基准。
 
 版本字段（头部 ASCII）实测值：
 
@@ -35,7 +35,7 @@ SHA-256 : e89a917dc934fcb975f1021babf449006901f464fd0816d8a2c564403b67c9ce
 ```sh
 uv run --locked id52 unpack 52J127.dat build/52J127
 uv run --locked id52 build --dat 52J127.dat --verify
-uv run --locked id52 bundle --base 52J127.dat --all
+uv run --locked id52 bundle --base 52J127.dat --with zh_cn,app_info,sd_loader,game_2048
 uv run --locked id52 bundle --inspect build/bundles/52J127-bundle.dat
 uv run --locked id52 runtime build/bundles/52J127-bundle.dat build/radio-52j127 --icf 52_JPN_250909.icf
 ./emu.sh --dir build/radio-52j127
@@ -49,7 +49,8 @@ uv run --locked id52 runtime build/bundles/52J127-bundle.dat build/radio-52j127 
 
 ```
 id-52-firmware/
-├── 52E127.dat              # 官方固件（勿改动）
+├── 52E127.dat              # 欧版原厂固件
+├── 52J127.dat              # 日版原厂固件
 ├── tools/                  # 目录分工见 tools/README.md
 │   ├── id52.py             # CLI 入口
 │   ├── _id52/              # CLI 子命令实现与固件格式库（含 build.py 兼容层）
@@ -76,14 +77,14 @@ id-52-firmware/
 ├── emu/                    # Python RX 固件虚拟机（CLI: id52-emu）
 └── docs/
     ├── manual.md           # 本文件
-    ├── architecture.md  # 虚拟机启动流程与硬件抽象
+    ├── architecture.md     # 虚拟机启动流程与硬件抽象
     ├── hardware/           # 硬件与外设分析结论
     └── evidence/           # 逆向分析与校验审计证据
 ```
 
 ### 输出目录
 
-从仓库根目录执行命令。下表的“底包名”指输入文件去掉最后一个扩展名，例如 `release/52E126.dat` 得到 `52E126`。文件名只用于区分产物，支持的固件仍由具体模块决定。同名底包、同一底包的多种配置和并行实验应显式指定不同路径。工具不会搬迁或清空旧目录。旧的 `build/zh/menu/` 产物可以继续显式使用。旧的 `build/zh/` 单页预览和 `build/p1_render/` 参考帧应使用相同的词表重新生成，避免混用不同译文。
+从仓库根目录执行命令。下表的“底包名”指输入文件去掉最后一个扩展名，例如 `release/52E126.dat` 得到 `52E126`。文件名只用于区分产物，支持的固件仍由具体模块决定。同名底包、同一底包的多种配置和并行实验应显式指定不同路径。构建、预览与参考帧应使用同一份词表。
 
 | 命令或用途 | 默认位置 | 修改方式 |
 |---|---|---|
@@ -235,7 +236,7 @@ Entry point address: 0xffffe281
 LOAD  0x001000 0xffe00000 0xffe00000 0x200000 0x200000 RWE
 ```
 
-### 4.2 `--rx-mode`：为什么默认是「翻转」形态
+### 4.2 `--rx-mode`：RX 指令的字节序
 
 主控镜像的原始字节是**大端数据、指令按字交换存放**。分析环境的 RX 模块在 12.0 版里「大端取指变换」初始化失效（解出 `?? E2h`），因此默认把镜像按 4 字节整体翻转、以**小端** ELF 输出，载入后即可得到正确指令：
 
@@ -337,9 +338,9 @@ bin-only 路径与 elf 路径产出完全相同 ✅
 
 ## 5. 封装验证的边界
 
-装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。若修改包保留 Bank 1 的 `3.31` 标记，同版本设备会跳过新字形（早期静态模拟见[Bank 1 更新模拟](archive/bank1-update-check.md)）。
+装包器检查存储段 MD5 和解包结果。设备另按版本判断哪些分区需要更新。Bank 1 内容变化时，构建器按资源内容计算版本，同步写入 DAT 头、主控和资源标记。版本相同的设备会跳过该区，见 [Bank 1 启动校验](app-dev-guide.md#bank-1-启动校验)。
 
-## 6. 字库结构（汉化的地基）
+## 6. 字库结构
 
 ### 6.1 字库目录
 
@@ -379,13 +380,13 @@ struct >BBBB HHHH III
 
 约束：`pad_top + height + pad_bottom == line_height`，可用来校验描述符是否合法（本脚本用它做过全量合理性检查）。
 
-### 6.3 实测：汉字本来就能显示
+### 6.3 原厂汉字显示
 
 `uv run --locked id52 dat glyphs build/127 --font 3 --text "日中设電" --ascii`
 
 `日` `中` `電` 在 Font 3 中均能正确渲染为 16×16 点阵。缺失的简体字需另行映射。
 
-### 6.4 但简体字覆盖只有约一半
+### 6.4 原厂简体字覆盖率
 
 实测（`coverage` 子命令，对 GB2312 全部 6763 汉字逐个试编码 + 试取字形）：
 
@@ -423,7 +424,7 @@ GB2312 汉字 6763 个
 
 汉化和虚拟机都不依赖这一节：本工程自带的 RX 虚拟机已经能跑固件并输出帧缓冲。只有在需要**独立核对某个地址、某个常量、某条调用**时，才用这套可选环境交叉验证一遍。它需要额外的图形界面或命令行工具，配置步骤记在这里以免下次重踩。
 
-### 8.1 装好 RX 处理器扩展（关键坑）
+### 8.1 装好 RX 处理器扩展
 
 本机 Ghidra 12.0 自带的 `rx-proc-ghidra-0.1.0` **只有** `rx62t:LE:32:default`（小端），**没有** ID-52 需要的大端语言。直接指定 `RX:BE:32:RXv2` 会报：
 
@@ -443,7 +444,7 @@ cp -R rx-proc-ghidra ~/Library/ghidra/ghidra_12.0_PUBLIC/Extensions/
 
 下载解压放在 `build/toolchain/rxext`，不要用 `/tmp`（会被系统定期清理，下次命令失效）。装到**用户级**目录，不动 `Tools/ghidra_12.0_PUBLIC` 本体，便于回退。
 
-### 8.2 直接打开 ELF（已实测，零配置）
+### 8.2 直接打开 ELF
 
 `unpack` 产出的 `component1.elf` 已带载入地址、入口点，并且是翻转形态的小端 ELF —— 分析环境会自动识别语言并**正确解码指令**，不需要手填 base、也不需要指定 `-processor`：
 
@@ -507,13 +508,13 @@ JAVA_HOME=... analyzeHeadless build/ghidra_proj id52-c2 -import build/127/compon
 uv run --locked id52 dat strings build/127/component1.bin --filter "display" --limit 10
 ```
 
-### 8.5 用 PCode 解释器执行固件代码（不靠重画猜渲染）
+### 8.5 用 PCode 解释器执行固件代码
 
 静态分析只能告诉你「它大概怎么算」。要拿**它实际算出来的像素**，用分析环境自带的 PCode 解释器把函数真跑一遍。这是离线验证渲染的硬证据之一，本工程的 Python 虚拟机走的是同一条思路。
 
 **为什么不用整机模拟**：QEMU 主线 `rx-softmmu` 只有 RXv1，RXv2/RXv3 支持未上游；Renesas 官方 RX Simulator 在 Linux/macOS 基本不可用。函数级模拟绕开了这两个问题。
 
-#### 关键坑：4 字节翻转会把 16 位表项两两换位
+#### 4 字节翻转与 16 位表项次序
 
 `component1.elf` 是按 4 字节整体翻转的镜像，指令因此可被 `RX:LE` 正确解码，但**数据表会错**：
 
@@ -522,7 +523,7 @@ uv run --locked id52 dat strings build/127/component1.bin --filter "display" --l
 翻转: 0421 8210   ← 两个 16 位项换了位置
 ```
 
-LE 指令读 `0421` 得到 `0x2104`（值对），但**读到的是 ramp[2]，不是 ramp[1]**。后果是颜色整体偏移一格，且 `nibble=0` 会落到表外读到垃圾（本次实测读到 `0xf81f`）。
+LE 指令读 `0421` 得到 `0x2104`（值对），但**读到的是 ramp[2]，不是 ramp[1]**。后果是颜色整体偏移一格，且 `nibble=0` 会落到表外读到垃圾（样本读值为 `0xf81f`）。
 
 修法：模拟前把数据表按 4 字节块 `[a b c d] → [c d a b]` 还原，结果是「字序正确 + 每字字节交换」，LE 读即得原值。
 
@@ -545,7 +546,7 @@ analyzeHeadless \
 uv run --locked id52 frame-png build/scratch/fb.bin build/scratch/line_fw.png
 ```
 
-`PcodeRunLine.java` 的调用约定（本轮实测）：
+`PcodeRunLine.java` 的调用约定：
 
 | 项 | 值 |
 |---|---|
@@ -558,7 +559,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/scratch/line_fw.png
 | 全局 | `0xffa7c3` = theme 索引 |
 | 帧缓冲 | `0xb8dc`，行步进 `0x280`，RGB565，320×280 |
 
-#### 本轮验证结果
+#### 字形渲染验证
 
 | 检查 | 结果 |
 |---|---|
@@ -566,13 +567,13 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/scratch/line_fw.png
 | 整行 7 字形 1,648 像素 | mismatch 0 |
 | 掩码 | `only_model=0, only_firmware=0` |
 
-同时推翻了两条旧结论：着色是**查表整体替换**（不是混合）、`0xfff090bc` 是 **ramp 选择器**（不是 240 px 预算函数）。
+着色通过查表替换像素值，`0xfff090bc` 负责选择 ramp。
 
 ---
 
 ## 9. 离线汉化与验证
 
-构建和启动步骤见 [README](../README.md#固件汉化)。维护译文时请参阅[词表与字形注入](evidence/menu-catalog.md#3-词表)。
+构建和启动步骤见 [README](../README.md#app-hub-扩展与固件汉化)。维护译文时请参阅[词表与字形注入](evidence/menu-catalog.md#3-词表)。
 
 ### 构建产物
 
@@ -588,7 +589,7 @@ uv run --locked id52 frame-png build/scratch/fb.bin build/scratch/line_fw.png
 | `component1.patched.bin` | 写入中文文案后的主控 ROM 补丁镜像 |
 | `menu_tiles.png` | 九宫格位图核对图，含两种主题和选中状态 |
 | `bitmaps/index.html` | 全部位图左右对照，可搜索、放大和筛选改动 |
-| `bitmaps/changes.png` | 本次变更的全部位图，左原厂、右汉化 |
+| `bitmaps/changes.png` | 与原厂有差异的位图，左原厂、右汉化 |
 | `bitmaps/{before,after}/` | 两套同版式总览及 `images/000.png` 至 `images/841.png` 原尺寸单图 |
 | `bitmap_labels.png` | 写入目标和 FM 收音机位图，左原图、右构建结果 |
 | `component4.patched.bin` | 写入字形与位图后的外部资源镜像 |

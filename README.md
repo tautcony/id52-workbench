@@ -64,7 +64,7 @@ uv run --locked id52 runtime firmware.dat build/radio --icf settings.icf
 
 | 模块 slug | 入口 | 核心逻辑 |
 | :--- | :--- | :--- |
-| **`zh_cn`** | 系统层 Hook（仅 v1.27） | 简体中文界面与字库替换，涵盖九宫格主菜单、设置项和弹窗；汉化后「显示语言」仅提供英语和中文 |
+| **`zh_cn`** | 52E / 52J 1.27 | 简体中文界面与字库替换，涵盖九宫格主菜单、设置项和弹窗；汉化后「显示语言」仅提供英语和中文 |
 | **`app_info`** | `SET → Others → Information → App Hub` | 必装状态页：查看 4 个统一池（`Code` / `Data` / `NOR` / `State RAM`）已用/剩余及各模块 `Flash` / `NOR` / `RAM` 归属 |
 | **`sd_loader`** | 主菜单第 2 页 `SD Apps` / `App Hub` | microSD 动态应用加载器（ABI v1 宿主，详见下表） |
 | **`game_2048`** | 主菜单第 2 页 `2048` | 双主题 2048 小游戏：跟随 `0xFFA7C3` 实时主题切换亮/暗图集 |
@@ -73,15 +73,18 @@ uv run --locked id52 runtime firmware.dat build/radio --icf settings.icf
 
 ### `sd_loader` 与 microSD 动态应用（`.APP` / ABI v1）
 
-`sd_loader` 扫描 `C:\ID-52\Apps\*.APP`（最多 32 个），校验 80 B 头部（`ID52SD1\0`、`abi_major=1`、`min_api_size`、`required_caps`、Arena 边界、IEEE CRC32），将预 word-swap 代码加载到 `0x6C000..0x73FFF` 的 32 KiB SRAM Arena 并清零 `.bss`，通过 136 B / 34 项 `HostApiTable` 向应用暴露 6 组能力（`CORE_UI`、`TICK`、`FS_READ`、`FS_WRITE`、`EEPROM`、`SPI_FLASH`），托管文件（最多 4）/ 目录（最多 2）句柄，并支持 `[MENU]+[VFO]` 紧急退出与统一资源回收。
+`sd_loader` 从 microSD 卡根目录的 `ID-52/Apps/` 加载应用。固件只需包含加载器，应用文件可独立更新。加载器 v1.1.0 提供 7 组能力，兼容性由应用声明的 ABI 主版本、接口表长度和能力位决定。仅运行来源可信的原生应用。
 
-以下 `.APP` 程序通过 `id52 sd-app` 构建到 `build/sd_apps/`（零 Flash/NOR 占用）：
+| 文件 | 所需能力 | 用途 |
+|---|---|---|
+| [HELLO.APP](tools/apps/sd_loader/demo_app.py) | UI | 计数器和按键示例 |
+| [SD_FILES.APP](tools/apps/sd_files/) | UI、文件读写、扩展文件接口 | 目录浏览、文件查看与管理 |
+| [SD_DUMP.APP](tools/apps/storage_dump/) | UI、Tick、文件读写、EEPROM、SPI Flash | [存储转储与诊断](docs/evidence/real-dump.md)，支持按目标选择 |
+| [NES.APP](docs/evidence/nes.md) | UI、Tick、文件读取 | 运行同目录下的 NROM 卡带 `GAME.NES` |
 
-| 文件名 | 版本 / 源码 | 所需能力 (`required_caps`) | 核心逻辑与交互 |
-| :--- | :--- | :--- | :--- |
-| **`HELLO.APP`** | v1.0.0<br>`tools/apps/sd_loader/demo_app.py` | `CAP_CORE_UI` | ABI v1 参考模板：验证 Arena 执行、`.bss` 清零、条带/文本绘制回调与 `on_exit` 退出原因记录；`[UP/DN]` 计步、`[ENT]` 归零、`[L/R]` 切色、`[VFO]` 退出 |
-| **`SD_FILES.APP`** | v2.0.0<br>`tools/apps/sd_files/` | `CAP_CORE_UI \| CAP_FS_READ \| CAP_FS_WRITE` | SD 卡文件管理器：目录浏览（最多 128 项、16 层返回栈，目录排前）、HEX/TEXT 双模式文件查看（`[MENU]` 切换、`[UP/DN]` 翻页、`[L/R]` 跳转）与带二次确认的文件/空目录删除 |
-| **`SD_DUMP.APP`** | v1.3.2<br>`tools/apps/storage_dump/` | 全部 6 项（`CORE_UI` / `TICK` / `FS_READ` / `FS_WRITE` / `EEPROM` / `SPI_FLASH`） | 全存储空间转储至 `C:\ID-52\Dump\`：默认 **NVM 模式** 10 个文件（`DIAG.BIN`、`OPT_MEM.BIN`、`FCU_FW.BIN`、`DATAFLSH.BIN`、`EEPROM.BIN`、`CODE_LO/HI.BIN`、`NOR_P0/P1.BIN`、`SPI_NOR.BIN`），`[UP/DN]` 可切 **NVM+RAM 模式** 13 个文件（追加 `RX_RAM.BIN`、`ECCRAM.BIN`、`EXT_SRAM.BIN`）；显示 SPCC 与可显隐 OSIS ID（`[MENU]`），遇 SPI 超时或 Data Flash 异常非致命跳过并写 `.ERR` 日志 |
+`uv run --locked id52 sd-app --list --plain` 列出可构建的应用。应用默认输出到 `build/sd_apps/`。
+
+### 简体中文界面对照
 
 | 原厂日文 | 简体中文（`zh_cn`） |
 |:---:|:---:|
@@ -90,16 +93,16 @@ uv run --locked id52 runtime firmware.dat build/radio --icf settings.icf
 | ![日文时间设置](docs/images/time-ja.png) | ![中文时间设置](docs/images/time-zh.png) |
 
 > [!WARNING]
-> 汉化与 App Hub 扩展包已验证实机刷写，但并不保证能在所有设备上正常运作。
+> 仅 52E 有实机刷写记录。52J 已通过离线回读和模拟器验证，尚未实机刷写。请按机型选择对应的底包和固件。
 
 ### 构建与运行
 
-将 `firmware.dat` 和 `settings.icf` 替换为原厂固件和配置文件的实际路径。可通过 `id52 bundle` 按需组合扩展模块：
+将 `firmware.dat` 和 `settings.icf` 替换为原厂固件和配置文件的实际路径。以下四模块示例适用于原厂 `52E127.dat` 和 `52J127.dat`。
 
 ```sh
-# 打包 App Hub 扩展包（可按需传入 --with zh_cn 等模块）
-uv run --locked id52 bundle --with zh_cn --out build/bundle/ID52-BUN.dat
-uv run --locked id52 runtime build/bundle/ID52-BUN.dat build/radio-hub --icf settings.icf
+uv run --locked id52 bundle --base firmware.dat --with zh_cn,app_info,sd_loader,game_2048
+uv run --locked id52 bundle --inspect build/bundles/firmware-bundle.dat
+uv run --locked id52 runtime build/bundles/firmware-bundle.dat build/radio-hub --icf settings.icf
 ./emu.sh --dir build/radio-hub
 ```
 
@@ -113,4 +116,4 @@ uv run --locked id52 runtime build/translations/firmware/firmwareZH.DAT build/ra
 
 再次启动时只需运行最后一条 `./emu.sh` 命令。打开[控制台](http://127.0.0.1:8520)，点击「连续运行」。独立运行目录会分别保存各自的设置。
 
-[App Hub 与扩展开发](docs/app-dev-guide.md) · [SD 卡 `.APP` 开发](docs/sd-app-dev-guide.md) · [ROM/RAM 分区规划](docs/hardware/storage.md) · [译文与字形维护](docs/evidence/menu-catalog.md#3-词表)
+[App Hub 与扩展开发](docs/app-dev-guide.md) · [SD 卡 `.APP` 开发](docs/sd-app-dev-guide.md) · [ROM/RAM 分区](docs/hardware/storage.md) · [译文与字形维护](docs/evidence/menu-catalog.md#3-词表)

@@ -1,12 +1,14 @@
-# ID-52E microSD 动态应用（`.APP` / 冻结 ABI v1）开发与打包指导手册
+# ID-52 microSD 应用开发与打包
 
-本文档面向 **ID-52E `sd_loader`（冻结 ABI v1）**，说明如何开发、打包、验证并部署运行在片内 SRAM 中的 microSD 动态应用（`.APP`）。只要固件刷入一次 `sd_loader`，后续新增或迭代 `.APP` **无需再次刷机、不占用 Flash/NOR 空间**；加载前由 Loader 自动执行魔数、头部长度、主版本、能力掩码、尺寸、资源布局与 IEEE CRC32 校验，坏包或旧开发版包（`ID52APP\0`）会被安全拦截且不会执行任何应用回调。
+`sd_loader` v1.1.0 使用 ABI 主版本 1。`.APP` 包含 80 字节文件头、可执行载荷和可选资源。宿主提供 160 字节接口表，应用按使用的能力声明最低表长。在宿主满足要求的设备上，更新应用只需替换卡上的文件。
+
+[ABI 定义](../tools/apps/sd_loader/abi_spec.py)给出字段和调用约定，[加载器验证](sd-loader-freeze.md)列出测试条件与硬件边界。应用以原生 RX 代码运行，CRC32 只能检查数据完整性。
 
 ## 1. 架构概览与内存布局
 
 ### 1.1 运行期内存分区（Zone 3 缓冲 + 独立 32 KiB App Arena）
 
-App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（给原厂 `sbrk` 保留 `0x00076000..0x0007D2FF` = 28.75 KiB），把 **`0x0006C000..0x00073FFF`（32 KiB，32 KiB 对齐）** 划为 `sd_loader` / `.APP` 独占的 **App Execution Arena**，与 Zone 3（`0x00064000..0x0006BFFF`）物理隔离：
+App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（给原厂 `sbrk` 保留 `0x00076000..0x0007D2FF` = 28.75 KiB），把 **`0x0006C000..0x00073FFF`（32 KiB，16 KiB 对齐）** 划为 `sd_loader` / `.APP` 独占的 **App Execution Arena**，与 Zone 3（`0x00064000..0x0006BFFF`）物理隔离：
 
 | 地址区间 | 大小 | 用途 | 访问约束 |
 | :--- | :--- | :--- | :--- |
@@ -57,8 +59,8 @@ App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（�
 | `0x08` | `u16` | `abi_major` | 固定 `1`（`APP_ABI_MAJOR`） |
 | `0x0A` | `u16` | `header_size` | 固定 `80`（`APP_HEADER_SIZE`） |
 | `0x0C` | `u16` | `flags` | 必须置位 `bit0 = 1`（`APP_FLAG_PRESWAPPED`），未知位必须为 `0` |
-| `0x0E` | `u16` | `min_api_size` | 应用所需的最小 `HostApiTable` 字节数（4 字节对齐，范围 `0x24..0x88`） |
-| `0x10` | `u32` | `required_caps` | 所需宿主能力位掩码（`CAP_CORE_UI..CAP_SPI_FLASH`），必须是 `HOST_CAPS_V1` 子集 |
+| `0x0E` | `u16` | `min_api_size` | 应用所需的最小 `HostApiTable` 字节数（4 字节对齐，范围 `0x18..0xA0`） |
+| `0x10` | `u32` | `required_caps` | 所需宿主能力位掩码（`CAP_CORE_UI..CAP_FS_EXT`），必须是 `HOST_CAPS_V1` 子集 |
 | `0x14` | `u32` | `code_size` | Payload 总长度（含 4 字节对齐的 `rx_code` 与 `rodata`），须 `> 0` 且为 4 的倍数 |
 | `0x18` | `u32` | `bss_size` | 紧随 Payload 之后的 `.bss` 字节数，加载时由 Loader 自动清零；须 `code_size + bss_size <= 0x8000` |
 | `0x1C` | `u32` | `off_on_enter` | `on_enter` 相对 `APP_LOAD_BASE` 的字节偏移（须 `< code_size`） |
@@ -107,18 +109,18 @@ App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（�
 - `R2 (row1)`：`bit0` = `DOWN`，`bit1` = `ENT`，`bit2` = `UP`
 - `R3 (row2)`：`bit0` = `M_CALL`，`bit1` = `RIGHT`，`bit2` = `V_MHZ (VFO)`
 
-### 3.2 `HostApiTable` v1 结构体偏移表（136 B / 34 槽）
+### 3.2 `HostApiTable` v1 结构体偏移表（160 B / 40 槽）
 
-`sd_loader` 将 136 字节（34 个 Big-Endian `u32`）的 `HostApiTable` 置于 ROM Data Pool，通过 `R1` 传给 `on_enter`、`on_render` 与 `on_exit`。所有文件系统接口均为 **Loader 托管同步封装**（内部完成 submit + wait、登记/注销句柄与 `S_INFLIGHT` 计数，不再向应用暴露底层 `*_submit`/`fs_wait`）：
+`sd_loader` 将 160 字节（40 个 Big-Endian `u32`）的 `HostApiTable` 置于 ROM Data Pool，通过 `R1` 传给 `on_enter`、`on_render` 与 `on_exit`。所有文件系统接口均为 **Loader 托管同步封装**（内部完成 submit + wait、登记/注销句柄与 `S_INFLIGHT` 计数）：
 
 | 偏移 | 常量名（`abi_spec.py` / `format.py`） | 内容 / 函数签名 |
 | :--- | :--- | :--- |
 | `0x00` | `API_ABI_MAJOR` | `u32` 主版本号（`1`） |
-| `0x04` | `API_SIZE` | `u32` 表总字节数（`0x88` = 136 B） |
-| `0x08` | `API_CAPS` | `u32` 宿主能力位掩码（`HOST_CAPS_V1 = 0x3F`） |
+| `0x04` | `API_SIZE` | `u32` 表总字节数（`0xA0` = 160 B） |
+| `0x08` | `API_CAPS` | `u32` 宿主能力位掩码（`HOST_CAPS_V1 = 0x7F`） |
 | `0x0C` | `API_LOADER_VERSION` | `u32` 加载器版本（仅诊断展示，不作兼容性判断） |
 | `0x10` | `API_LOAD_BASE` | `u32` 加载基址（`0x0006C000`） |
-| `0x14` | `API_ARENA_SIZE` | `u32` 竞技场容量（`0x00008000`） |
+| `0x14` | `API_ARENA_SIZE` | `u32` 应用区容量（`0x00008000`） |
 | `0x18` | `API_THEME_ADDR` | `u32` 指向 `u8` 实时主题标志的地址（`0` = 亮色，`1` = 暗色） |
 | `0x1C` | `API_LCD_BUF_ADDR` | `u32` 条带缓冲区 `LCD_BUF` 基址（`0x00069000`，仅 `on_render` 期间借用） |
 | `0x20` | `API_SD_STATE_ADDR` | `u32` 指向 `u8` SD 挂载状态字节地址（`ram_sd_state`，已挂载通常为 `4`） |
@@ -148,6 +150,17 @@ App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（�
 | `0x80` | `API_FN_SPI_PIN_A` | 原生 SPI 片选/引脚控制 A（需 `CAP_SPI_FLASH`） |
 | `0x84` | `API_FN_SPI_PIN_B` | 原生 SPI 片选/引脚控制 B（需 `CAP_SPI_FLASH`） |
 
+`0x88..0x9C` 由 `CAP_FS_EXT` 控制。五个文件函数允许在 `on_enter`、`on_render` 和 `on_exit` 中调用，R1 返回状态码。
+
+| 偏移 | 常量名 | 参数或读值 |
+|---|---|---|
+| `0x88` | `API_FN_FS_MEDIA_INFO` | R1 最大项数，R2 缓冲区（每项 128 B），R3 输出数量地址 |
+| `0x8C` | `API_FN_FS_STAT` | R1 路径，R2 输出属性结构（52 B） |
+| `0x90` | `API_FN_FS_RENAME` | R1 原路径，R2 目标路径 |
+| `0x94` | `API_FN_FS_SETATTR` | R1 路径，R2 属性结构（52 B） |
+| `0x98` | `API_FN_FS_SYNC` | R1 设备或路径，R2 标志 |
+| `0x9C` | `API_UTC_OFFSET_ADDR` | 电台 UTC 偏移设置的只读 RAM 地址 |
+
 1.27 原厂同步写入函数 `0xFFF353C8` 在等待成功后，于 `0xFFF353E3` 比较请求和实际写入长度。Loader 直接调用提交和等待函数，应用需自行做这项检查。
 
 五版原厂 SPI 读取在忙状态轮询计数超过 5 时设置返回值 1，随后仍执行读取流程。调用方应检查返回值，超时后不可将目标缓冲区视为有效数据。该计数仅约束忙状态轮询，底层 SPI 收发等待没有由此获得超时保证。EEPROM 读取返回低层状态字节，长度为零时直接返回 0。上述约定适用于 1.22、1.23、1.25、1.26、1.27 的原生入口。
@@ -160,6 +173,7 @@ App Hub 将原厂动态堆起点（`STOCK_HEAP_START`）推至 `0x00076000`（�
 - `CAP_FS_WRITE = 1 << 3`：托管写入、建目录与删除
 - `CAP_EEPROM = 1 << 4`：EEPROM 读取
 - `CAP_SPI_FLASH = 1 << 5`：外置 SPI NOR Flash 读取
+- `CAP_FS_EXT = 1 << 6`：介质信息、文件属性、重命名、同步与 UTC 偏移。`SD_FILES.APP` 依赖此能力
 
 ## 4. 开发、打包与验证全流程（5 步法）
 
@@ -196,7 +210,7 @@ app_bytes = pack_sd_app(
 独立构建、批量构建和合包界面同步导出的 `.APP` 默认放入 `build/sd_apps/`。批量构建可用 `--out-dir` 改目录。交互界面的 FAT16 镜像默认跟随应用目录，指定 `--fat16-img` 后使用指定路径。
 
 ```bash
-python3 -m tools.apps.sd_loader.sd_app_tui --all --plain
+uv run --locked id52 sd-app --all --plain
 ```
 
 ### Step 4：自动化验证
@@ -206,21 +220,21 @@ python3 -m tools.apps.sd_loader.sd_app_tui --all --plain
    - 反汇编 `APP_LOAD_BASE` 处全部指令，确认 **0 条 `???` 或 `.byte` 未知指令**。
 2. **单元测试与仿真回归**
    ```bash
-   python3 -m unittest tests.tools.apps.test_sd_loader tests.tools.apps.test_sd_files tests.tools.apps.test_sd_app_tui -v
+   uv run --locked python -m unittest tests.tools.apps.test_sd_loader tests.tools.apps.test_sd_files tests.tools.apps.test_sd_app_tui -v
    ```
 3. **带 `sd_loader` 的测试固件构建与检查**
    ```bash
-   python3 -m tools.apps.app_hub --with sd_loader --out build/bundles/52E127-sd-loader.dat --base 52E127.dat --plain
-   python3 -m tools.apps.app_hub --inspect build/bundles/52E127-sd-loader.dat --plain
+   uv run --locked id52 bundle --with sd_loader --out build/bundles/52E127-sd-loader.dat --base 52E127.dat --plain
+   uv run --locked id52 bundle --inspect build/bundles/52E127-sd-loader.dat --plain
    ```
 
 ### Step 5：部署到 microSD 卡与电台运行
 
 1. 刷入包含冻结 ABI v1 `sd_loader` 的固件（旧开发版 `ID52APP\0` `.APP` 需重新构建）。
-2. 在 microSD 卡根目录创建 `ID-52/Apps/`，拷入新生成的 `HELLO.APP`、`SD_FILES.APP`、`SD_DUMP.APP`。
+2. 在 microSD 卡根目录创建 `ID-52/Apps/`，拷入所需的 `.APP` 文件。应用清单见 [README](../README.md#sd_loader-与-microsd-动态应用app--abi-v1)。
 3. 插入 ID-52E，通过 Main MENU 第 2 页 `SD Apps` 或 `App Hub -> SD App Loader` 启动。
 
-## 5. 避坑清单与已知边界
+## 5. 编码与运行约束
 
 1. **不要手工对 `rx_code` 做 `word_swap`**：`pack_sd_app()` 内部已对 `rx_code` 执行 `dat.word_swap`，字符串等常量必须放入 `rodata` 参数。
 2. **保护 callee-saved 寄存器**：四个入口中若修改 `R6..R13`，必须成对 `pushm`/`popm`。

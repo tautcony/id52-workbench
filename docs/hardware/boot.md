@@ -4,7 +4,7 @@
 
 ## 1. 早启动与代码 Flash 空白检查
 
-- **实机**：Code Flash 为 4 MiB（`0xFFC00000..0xFFFFFFFF`），升级包仅包含高 2 MiB（`0xFFE00000..0xFFFFFFFF`）。复位入口 `0xFFFFE2E9` 调用 `0xFFFFE89F`（1.22 与 1.27 字节一致），检查 `0xFFDFFFF0` 起 16 字节是否为全 `0xFF`。若全 `0xFF` 则继续启动；否则复制 `0xFFFFF3E0..0xFFFFF794` 到 `0x0007D300` 并调用 RAM 例程，最终写 `SWRR`（`0x000800C2 = 0xA501`）软件复位。
+- **实机**：Code Flash 为 4 MiB（`0xFFC00000..0xFFFFFFFF`），升级包仅包含高 2 MiB（`0xFFE00000..0xFFFFFFFF`）。复位向量指向 `0xFFFFE281`。启动程序在 `0xFFFFE2E9` 调用 `0xFFFFE89F`（1.22 与 1.27 字节一致），检查 `0xFFDFFFF0` 起 16 字节是否为全 `0xFF`。若全 `0xFF` 则继续启动；否则复制 `0xFFFFF3E0..0xFFFFF794` 到 `0x0007D300` 并调用 RAM 例程，最终写 `SWRR`（`0x000800C2 = 0xA501`）软件复位。
 - **当前模拟**：运行目录保存完整 4 MiB `rx-code.bin`，离线初始化时低 2 MiB 填 `0xFF`（见 [storage.md](storage.md)），FACI 可正常擦写该区域。RAM 刷写器通过 `0x007FE082.bit7`（大端 `FSTATR.bit15`）轮询状态并在结束后写 `SWRR` 触发复位，会话在指令结束后重新从复位向量取指。
 - **简化 / 未实现**：低 2 MiB 的 `0xFF` 仅为离线初始化初值，不等同于实机内容；未模拟跨版本擦写中断、掉电恢复及实机 Flash 擦写耗时。
 

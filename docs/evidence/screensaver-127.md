@@ -1,13 +1,15 @@
-# ID-52E 1.27 Screen Saver 模拟器实验
+# 52E 1.27 屏幕保护
 
-修改目标仅限原厂 `52E127.dat`。另需原厂 `52PLUSE113.dat` 作为只读素材源。构建器核对 DAT 和 component1 的 SHA-256，重打包后解码比较四个组件。component2 至 component4 复用原压缩块。实验未验证实机升级、恢复出厂设置、长时间收发或其他机型。PLUS 的分析见[静态证据](id52plus-screensaver-scope.md)。
+屏保在 `SET → Display` 提供关闭和六档时长。主屏空闲达到阈值时按机型和主题选择图案，按键或 PTT 可唤醒。[模块](../../tools/apps/screensaver/__init__.py)使用仓库内的图案资源，[PLUS 静态证据](id52plus-screensaver-scope.md)说明源图索引和定时逻辑。
+
+独立探针包使用原厂 `52E127.dat`，只改写 component1。App Hub 合包使用 component4 的 NOR 资源池，并按是否安装 `zh_cn` 选择界面文字。以下计时与绘制结果来自独立探针包，未覆盖长期实机收发和恢复出厂设置。
 
 ## 复现
 
 从仓库根目录执行。首次运行先用 `uv run --locked python -m tools.analysis.prepare_fixtures` 生成独立测试输入。
 
 ```sh
-uv run --locked python -m tools.analysis.screensaver
+uv run --locked python tools/apps/screensaver/__init__.py
 uv run --locked python -m unittest tests.tools.apps.test_screensaver
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_screensaver
 uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_screensaver --dark
@@ -17,11 +19,12 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_scre
 
 ## 布局与依据
 
-- component1 基址为 `0xFFE00000`。原始 FF 段从文件偏移 `0x18FDCC` 开始，连续 449076 字节。补丁检查 `[0x190000,0x1A8000)`，表放在 `0x190000`，Display 列表、文案、选项、超时表放在 `0x196000` 起，RX 指令放在 `0x197000` 起。数据大端，指令按 32 位字翻转。
-- `0xFFE79C8E` 载入 `0xFFE2AF58`，以条目编号乘 68 取设置指针。按这个运行时行首，Dim Timer 为编号 185，行首 `0xFFE2E07C`，标签在 +44 和 +56，选项表在 +64。以分发桩为起点会把当前标题与下一项设置配对。复制原 311 行，将 56 个 MOV.L 表基址立即数改指副本，在末尾追加编号 311。复用 Dim Timer 的单字节编辑器，默认值、下界和上界分别为 0、0、6。两种语言都显示英文选项。
+- component1 基址为 `0xFFE00000`。设置表从文件偏移 `0x1A2000` 开始，Display 列表、选项表和定时表分别位于 `0x1A8000`、`0x1A8080`、`0x1A8100`。入口代码从 `0x1A9000` 开始。
+
+- `0xFFE79C8E` 载入 `0xFFE2AF58`，以条目编号乘 68 取设置指针。按这个运行时行首，Dim Timer 为编号 185，行首 `0xFFE2E07C`，标签在 +44 和 +56，选项表在 +64。以分发桩为起点会把当前标题与下一项设置配对。复制原 311 行，将 56 个 MOV.L 表基址立即数改指副本，在末尾追加编号 311。复用 Dim Timer 的单字节编辑器，默认值、下界和上界分别为 0、0、6。独立探针包两种语言都显示英文选项。
 - `0xFFE200D4` 的数量由 24 增为 25，原始列表 `0xFFE026DC` 每项三字节。在第六项后插入 `02 01 37`。菜单运行时 `0x47691+18` 可读回该三元组。语言隐藏规则仍生效。
 - 选择 `0x3BBD4+6984 = 0x3D71C`。原厂夹具中 `0x3D71C..0x3D723` 连续八字节为 FF，前后都有已用字段。原表无此指针，指令流无该绝对地址，位移 6984 的三处字节命中均为立即数指令内的字节，未见对应半字、长字访问。初值 FF 和其他越界值归零。检查 `0x3D714` 全程不变，`0x3D686` 只在深色对照主动改变 Background Color 时切换。静态搜索及这条操作路径不能排除其他模式的间接访问。
-- 将堆初值源 `0xFFE51FF0` 增加 16，启动后 `[0x9694]` 为 `0x5F310`，分配上界仍为 `0x7D300`。计时器初始化 `0xFFEA4BDB` 清零保留区。两个 u16 计数器在 `0x5F300/302`，active、pending、seed 在 +4/+5/+6，上次绘制的 active 和 seed 在 +8/+9。
+- 16 B 状态区从 `0x74100` 开始。两个 u16 计数器位于 +0、+2，active、pending、seed 位于 +4、+5、+6，上次绘制的 active 和 seed 位于 +8、+9。计时器初始化时清零。独立包堆起点为 `0x74110`，合包为 `0x76000`。
 
 ## 调度与绘制
 
@@ -40,7 +43,7 @@ PLUS 的 `0xFFF3E276` 把索引左移三位，`0xFFE54330` 每项占 **8 字节*
 | 2 | 0x1A1 | 0x1B5 | 0x348 | ID-52A PLUS | 225×21 |
 | 3 | 0x1A2 | 0x1B6 | 0x349 | ID-52E PLUS | 221×21 |
 
-每套主题的索引 1、3 引用同一段像素。构建时保留八条记录，仅复制六份位图到 1.27 component1 的 `0x198000` 表后。使用原厂 `0xFFF1023D` 直接绘制，保留目标机的 component4。
+每套主题的索引 1、3 共用像素。独立包从 component1 偏移 `0x1B0000` 存放图案表和像素。App Hub 合包在 `0x1A9800` 存放 8 条描述符，像素由 NOR 资源地址定位。两者均调用 `0xFFF1023D` 绘制。
 
 PLUS `0xFFE89D4B` 读取 `0x44FC6` 高四位。1.27 的 `0xFFE8A87D` 使用 `0x4504A` 高四位和两张内容相同的表。取该值为 n，第一张表 `0xFFE24CD4` 按 u32 返回偏移，第二张表 `0xFFE03241` 按字节返回图案索引。n 为 0 至 7 时分别得到 `2,0,2,2,0,2,0,1`。补丁对越界值按 n=0 处理。未发现独立选图菜单，种子只影响位置。
 
@@ -48,7 +51,7 @@ PLUS `0xFFE89D4B` 读取 `0x44FC6` 高四位。1.27 的 `0xFFE8A87D` 使用 `0x4
 
 ## 连续运行结果
 
-回读 DAT 的 SHA-256 为 `bb5492e1132db35ece65a105c6d635b1e191c77b42c1a3a91035cc67997e635e`。当前夹具的机型值 n=0，选中索引 2，显示 ID-52A PLUS。种子 1 和 2 的左上角分别为 (23,60)、(53,25)。下表是默认白色背景结果，tick 是模拟器时钟，idle、shift 是固件 200 ms 计数器。探针按预期位置和主题生成整帧 RGB565 数据，逐字节核对首帧、移位前后画面。
+当前夹具的机型值 n=0，选中索引 2，显示 ID-52A PLUS。种子 1 和 2 的左上角分别为 (23,60)、(53,25)。下表是默认白色背景结果，tick 是模拟器时钟，idle、shift 是固件 200 ms 计数器。探针按预期位置和主题生成整帧 RGB565 数据，逐字节核对首帧、移位前后画面。
 
 | 截图 | tick | idle | shift | active | seed |
 |---|---:|---:|---:|---:|---:|

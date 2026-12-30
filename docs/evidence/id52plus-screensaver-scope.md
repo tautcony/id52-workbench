@@ -31,7 +31,7 @@ PLUS `Screen Saver` 选项表 `0xFFE32C48`（7 个英文 + 7 个日文指针）�
 - EN：`['OFF', '1min', '2min', '5min', '15min', '30min', '60min']`
 - JP：`['OFF', '1分', '2分', '5分', '15分', '30分', '60分']`
 
-### 2. 已闭合：屏保定时器、消息 `0x26` 与随机位置绘制
+### 2. 屏保定时器、消息 `0x26` 与随机位置绘制
 
 - `screensaver_tick`（`0xFFE8953A..0xFFE8966D`）：唯一直接调用点 `0xFFE89748`。
 - `g_ss_idle_ticks`（`word[0x451E0]`）：在 `0xFFED4EAA` 递增。

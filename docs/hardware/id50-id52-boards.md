@@ -15,7 +15,7 @@
 | POWER / SQL | P31 / P35 | P31 / P35 | 均低有效 |
 | 内置 PTT | PB5 | IC2 状态帧 | 分别驱动 GPIO 和 `payload[51].bit0` |
 | DIAL / VOL | PB0～PB3 正交输入 | IC2 采集 | 分别产生相位变化和 `payload[48:50]` 计数 |
-| TX / BUSY 灯 | P61 / PF5 | IC38 QG / PF5 | 红灯分机型，绿灯共用，见[指示灯](lcd-controller.md#txled-与-bled127已确认) |
+| TX / BUSY 灯 | P61 / PF5 | IC38 QG / PF5 | 红灯分机型，绿灯共用，见[指示灯](lcd-controller.md#双色指示灯) |
 | Bluetooth | 无 | IC5 HRM1016 | 仅 ID-52 有此模块，未实现蓝牙协议 |
 | DSP | IC18 TMS320C5517 | IC18 TMS320C5517 | 共用 SCI1 和中断，启动、握手及运行帧分机型 |
 | DSP SPI Flash | IC20 EN25Q40B | IC20 EN25Q40B | 共用 SCIFA10、P16 和 512 KiB 存储模型，出厂内容分机型 |
@@ -127,7 +127,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - **寄存器与中断**：`0x10..0x16` 为 BCD 时间（`0x13` 为 one-hot 星期掩码，与 `0x4F1DA[6..0]` 反序对应），读起始快照防跨秒撕裂，`STOP` 提交校时；`0x1D` 标志、`0x1C`/`0x1E` 控制 1 Hz 更新中断（`UIE=bit5` 驱动 `ICU.IR[64]`）；`0x20` 用户 RAM、`0x30` 控制；软复位保留时间。
 - **已移除 Hook**：`emu/hardware/board/rtc.py` 全部 4 个 Hook（`0xFFF062ED`/`0xFFF06318`/`0xFFF0660A`/`0xFFF06685`）及 `CACHE = 0x4F1DA`。
 
-### 1.4 顺带补齐的 CPU 指令
+### 1.4 板级初始化涉及的 CPU 指令
 - `emu/core/cpu.py` 补齐 `ROTR` / `ROTL #imm, Rd`（`0xFD 0x6C..0x6F`，原生 Bit-Bang 代码 `0xFFF7DD2F` 命中）。
 - `emu/hardware/onchip/timers.py` 保护自由运行 `TPU.TGRA = TCNT + 1` 边界，避免 `0xFFE81E85(1)` 误回绕 65,536 计数。
 
@@ -143,7 +143,7 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 - `dsp.py` 提供公共基类 `DspDevice`：版本字段解析、SCI1 寄存器与 `RDRF`/`ORER` 中断、以及两机共用的时钟同步物理层——绑定 `SCI1`（`0x0008A020..`）、`PORT2.5`（`CS#`，低有效）、`PORT3.4`（`DSP_REQ`，接收队列非空时拉高）与 `ICU.IR[60]`（`SCI1_RXI`）。复位时队列预置 23 字节启动信息帧（长度 `0x16` + 20 字节版本串 + `0xFF`）并拉高 `PORT3.4`；仅当 `CS#` 拉低且主控写 `TDR` 时按字节同步交换，队列排空后拉低 `PORT3.4`。
 - `DspSerial` 用于 ID-52：复用 `DspDevice` 的启动帧同步传输，在运行期处理 DV 状态、呼号和慢速数据。见[音频与 DSP 固件验证](roadmap.md#probe-audio)。
 - `DspProtocol` 用于 ID-50：复用同一时钟同步传输层，在启动帧传输完成后将 `PORTJ.5`（DSP 就绪）和 `PORTJ.3`（语音帧发送就绪，`0xFFEB7A54` 轮询）同时拉高，不再由 `tick()` 异步推送 `RDR` 字节。
-- ID-50 更新 DAT 只提供 `0x00000..0x2FFFF` 的 DSP 应用镜像；主控还会校验 SPI Flash `0x3FFEE` 的 DSP 引导版本字段 `0.10-000`。`id52 runtime` 创建目录时通过模型声明的 `seed_dsp_flash` 钩子写入该出厂字段；已有目录应重新生成。
+- ID-50 更新 DAT 只提供 `0x00000..0x2FFFF` 的 DSP 应用镜像；主控还会校验 SPI Flash `0x3FFEE` 的 DSP 引导版本字段 `0.10-000`。`id52 runtime` 创建目录时通过模型声明的 `seed_dsp_flash` 钩子写入该出厂字段；已有目录可核对该字段，独立验证请新建目录。
 - ID-50 运行期帧格式为 `[长度][命令][载荷][0xFF]`，长度包含命令、载荷和结尾 `0xFF`。`CS#` 拉低时主控写入 `TDR` 的字节进入请求解析器，请求/响应长度按 `0xFFEC473E` 的长度表实现：
   - `0x01→0x02`（载荷 2）、`0x03→0x04`（42）、`0x05→0x06`（2）、`0x07→0x08`（7）、`0x14→0x19`（2）、`0x16→0x09`（3）、`0x40→0x41`（6）、`0x52→0x60`（14）、`0x53→0x73`（1）、`0x54→0x75`（42）、`0x70→0x71`（1）。
   - `0x00` 为版本请求，复位时已排队版本应答，不再重复应答；`0x30`/`0x31` 等无主控消费状态位的帧按无应答处理。
@@ -172,9 +172,9 @@ IC27 的低 23 根地址线接主控 A1～A23，最高位由 PG4 经 YOBI1 选�
 运行 `uv run --locked --isolated --python pypy3.11 python -m unittest tests.emu.hardware.board.test_board_topology`。固件用例从原厂 `50J105.dat` 创建独立临时设备，默认 EEPROM，未打补丁。无 DAT 时跳过该用例。其余用例使用合成 ROM。
 
 - **GPS**　J8 接 GPS 板 J3，G_TXD/G_RXD 对应 P13/P12。两机挂载 SCI2（`0x8A040`，RXI2/TXI2 为 62/63）。J1.05 单独冷启动至 tick 8500 时记录到 11 条命令，最后为 `@GSP`，累计 21 条 NMEA。通过监控接口设置 31.2°N、121.5°E 后，在主控 RAM 中读到 `3112.0000,N,12130.0000,E`。测试验证启动、数据流、串口接收和快照，不覆盖 GPSC 断电、G_RES 时序和真实卫星定位。
-- **时钟**　两机 GPS 都从独立 UTC 基准按模拟 tick 推进。RTC 保存可写的本地时间。旧实现将校时后的 RTC 作为下一帧 UTC，J1.05 每次校时再加 9 小时。回归以 UTC 03:34:50、本地 12:34:50 启动，到 tick 19500 时与 UTC+9 相差不到 3 秒。开启 GPS Time Correct 时，固件仍会按 UTC Offset 校正手动设定的时间。
+- **时钟**　两机 GPS 都从独立 UTC 基准按模拟 tick 推进。RTC 保存可写的本地时间。GPS 校时以独立 UTC 为准。回归以 UTC 03:34:50、本地 12:34:50 启动，到 tick 19500 时与 UTC+9 相差不到 3 秒。开启 GPS Time Correct 时，固件仍会按 UTC Offset 校正手动设定的时间。
 - **供电**　两机共用 `PowerSupply` 生成外接电压、电池识别和电池电压三个采样值。ID-52 经 Sub-CPU 状态帧偏移 36～41 传递，ID-50 由 ADC1 通道 4、0、5 提供。J1.05 的 `0xFFF4137B` 将低 10 位拆成 7+3 位，默认 12 V 外接、7.4 V 电池时 `0x9A3C..41` 为 `04 78 06 58 06 37`。切换锂电 7.8 V、干电 7.5 V 时 `0xEA24` 分别为 868、835，外接 13.8 V 时 `0xEA26` 为 182。
-- **侧键与灯**　PB5 INTPTT 低有效，PB4 MIC_PTT 高有效，PB6/PB7 默认高模拟锁相。ADC1 通道 1、6、7 预置 512，属于模拟值，尚未标定。旧值 0xC00 截为 10 位后为零，通道 7 会触发 Temp Sensor Defective。tick 6500 按住 PTT，6800、8000 观察到 P61 TXLED 亮，松开至 8500 熄灭。`0xE9EC & 3` 为 `1 → 0 → 1`。仅验证固件发射状态，未模拟射频输出。
+- **侧键与灯**　PB5 INTPTT 低有效，PB4 MIC_PTT 高有效，PB6/PB7 默认高模拟锁相。ADC1 通道 1、6、7 预置 512，属于模拟值，尚未标定。通道 7 的低 10 位为零时会触发 Temp Sensor Defective。tick 6500 按住 PTT，6800、8000 观察到 P61 TXLED 亮，松开至 8500 熄灭。`0xE9EC & 3` 为 `1 → 0 → 1`。仅验证固件发射状态，未模拟射频输出。
 - **QUICK/SPCH**　与 ID-52（从外部并行 NOR `component4` Bank 2 软件解码 4-bit IMA ADPCM 至 PSRAM，再经 `0x7E000 → DMAC4 → SSI` 播放，详见[双机型语音音频分析](../evidence/speech-audio.md)）不同，ID-50 无并行 NOR，语音词条以 6 字节压缩声码器帧（DVSI AMBE-2400）存放在 RX64M 内部 ROM（词表 `0xFFE35F9C` 等），长按 QUICK 时主控通过 SCI1 `0x01`（`08 01 00 00 C0 06 80 11 FF`）通知 DSP 开启语音模式，检查 `PORTJ.3 == 1` 后连续发送 `0x12` 帧，再等待 DSP 经 `0x02`（`0x156DD.bit6`）回报 `0 → 1 → 0` 完成每个词；全程不启动 SSI TEN / DMAC4，`audio.frames_consumed` 保持零。回归验证冷启动后长按 QUICK 可完整播报多词（默认状态约 8 词 / 212 帧）并干净归零（`0x9A21..0x9A24`/`0x156DD`/`0xD187` 均为 0），且播报中途按 MENU 可立即中止并重绘菜单（不模拟声码器音频解码）。ID-52 的语音回归见 `test_quick_speech_stop_returns_to_ui_polling`。
 - **旋钮**　`0xFFF416E6..0xFFF416F6` 轮询 PORTB，`0xFFF417C3..0xFFF417D6` 更新 `0xE9E9`（DIAL）、`0xE9EA`（VOL）。按 `(DICK, DIUD)` 记，正向为 `11 → 01 → 00 → 10 → 11`，反向逆序。固件每半周期计一步。模型每相保持 6 ticks，4 ticks 在连续步进中曾漏计。测试分别注入 ±1、±3、±16，每组推进 220 ticks 后比对两路计数。该时长是模拟器采样条件。
 
@@ -194,7 +194,7 @@ id50_probe scan-gpio --port 13 --bits 0..2 --all --ram 0x8D2D:1 --ram 0xE9EB:1 -
 
 - 0xFFE7BE5B..0xFFE7BE80 检查 P35 连续两次为低后置 bit0，P31 为低时置 bit3。0x8D2D 初值 08，P31 拉高后为 00，P35 单独拉低后为 09。A/E 手册 9-6 确认 P31 为 POWER、P35 为 SQL。J1.05 冷启动时 P31 的释放时机仍待验证。
 - 0xFFF41C82 的采样函数把 PE0、PE1、PD0、PD1、PD2 依次写入 0xE9EB 低五位。300 ticks 内每个读取点命中 94 次。PD0..2 分别拉低使 1F 变成 1B、17、0F。A/E 手册确认 PD0～PD2 为 KR0～KR2，行选和键序见上表。ID-52 的列由 Sub-CPU 采集。
-- 上述各组 LCD 均无变化，未测松键或等时空闲。下一步追踪 0xE9EB 的消费者，记录采样前 PORT5.PODR 低四位，按行同步拉低单列，对照空闲、持续拉低及释放后的键码。
+- 上述各组 LCD 均无变化，未测松键或等时空闲。单列电平变化仅验证采样位，完整按键判定还依赖 PORT5.PODR 的行选时序。
 
 ### ID-50 J1.05 射频接收与扫频
 
@@ -210,4 +210,4 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_rf 5
 - **参考与中频**　PC5 上升沿采 PC6，P72 分隔控制字，P74 锁存 24 位扩展输出。127 MHz 扫描时末字节从 29 变为 2A，IC206 参考由 57.6 切到 55.95 MHz，随后切回。固定参考会把 127.000 误算成 132.45724 MHz。B 路使用 PA7 锁存的 8 位字，位 1–2 从 01 切到 10 时改用 55.95 MHz。默认双守候按 MAIN、V_MHZ，再分五次 DIAL +1，每次等待 700 ticks。437 到 438 MHz 时捕获 AC，切换后解得 438.000 MHz，固定参考会误报 452.60228 MHz。实测配置下本振为参考频率乘 4 乘分数分频比再除以通道分频数。A/B 中频分别为 58.05/57.15 MHz，按接收范围选高侧或低侧，400 MHz 实测 A 本振 341.95 MHz。解码结果舍入到 10 Hz。
 - **接收对照**　双守候默认 145.000、433.000 MHz，DIAL +1 分别到 145.020、433.020。注入同频强度 100、带宽 4 kHz，主 A、主 B 均观察到对应 S 表点亮和 BUSY 置位。长按 MAIN 切单频，另一颗 PLL 停用。
 - **扫频**　MENU、DOWN、RIGHT、ENT 打开 Scope，末键后运行 650 + 2000 ticks。单 A、单 B 借用空闲 PLL，双守候主 A、主 B 和单 A 航空 127.000 自扫。唤醒时可先恢复旧频点，探针从第一个扫描槽开始核对 31 列。FM 步长 20 kHz，航空 25 kHz。信号在中心右两列，五组均读到对应 ADC，LCD 峰位置一致。单频含瀑布图，双守候为压缩频谱。31 列覆盖按多轮计。航空一次在 tick 16831 到 16841 驻留 126.750 MHz，前后 ADC 读取为 16827、16842，本轮漏采。探针以 Unsampled dwells 列出此类窗口，并检查累计采样频点集合。
-- **静噪差异**　沿用 ID-52 的 60 ticks 延迟时，AN006/007 虽有非零读数，J1.05 频谱仍为空。ID-50 改为 PC0/1 与 RSSI 同步响应。后台扫频未见 PF5 边沿，主段自扫命中时固件会短暂拉高 PF5。保留真实输出，不屏蔽 LED。信号强度映射暂沿用 ID-52，未做整机标定。未覆盖发射频率合成、广播接收和全部参考切换组合。
+- **静噪差异**　ID-50 的 PC0/1 与 RSSI 同步响应。人为延迟 60 ticks 时，AN006/007 虽有非零读数，J1.05 频谱仍为空。后台扫频未见 PF5 边沿，主段自扫命中时固件会短暂拉高 PF5。保留真实输出，不屏蔽 LED。信号强度映射暂沿用 ID-52，未做整机标定。未覆盖发射频率合成、广播接收和全部参考切换组合。

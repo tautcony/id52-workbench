@@ -12,7 +12,7 @@ analyzeHeadless \
   -import build/127/component1.elf \
   -scriptPath build/scratch/menu-scripts -postScript TraceMenu127.java
 ```
-`TraceMenu127.java` 打印解码器交叉引用，以及实际菜单 renderer、文本绘制函数的指令。本轮输出存档见[文本绘制链路指令证据](menu-text-disasm.txt)。
+`TraceMenu127.java` 打印解码器交叉引用，以及实际菜单 renderer、文本绘制函数的指令。反汇编输出见[文本绘制链路指令证据](menu-text-disasm.txt)。
 
 ## 已确认的路径
 

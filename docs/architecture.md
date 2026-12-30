@@ -111,7 +111,7 @@ flowchart LR
 | EEPROM、RTC | GPIO 串行协议、配置持久化与时间推进 | 未逐项核实全部硬件模式 |
 | Sub-CPU、电源、ADC | [subcpu.md](hardware/subcpu.md) 53 B 状态帧、电压采样与部分模拟量注入 | 其余字段与温度/电流采样来源待确认 |
 | SCI1 DSP、SCIFA10 Flash | [boot.md](hardware/boot.md) 启动握手、版本读取、Flash 部分命令、ID-52 运行期 DV/AMBE 与 `REC Level` | 语音编码、GPS-A、数字静噪与真实擦写时序待补 |
-| SSI、DAC、DMAC、Codec | `codec.py` 双页 I²C、`DMAC0/4/5` 提示音/PCM/录音、`SpMicJack` 与 Voice Recorder/TX | 尚缺通用 DMAC 引擎、QSO 录音与独立音频设备 |
+| SSI、DAC、DMAC、Codec | `codec.py` 双页 I²C、`DMAC0/4/5` 提示音/PCM/录音、`SpMicJack` 与 Voice Recorder/TX | QSO 已验证载波下的启停和建档，语音内容、通用 DMAC 和独立音频设备待验证 |
 | SYSTEM、GPIO、ICU、定时器 | [onchip-peripherals.md](hardware/onchip-peripherals.md) 启动、调度与中断仲裁 | 引脚复用、时钟门控与部分中断源待补 |
 | 片内 Code/Data Flash | [rx-cpu.md](hardware/rx-cpu.md) 与 FACI 同步擦写子集，低半区初始为 `0xFF` | FCU 装载、忙时序、锁定位及断电恢复未完整模拟 |
 | microSD（SDHI + DMAC2） | [sd-card.md](hardware/sd-card.md) 插卡检测、SDHC 初始化、块读写、机内 `Format` 与落盘 | 热插拔、真实总线超时及写保护切换未模拟 |
@@ -136,6 +136,9 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 | ID-52E 1.25 | `3.81` | `3.51-000` | `ab2e0c1535` | `3.02-E00` |
 | ID-52E 1.26 | `3.91` | `3.61-000` | `ab2e0c1535` | `3.02-E00` |
 | ID-52E 1.27 | `4.01` | `3.61-000` | `ab2e0c1535` | `3.02-E00` |
+| ID-52J 1.27 | `4.01` | `3.61-000` | `ab2e0c1535` | component2 为空槽 |
+
+主控、副控和 DSP 列为原厂 DAT 的版本信息，NOR 列为解包后 component4 的 SHA-256 前 10 位。日版升级包不含副控镜像，无法据此确定机器上的副控版本。1.27 汉化包仅欧版有实机刷写反馈，日版验证限于离线构建和模拟器。
 
 ## 2. 第一层：主控 SoC（IC1 — Renesas RX71M）
 
@@ -149,13 +152,12 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 ### 2.2 片内存储与升级保护（Code Flash / Data Flash / Main SRAM / ECCRAM）
 
 - **实机**：
-  - Code Flash 4 MiB（`0xFFC00000..0xFFFFFFFF`），含主程序、资源表与 16 KiB Bootloader（`0x1FC000..0x1FFFFF` 文件偏移）。
+  - Code Flash 4 MiB（`0xFFC00000..0xFFFFFFFF`），含主程序、资源表与 16 KiB 原厂保留区（文件偏移 `0x1FC000..0x1FFFFF`，含顶部 8 KiB Bootloader）。
   - Data Flash 64 KiB（`0x00100000..0x0010FFFF`）。
   - Main SRAM 512 KiB（`0x00000000..0x0007FFFF`），末端 `0x7D300..0x7FFFF` 用于 BL/FACI 与 `DMAC1`。
   - ECCRAM 32 KiB（`0x00FF8000..0x00FFFFFF`）。
-- **当前模拟**：统一按字节镜像映射，并在运行目录模式下以固定芯片文件持久化；未覆盖区域初始填充 `0xFF`。代码与打包器已统一采用对齐后的 ROM/RAM 布局：
-  - **Code Flash 扩展区**：原厂缓冲 `0x18FE00..0x19FFFF` → App 表 `0x1A0000`（4 KiB）→ Hub Data/Code `0x1A1000..0x1A1FFF` → 固定功能区 `0x1A2000..0x1AFFFF`（`screensaver` `0x1A2000..0x1A9FFF`、`mem_scope` `0x1AA000..0x1AAFFF`）→ 动态 Data 池 `0x1B0000..0x1BFFFF`（64 KiB）→ 动态 Code 池 `0x1C0000..0x1FBFFF`（240 KiB）→ Bootloader `0x1FC000..0x1FFFFF`。
-  - **Main SRAM 扩展区**：原厂静态区 `0x00000..0x5F2FF` → 缓冲 `0x5F300..0x63FFF` → 共享工作区 `0x64000`（32 KiB）→ SD App Arena `0x6C000`（32 KiB）→ Hub 控制块 `0x74000`（256 B）→ 统一状态池 `0x74100..0x75FFF`（7.75 KiB）→ 原厂弹性堆 `0x76000..0x7D2FF` → BL/FACI + `DMAC1` `0x7D300..0x7FFFF`。
+- **当前模拟**：运行目录持久化 Code Flash 与 Data Flash。由 DAT 初始化时，缺失的 Flash 区域填充 `0xFF`。RAM 可载入初始镜像，运行时修改不写回文件。
+- **App Hub 合包**：主控镜像的模块表从文件偏移 `0x1A0000` 开始，固件堆起点调整至 `0x76000`。固定区与动态池见[存储分区表](hardware/storage.md#全设备-rom--ram-地址映射与用途)。
 - **简化 / 未实现**：未模拟 Flash 擦写延时、位翻转与 ECC 校验/纠错中断；`0xFF` 填充仅为模拟初值，不能据此推断实机未编程区域内容。
 - 详情：[hardware/storage.md](hardware/storage.md) · [hardware/anti-brick.md](hardware/anti-brick.md)
 
@@ -171,8 +173,8 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 ### 3.1 IC27 — 并行 NOR Flash（IS29GL256）
 
 - **实机**：32 MiB 并行 NOR（`P63 ROM_CS`），地址线 A0–A22 接主控 A1–A23，最高位由 `PG4`（F13）通过 `YOBI1` 翻页；CPU 窗口 `0x05000000..0x05FFFFFF`。Page 0 对应 `component4.bin`，并在 `0xEFFFF0` 处存有 Bank 1 校验标记。
-- **当前模拟**：完整映射 32 MiB 镜像与 `PG4` 翻页逻辑。扩展资源统一从 `NOR_POOL_START = 0xD40000..0xEFFFF0`（1.75 MiB，含 `zh_cn` 中文字库 `GLYPH_ALLOC = 0xD40000`）按 `0x1000` 对齐分配，原厂缓冲保留 `0xD3808C..0xD3FFFF`。
-- **简化 / 未实现**：未模拟并行 NOR 的完整 CFI 命令状态机、扇区擦除延时及掉电中断恢复；第 1 页实机内容未确认。
+- **当前模拟**：完整映射 32 MiB 镜像与 `PG4` 翻页逻辑。App Hub 在 `[0xD40000, 0xEFFFF0)` 内按 `0x1000` 对齐分配字库和其他资源，原厂缓冲保留 `0xD3808C..0xD3FFFF`。
+- **简化 / 未实现**：未模拟并行 NOR 的完整 CFI 命令状态机、扇区擦除延时及掉电中断恢复；[实机样本](evidence/real-dump.md)的第 1 页为全 FF，其他设备的内容未确认。
 - 详情：[hardware/storage.md](hardware/storage.md)
 
 ### 3.2 IC28 — 外部 SRAM（IS66WVE1M16EBLL）
@@ -265,7 +267,7 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 
 - **实机**：主控用 `P80/P82`（`CODEC_CLK/DATA`）配置 `IC25`；`IC25` 与 `IC18` 间用 `SC_CLK/LR/SDI/SDO` 传音频，主控与 `IC18` 间另走 `DSP_ASDI/ASDO/AWS`。输出经 `SSI` + `DMAC4`（8 kHz 16-bit PCM 语音）与 `CMT1` + `DMAC0` + `DAC`（提示音）；输入经 `IC25` + `DMAC5`（麦克风 `0x0007F000` 4 KiB 环缓冲）；外接耳麦/手咪经 `J301/J302` 插孔与 `MIC_PTT` 接入。
 - **当前模拟**：`emu/hardware/board/codec.py` 实现 `TLV320AIC3105` 双页 I²C 控制寄存器与 DAC/ADC 增益静音联动；`AudioSink` 按 8 kHz 混音 `SSI`/`DMAC4` PCM、DSP AMBE 解码语音与方波提示音；`DMAC5`/`SSI RX` 已支持麦克风注入并跑通 Voice Recorder 与 Voice TX 录制/回放；`emu/hardware/board/accessory.py`（`SpMicJack`）模拟插拔检测、外接 `MIC_PTT` 与路由遥测。
-- **简化 / 未实现**：尚缺 Voice TX 与 QSO 录音全流程回放验证、独立宿主机内外音频设备、功放频响、AGC 及声学回声。
+- **简化 / 未实现**：[普通录音与 Voice TX](hardware/roadmap.md#voice-tx-保存和两种录音的回放)已验证保存和回放。QSO 仅验证载波下的录音控制和建档。独立音频设备、功放频响、AGC 及声学回声未建模。
 - 详情：[hardware/boot.md](hardware/boot.md) · [hardware/roadmap.md](hardware/roadmap.md)
 
 ### 4.10 主板射频与板间信号（LOGIC J5 ↔ MAIN J303 — 部分抽象）
@@ -309,5 +311,5 @@ uv run --locked --isolated --python pypy3.11 python -m tools.analysis.probe_hw p
 | 4.4 / 4.8 | [hardware/subcpu.md](hardware/subcpu.md) | STM32L051 5 线串口协议、53 B 状态帧、电源与双路 PLL |
 | 4.8 | [hardware/side-keys.md](hardware/side-keys.md) | `PTT` / `PWR` / `SQL` 侧键映射与采样 |
 | 4.1–4.3 / 4.5–4.7 / 4.10 | [hardware/id50-id52-boards.md](hardware/id50-id52-boards.md) | ID-50 与 ID-52 差异对照、原理图依据、板级协议与 ID-50 J1.05 实测细节 |
-| 全局（含 3.5 / 4.9 / 4.10） | [hardware/roadmap.md](hardware/roadmap.md) | 硬件抽象缺口分析与后续路线图 |
+| 全局（含 3.5 / 4.9 / 4.10） | [hardware/roadmap.md](hardware/roadmap.md) | 硬件覆盖范围与验证缺口 |
 | 5.2 | [app-dev-guide.md](app-dev-guide.md) | App Hub / `.APP` 开发、Bank 1 启动校验与空间使用说明 |

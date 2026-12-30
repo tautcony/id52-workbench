@@ -1,14 +1,12 @@
 # RX 解码器对照校验（binutils `rx-elf` 作为基准）
 
-模拟器与 `rxdis.py` 共用一套手写 RX 解码。此前没有外部参照，只能靠“能跑通某条路径”自证。
-本文用 **binutils 的 rx-elf 指令解码器**作为基准，对真实执行过的指令逐条比对，并列出据此修正的
-5 处解码错误。
+以 GNU binutils 2.43.1 的 `rx-elf-objdump` 为外部参照。52E 1.27 执行样本中，22,461 个可对齐的指令起点在长度和助记符语义上均一致。另有 8,825 个起点无法在线性扫描结果中对齐，未计入一致项。
 
 固件：`build/127/component1.bin`（SHA-256 `75bee0f8cd4ee512d83a22c27ad9d9881ac40e5c4abab40137bcb2902783a1ad`）。
 
-## 一、基准工具怎么来
+## 一、基准工具
 
-分析环境不自带 RX 处理器，LLVM 也没编进 RX 目标，所以直接在本地编一份 binutils。
+缺少 RX 目标支持时可在本地编译 binutils。
 工具链放在 `build/toolchain/`（`build/` 已在 `.gitignore` 里，属本机工具，不入库）：
 
 ```sh
@@ -53,7 +51,7 @@ EOF
 
 ## 三、比对方法
 
-`build/verify-disasm.py` 做三件事：
+执行样本按以下方式比对。
 
 1. 跑 2M 步，记录**真实执行过**的 PC（比线性扫描可靠：数据表不会混进来）；
 2. 用 `objdump` 线性扫描整片 ROM，解析每条指令的起始地址与长度；
@@ -62,9 +60,7 @@ EOF
 线性扫描在数据表处会失步，所以“参考里查不到”的地址单独计数，不计入差异；出现可疑差异时，
 再用 `--start-address=<pc>` 从该地址单独解码确认。
 
-```sh
-uv run --locked python build/verify-disasm.py 2000000
-```
+仓库内可用 `uv run --locked python -m unittest tests.emu.core.test_cpu_decode` 复核固定编码样本。该测试与全量执行轨迹的统计范围不同。
 
 ## 四、结果
 
@@ -75,24 +71,18 @@ compared: 22461, reference missing (data/desync): 8825, mismatches: 0
 ```
 
 - **指令长度差异：0**。执行流没有因为解码错误而错位。
-- **助记符语义差异：0**（修正后）。剩余的差异只是写法不同，例如
+- **助记符语义差异：0**。剩余的差异只是写法不同，例如
   `BLTU.B`↔`bnc.b`、`BGEU.B`↔`bc.b`、`ADD.L`↔`add`（binutils 省略尺寸后缀）。
 
-## 五、据此修正的 5 处
+## 五、指令编码与语义
 
-| 字节 | 正确（binutils） | 修正前 | 影响 |
-|---|---|---|---|
-| `FC D1 60 14` | `sceq.b 20[r6]`（4 字节） | `SCEQ.B R6` + 幽灵 `BEQ.S`（3+1） | 少了写内存，凭空多出一次条件跳转 |
-| `FC 4B E6` | `stz r14, r6` | `MIN R14, R6` | 语义完全不同：Z 置位时写 0，被当成有符号取小 |
-| `FC 4F E6` | `stnz r14, r6` | `MAX R14, R6` | 同上 |
-| `FD E5 03` / `FD E0 F1` | `bmeq #5, r3` / `bnot #0, r1` | `BM.0 R3`（按位图解释，条件码表越界） | 位号与条件都错，`cc=0xF` 时是 `BNOT` |
-| `FD D1 60` | `shll #17, r6, r0` | `SCCnd R6` | `SHLL #16..#31` 被整段吞掉，移位变成置位 |
-
-其中 `FC D1 60 14` 落在开机轮询函数 `0xFFEC8176` 内部（`0xFFEC818C`）。修正前那份解码输出里
-`0xFFEC8190` 之后看起来像“先 CMP 再 BEQ.S”，实际是 `sceq.b 20[R6]` 先写一个状态字节再比较。
-
-`rxdis.py` 里 `SCCnd` 的四种寻址形式（`[Rd]` / `dsp8` / `dsp16` / `Rd`）、`SZNAME` 越界，
-以及 `MVFACHI/MVFACLO/MVFACMI` 的编号顺序也一并修正。
+| 取指字节 | GNU RX 解码 | 核对重点 |
+|---|---|---|
+| `FC D1 60 14` | `sceq.b 20[r6]` | 4 字节内存写入。启动轮询中 PC 为 `0xFFEC818C`，下一条位于 `0xFFEC8190` |
+| `FC 4B E6` | `stz r14, r6` | Z 置位时将 R14 写入 R6 |
+| `FC 4F E6` | `stnz r14, r6` | Z 清零时将 R14 写入 R6 |
+| `FD E5 03` / `FD E0 F1` | `bmeq #5, r3` / `bnot #0, r1` | 位号和条件码分开解码，`cc=0xF` 表示 BNOT |
+| `FD D1 60` | `shll #17, r6, r0` | 三操作数移位，立即数范围覆盖 16 至 31 |
 
 ## 六、局限
 
@@ -101,31 +91,14 @@ compared: 22461, reference missing (data/desync): 8825, mismatches: 0
 - 浮点指令只按模拟器已实现的子集比对，FPSW 语义未验证。
 - 线性扫描遇到数据表会失步，`reference missing` 的 8825 个地址就是这类情况，需要时按地址单独解码。
 
-## SD Apps 文件列表按 ENT 后卡死（Loader 1.0.0）
+## SD 应用加载器的 CRC32 指令
 
-以 52E127.dat 仅选 sd_loader（自动带 app_info）为例。文件列表读取版本号时不执行完整 CRC。
-按 ENT 后，load_app 在调用 on_enter 前先校验头部。CRC 初值为 0xFFFFFFFF，
-首字节为 0x49（I），异或后低字节为 0xB6，第二次位循环就要执行多项式 XOR。
-因此所有正常包都会走到这条指令。此时仍在 ST_LOAD_APP，ST_RUNNING 的退出组合键还未生效。
+加载器在 `ST_LOAD_APP` 阶段检查包头及载荷 CRC32，校验通过才调用 `on_enter`。浏览目录只读取版本信息。标准文件头首字节为 `0x49`，与初值 `0xFFFFFFFF` 异或得到低字节 `0xB6`，第二次位循环执行多项式异或。
 
-GNU binutils 2.43.1 的 RX 汇编器将 `xor #0xedb88320,r1` 编成
-`fd 70 d1 20 83 b8 ed`。旧 RxAsm 输出 `74 d1 20 83 b8 ed`，GNU objdump
-将开头两字节判为 unknown。旧 CPU 与 rxdis 同时接受了错误编码。Loader 1.0.1
-修正了固件里的指令，ABI v1 和卡上包格式不变。只更换 .APP 无法修复旧 Loader。
+`xor #0xedb88320,r1` 的 GNU RX 编码为 `fd 70 d1 20 83 b8 ed`。负例 `74 d1 20 83 b8 ed` 的开头为非法编码，CPU 抛出 `RxTrap`。以下测试分别检查汇编输出、CPU 拒绝非法编码及加载器与 zlib 的一致性。
 
 ```sh
 uv run --locked python -m unittest tests.tools.apps.test_rx_asm.TestRxAsm.test_xor_immediate_gnu_rx_encodings tests.emu.core.test_cpu_decode.TestRxCoreOps.test_reject_invalid_short_tst_xor tests.tools.apps.test_sd_loader.SdLoaderTests.test_crc32_update_matches_zlib
-uv run --locked python -m tools.apps.app_hub --with sd_loader --base 52E127.dat --out build/probes/127/app-crash/52E127-sd-loader-1.0.1.dat --plain
 ```
 
-全固件验证用 EmuSession 加载上述 DAT 的 component1、4 和 DSP component3，
-使用测试 EEPROM 和 write_fat16_apps_image 生成的单文件 HELLO.APP 卡。
-从复位运行 6500 ticks，每键按 100 ticks，普通键操作后再跑 370 ticks，
-ENT 和 V_MHZ 后再跑 900 ticks。MENU、RIGHT × 10、ENT 进入列表（tick 14110），
-ENT 运行（15230），UP 计数从 0 到 1（15820），V_MHZ 返回列表（16940）。
-0x5F540 依次为 2、4、4、2，退出后 0x5F57B 为 1。地址依赖模块布局。
-模拟器用 RxTrap 报告非法指令，实机异常向量及修复后表现尚未采样。
-
-对照实验只把 RxAsm.xor 的立即数分支恢复为旧编码并重新构建，保持其他条件一致。
-tick 14110 仍能进入列表，第二次 ENT 在 tick 14132 报 RxTrap，PC 为 0xFFFAC411，
-0x5F540 为 3（ST_LOAD_APP），0x5F57A 为 0（尚未调用 on_enter）。
+完整固件对照使用 52E 1.27、`sd_loader` 与 `app_info`、测试 EEPROM 和仅含 `HELLO.APP` 的 FAT16 镜像。冷启动 6500 ticks，按 MENU、RIGHT × 10、ENT 进入列表，再按 ENT 启动，UP 使计数从 0 变为 1，V_MHZ 返回列表。状态依次为 2、4、4、2。状态地址取决于模块组合，见[加载器兼容性与验证](../sd-loader-freeze.md)。
