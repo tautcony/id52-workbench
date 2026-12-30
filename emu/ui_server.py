@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlparse
 from zipfile import BadZipFile
 
 from emu.core import nor
+from emu.core.cpu import cpu_backend
 from emu.core.storage import Mounts
 from emu.runtime import monitor
 from emu.runtime.images import open_directory
@@ -362,6 +363,7 @@ def _run_console(parser: argparse.ArgumentParser, args: argparse.Namespace) -> i
             args.dir, rom=args.rom, dsp=args.dsp, ext=args.ext,
             eeprom=args.eeprom, icf=args.icf, sd=args.sd,
         )
+        print(f"RX CPU 后端 {cpu_backend().description}", file=sys.stderr)
         model = getattr(device, "model", "ID-52")
         if use_jit and not args.snapshot:
             started = time.perf_counter()

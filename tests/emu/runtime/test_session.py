@@ -37,10 +37,11 @@ class TestEmulatorCLI(unittest.TestCase):
             patch.object(ui_server, "open_directory", return_value=device),
             patch.object(ui_server, "EmuSession") as session,
             patch.object(ui_server, "ThreadingHTTPServer"),
-            patch("builtins.print"),
+            patch("builtins.print") as output,
         ):
             runtime.implementation.name = "cpython"
             ui_server.main(["--no-browser", "--dir", "device"])
+        output.assert_any_call(f"RX CPU 后端 {ui_server.cpu_backend().description}", file=runtime.stderr)
         session.assert_called_once_with(b"", b"", eeprom=b"", snapshot=None, sd_image=None, mounts=device.mounts)
         session.return_value.handle_action.assert_not_called()
 

@@ -5,10 +5,14 @@ from __future__ import annotations
 import ctypes
 import math
 import os
+import shlex
 import struct
+import subprocess
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, NamedTuple
 
 from emu.core.hooks import HookManager
 from emu.core.memory import MemoryBus
@@ -365,27 +369,54 @@ class _RxSlice(ctypes.Structure):
     )
 
 
-def _load_native_funcs() -> tuple[Any, Any]:
-    env = os.environ.get("ID52_EMU_NO_NATIVE", "").strip().lower()
-    if env in ("1", "true", "yes"):
-        return None, None
-    lib_path = Path(__file__).with_name("_rxcpu.so")
-    if not lib_path.is_file():
-        return None, None
+class CpuBackend(NamedTuple):
+    run_slice: Any
+    run_until: Any
+    description: str
+
+
+def _bind_native(path: Path, status: str) -> CpuBackend:
+    lib = ctypes.CDLL(str(path))
+    run_slice = lib.rx_run_slice
+    run_slice.argtypes = [ctypes.POINTER(_RxSlice)]
+    run_slice.restype = ctypes.c_int
+    run_until = lib.rx_run_until
+    run_until.argtypes = [ctypes.POINTER(_RxSlice), ctypes.c_uint64]
+    run_until.restype = ctypes.c_int
+    return CpuBackend(run_slice, run_until, f"C ({path.name}, {status})")
+
+
+def _load_backend(directory: Path) -> CpuBackend:
+    if os.environ.get("ID52_EMU_NO_NATIVE", "").strip().lower() in ("1", "true", "yes"):
+        return CpuBackend(None, None, "Python (ID52_EMU_NO_NATIVE)")
+    library = directory / "_rxcpu.so"
+    sources = [directory / name for name in ("_rxcpu.c", "_onchip.c")]
     try:
-        lib = ctypes.CDLL(str(lib_path))
-        run_slice = lib.rx_run_slice
-        run_slice.argtypes = [ctypes.POINTER(_RxSlice)]
-        run_slice.restype = ctypes.c_int
-        run_until = lib.rx_run_until
-        run_until.argtypes = [ctypes.POINTER(_RxSlice), ctypes.c_uint64]
-        run_until.restype = ctypes.c_int
-        return run_slice, run_until
-    except (OSError, AttributeError):
-        return None, None
+        inputs = [*sources, directory / "_onchip.h"]
+        if library.is_file() and library.stat().st_mtime_ns >= max(p.stat().st_mtime_ns for p in inputs):
+            return _bind_native(library, "复用已有库")
+
+        compiler = shlex.split(os.environ.get("CC", "")) or ["cc"]
+        with TemporaryDirectory(dir=directory, prefix=".rxcpu-") as tmp:
+            output = Path(tmp) / library.name
+            result = subprocess.run(
+                [*compiler, "-O3", "-shared", "-fPIC", *sources, "-o", output, "-lm"],
+                capture_output=True, text=True, errors="replace", timeout=60,
+            )
+            if result.returncode:
+                detail = (result.stderr or result.stdout).strip().splitlines()
+                reason = detail[0] if detail else f"exit {result.returncode}"
+                return CpuBackend(None, None, f"Python (C 编译失败，{reason})")
+            backend = _bind_native(output, "已重新编译")
+            output.replace(library)
+            return backend
+    except (OSError, AttributeError, ValueError, subprocess.TimeoutExpired) as exc:
+        return CpuBackend(None, None, f"Python (C 后端不可用，{exc})")
 
 
-_NATIVE_RUN, _NATIVE_RUN_UNTIL = _load_native_funcs()
+@cache
+def cpu_backend() -> CpuBackend:
+    return _load_backend(Path(__file__).resolve().parent)
 
 
 class RxCpu:
@@ -398,6 +429,7 @@ class RxCpu:
         *,
         disabled_fast_paths: set[str] | frozenset[str] | None = None,
     ) -> None:
+        self._backend = cpu_backend()
         self.mem = mem
         self.hooks = hooks or HookManager()
         self.pushm_trace: dict[int, Callable[[int, int, int], None]] = {}
@@ -1603,7 +1635,7 @@ class RxCpu:
         oc.gpio_write_cb = cb_g
 
     def _get_native_slice(self) -> _RxSlice | None:
-        if _NATIVE_RUN is None:
+        if self._backend.run_slice is None:
             return None
         mem = self.mem
         if not isinstance(mem.code, bytearray) or not isinstance(mem.ram_low, bytearray):
@@ -1759,7 +1791,7 @@ class RxCpu:
         Returns ``None`` if the native integrated runner is unavailable (e.g.
         pure-Python fallback, diagnostics enabled, or monkey-patched ``step``).
         """
-        if _NATIVE_RUN_UNTIL is None or "step" in self.__dict__:
+        if self._backend.run_until is None or "step" in self.__dict__:
             return None
         sl = self._get_native_slice()
         oc = self._native_onchip
@@ -1776,7 +1808,7 @@ class RxCpu:
         self._native_exc = None
         self._sync_to_native(sl)
         sl.last_pc = self.pc & 0xFFFFFFFF if self.mem.current_pc is None else self.mem.current_pc
-        reason = _NATIVE_RUN_UNTIL(self._native_slice_ptr, end_steps)
+        reason = self._backend.run_until(self._native_slice_ptr, end_steps)
         self._sync_from_native(sl)
         if reason == _STOP_MAX_STEPS:
             return "max_steps"
@@ -2111,7 +2143,7 @@ class RxCpu:
         is_batch_op = _IS_BATCH_OP
         pushm_trace = self.pushm_trace
         nop_ends = self._nop_ends
-        native_run = _NATIVE_RUN
+        native_run = self._backend.run_slice
         if native_run is not None:
             sl = self._get_native_slice()
             if sl is not None:

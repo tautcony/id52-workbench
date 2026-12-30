@@ -4,6 +4,20 @@
 
 ## 1. RX CPU 核心（`RxCpu` / `rxops`）
 
+### 可选 C 加速模块
+
+启动控制台或首次创建 `RxCpu` 时，`cpu_backend()` 检查同目录的 `_rxcpu.so`。库不存在，或 `_rxcpu.c`、`_onchip.c`、`_onchip.h` 中任一文件比库新时，使用 `CC`（默认 `cc`）编译到同一文件系统的临时目录。通过 `ctypes.CDLL` 加载并绑定 `rx_run_slice` 和 `rx_run_until` 后，才原子替换目标文件。
+
+找不到编译器、编译失败或超时（60 秒）、目录不可写导致构建失败、库加载或符号绑定失败时，本进程使用 Python。构建失败不会加载旧库。启动日志写入标准错误，显示 C 后端是复用还是重新编译，或 Python 回退原因。设置 `ID52_EMU_NO_NATIVE=1` 可跳过检查和编译。
+
+在仓库根目录可独立触发检查并查看结果。
+
+```sh
+uv run --locked python -c 'from emu.core.cpu import cpu_backend; print(cpu_backend().description)'
+```
+
+后端选择在进程内缓存。更新源码后重启模拟器。若仅修改 Python 侧 ctypes 结构布局或编译选项，需同步更新对应 C 头文件或手动移除旧库以触发构建。启用 C 后端时，诊断等不支持原生执行的路径仍可使用 Python。
+
 ### 1.1 架构与字节序模型
 - **指令集**：模拟器覆盖 Renesas RXv1 / RXv2 / RXv3；实机 IC1 为 R5F571MLDDBG（RX71M，RXv2）（运行于 Big-Endian 模式 `MDE = 0`）。
 - **取指与数据分离**：

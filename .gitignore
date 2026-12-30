@@ -7,3 +7,4 @@ node_modules/
 *.bin
 *.dat
 *.icf
+/emu/core/_rxcpu.so
