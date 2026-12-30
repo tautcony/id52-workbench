@@ -39,4 +39,9 @@ class StorageReadContractTests(unittest.TestCase):
         self.assertEqual(entries["API_FN_SPI_READ"].offset, 0x7C)
         self.assertIn("u8 status", entries["API_FN_EEPROM_READ"].signature)
         self.assertIn("0=success,1=timeout", entries["API_FN_SPI_READ"].signature)
-        self.assertEqual(abi_spec.HOST_API_SIZE, 0x88)
+        storage = abi_spec.CAP_EEPROM | abi_spec.CAP_SPI_FLASH
+        self.assertEqual(abi_spec.min_api_size_for_caps(storage), 0x88)
+        self.assertEqual(entries["API_FN_FS_MEDIA_INFO"].offset, 0x88)
+        self.assertEqual(entries["API_UTC_OFFSET_ADDR"].offset, 0x9C)
+        self.assertEqual(abi_spec.min_api_size_for_caps(abi_spec.CAP_FS_EXT), 0xA0)
+        self.assertEqual(abi_spec.HOST_API_SIZE, 0xA0)

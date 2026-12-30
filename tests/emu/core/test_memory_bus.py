@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from emu import MemoryBus
 from emu.core.memory import MemoryErrorTrap
-from emu.hardware.board.keypad_id52 import KS1_BIT, KeypadMatrix
+from emu.hardware.board.keypad_id52 import KEY_COLUMNS_IDLE, KS0_BIT, KeypadMatrix
 from emu.hardware.board.rtc import CalendarClock
 from emu.runtime.session import EmuSession
 
@@ -121,8 +121,7 @@ class TickDeliveryTests(unittest.TestCase):
                 with self.subTest(delivered=delivered):
                     self.assertEqual(session.icu.delivered[164], delivered)
                     assert isinstance(session.keypad, KeypadMatrix)
-                    self.assertEqual(session.keypad.active_columns(0xFFFF ^ KS1_BIT),
-                                     0xFF)
+                    self.assertEqual(session.keypad.active_columns(0xFFFF ^ KS0_BIT), KEY_COLUMNS_IDLE)
 
     def test_timer_wakes_wait_with_rtos_masked(self):
         with patch.object(EmuSession, "_run_steps"):

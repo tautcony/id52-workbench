@@ -188,16 +188,18 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertTrue(session.backlight_on())
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
-        # Long-press PWR -> backlight turns off (screen goes black)
+        # Sample POWER OFF before the LCD switches to charging mode.
+        standby_frame = session.frame_raw()
         assert session.keypad is not None
         session.keypad.press("PWR")
-        session._advance_ticks(1500)
-        session.keypad.release("PWR")
-        # POWER OFF... stays visible while firmware finishes shutdown.
+        session._advance_ticks(1000)
         self.assertTrue(session.backlight_on())
         self.assertFalse(session.tx_led_on())
         self.assertFalse(session.busy_led_on())
         self.assertTrue(any(session.frame_raw()))
+        self.assertNotEqual(session.frame_raw(), standby_frame)
+        session._advance_ticks(500)
+        session.keypad.release("PWR")
         session._advance_ticks(12000)
         self.assertTrue(session.cpu.waiting)
         self.assertFalse(session._deep_standby)
@@ -226,6 +228,9 @@ class EndToEndHardwareDspTests(unittest.TestCase):
         self.assertFalse(session._deep_standby)
         self.assertFalse(session.cpu.waiting)
         self.assertTrue(session.backlight_on())
+        # LCD enable precedes the first standby redraw after wake.
+        session._advance_ticks(500)
+        self.assertTrue(session.display_visible())
         self.assertGreater(session.state_dict()["fb_nonzero"], 0)
 
 
